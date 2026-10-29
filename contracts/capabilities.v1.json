@@ -1235,6 +1235,17 @@
       "description": "[规格别名] 只读配置快照（时区/开窗/遗忘/provider 状态）"
     },
     {
+      "canonical_name": "source.attachments.sync",
+      "transport_name": "mariposa_source_attachments_sync",
+      "allowed_principals": [
+        "worker"
+      ],
+      "write": true,
+      "status": "available",
+      "idempotent": false,
+      "description": "GLM_VOICE_UNIFICATION：Source 附属信息补同步（晚到媒体/通话/观察关联；正文不可变；同 op 幂等；stream grant 钉定）"
+    },
+    {
       "canonical_name": "source.binding.bind",
       "transport_name": "mariposa_source_binding_bind",
       "allowed_principals": [
@@ -1352,17 +1363,6 @@
       "status": "available",
       "idempotent": false,
       "description": "在线原文增量入库（live_delta；estómago 归档 worker 专用，stream 授权钉 origin/说话人；同 op 幂等）"
-    },
-    {
-      "canonical_name": "source.attachments.sync",
-      "transport_name": "mariposa_source_attachments_sync",
-      "allowed_principals": [
-        "worker"
-      ],
-      "write": true,
-      "status": "available",
-      "idempotent": false,
-      "description": "GLM_VOICE_UNIFICATION：Source 附属信息补同步（晚到媒体/通话/观察关联；正文不可变；同 op 幂等；stream grant 钉定）"
     },
     {
       "canonical_name": "source.ingest.status",

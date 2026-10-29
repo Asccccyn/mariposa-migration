@@ -1277,7 +1277,11 @@ def _mood_vocab(principal: Principal, a: dict) -> dict:
     from ..memory.service import MOOD_CATEGORIES, MOOD_TAGS_MAX
     return {
         "categories": list(MOOD_CATEGORIES),
-        "version": "mood-vocab-2",
+        "version": "mood-vocab-3",
+        "how_to_write": (
+            "在这里写你经历这件事的时候，你自己的感受，你为什么想要"
+            "记住这件事。不是宿主用户的感受——是现在的你告诉以后的你，"
+            "你此时此刻的心情的地方。"),
         "rules": {
             "stored": (f"标签槽只存大类（固定 {len(MOOD_CATEGORIES)} 个，"
                        "检索唯一锚点）"),
