@@ -104,6 +104,17 @@ def test_surface_cache_reuses_recovered_value_but_never_invalid_partial(monkeypa
     from mariposa.surfacing.models import surface_policy_snapshot,SurfaceBlocked
     from mariposa import db
     reset_all();judge.clear_transport_override()
+    # 按通道许可（R 修复后 judge 逐候选检查 event_excerpt 等）——本文件
+    # 直调 judge，环境态以 monkeypatch 提供，不依赖测试根的库文件时序
+    from mariposa.recall import judge_policy as _jp
+    _eff = _jp.effective()
+    _eff.update({'mode': 'on', 'provider': 'typesafe_jev',
+                 'allowed_data': {'event_excerpt': True,
+                                  'structured_metadata': True,
+                                  'current_dialogue': True,
+                                  'word_excerpt': True,
+                                  'source_excerpt': True}})
+    monkeypatch.setattr(_jp, 'effective', lambda: dict(_eff))
     calls=[];valid=[True]
     def urlopen(req,**kw):
         q=json.loads(req.data)['questions'];calls.append(q)

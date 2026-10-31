@@ -12,6 +12,21 @@ from tests.conftest import reset_all
 def isolated():
     reset_all()
     judge.clear_transport_override()
+    # 按通道许可（R 修复后 judge 逐候选检查 event_excerpt 等；本文件直调
+    # judge，不走 service 门，需在此授予全部通道许可）
+    import json as _json
+    from mariposa import db as _db
+    from mariposa.recall import judge_policy as _jp
+    _jp.update_policy('qiaosheng', expected_revision=1, enabled=True,
+                      provider='typesafe_jev', model_id='fake')
+    with _db.formal() as conn:
+        conn.execute("UPDATE recall_judge_policy SET allowed_data=?"
+                     " WHERE id=1", (_json.dumps({
+                         'event_excerpt': True,
+                         'structured_metadata': True,
+                         'current_dialogue': True,
+                         'word_excerpt': True,
+                         'source_excerpt': True}),))
     yield
     judge.clear_transport_override()
 

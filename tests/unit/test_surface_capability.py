@@ -131,8 +131,10 @@ class TestGates:
         monkeypatch.setattr(config, "SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB", 3)
         from mariposa.surfacing import service as surface_service
         out = surface_service.prepare(actors["jiaming"], args)
-        assert out["status"] == "rejected"
-        assert out["reason_code"] == "SURFACE_EVENT_AMBIGUOUS"
+        # R6 修复后：政策上限未完成=blocked+预算原因码（技术/政策阻断），
+        # 不冒充"查完没有"（rejected/empty）
+        assert out["status"] == "blocked"
+        assert out["reason_code"] == "SURFACE_BUDGET_EXHAUSTED"
 
 
 class TestPrepareValidateCheck:
