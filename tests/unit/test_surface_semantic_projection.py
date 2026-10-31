@@ -4,13 +4,15 @@ from mariposa.surfacing import judge, contract
 from mariposa.surfacing.models import surface_policy_snapshot
 from tests.unit.test_surface_selection_judge import _pool_entry
 from tests.conftest import reset_all
+from tests.unit.test_surface_v5_purpose import _policy_on
 
 _PLAN = {'purpose':'找用户当前提到的往事证据','route':'event','breadth':'single',
         'queries':[{'semantic':'那件事呢','keywords':[]}],'time_hint':None,'speaker':None}
 
 @pytest.fixture(autouse=True)
-def isolated():
+def isolated(monkeypatch):
     reset_all();judge.clear_transport_override()
+    _policy_on(monkeypatch)
     yield
     judge.clear_transport_override()
 
@@ -20,7 +22,7 @@ def test_one_semantic_target_no_ids_hashes_hypotheses_or_domain_vectors():
     # v5：近文总是随 state 出站（旧 _needs_context 词表退役）；purpose 同行
     assert state['context']==['用户：unneeded-neighbor']
     assert state['purpose']==_PLAN['purpose']
-    assert state['candidates']==[{'id':0,'date':'2026-07-09','title':'t','text':'事件正文'}]
+    assert state['candidates']==[{'id':0,'date':'2026-07-09','text':'事件正文'}]
     wire=json.dumps(state,ensure_ascii=False)
     for private in ('private-message','private-hash','private-neighbor','memory:private','event_hypotheses','revision','domain_versions'):
         assert private not in wire

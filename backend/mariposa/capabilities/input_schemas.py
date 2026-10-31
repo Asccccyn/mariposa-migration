@@ -1330,7 +1330,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                         {"type": "null"}, {"type": "string"}]}},
             },
             "recent_dialogue": {
-                "type": "array", "maxItems": 6,
+                "type": "array", "maxItems": 16,
                 "items": {
                     "type": "object",
                     "required": ["message_id", "revision", "role",
@@ -1341,7 +1341,9 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                         "revision": {"type": "integer", "minimum": 1},
                         "role": {"enum": ["owner", "assistant"]},
                         "text": {"type": "string"},
-                        "sequence": {"type": "integer", "minimum": 0}}},
+                        "sequence": {"type": "integer", "minimum": 0},
+                        "occurred_at": {"anyOf": [{"type": "null"},
+                                                    {"type": "string"}]}}},
             },
             "plan": {
                 "type": "object",
@@ -1363,7 +1365,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                              "minLength": 1,
                                              "maxLength": 300},
                                 "keywords": {
-                                    "type": "array", "maxItems": 6,
+                                    "type": "array", "maxItems": 16,
                                     "items": {"type": "string",
                                               "minLength": 1,
                                               "maxLength": 48}},
@@ -1429,7 +1431,9 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                         "revision": {"type": "integer", "minimum": 1},
                         "role": {"enum": ["owner", "assistant"]},
                         "text": {"type": "string"},
-                        "sequence": {"type": "integer", "minimum": 0}}},
+                        "sequence": {"type": "integer", "minimum": 0},
+                        "occurred_at": {"anyOf": [{"type": "null"},
+                                                    {"type": "string"}]}}},
             },
             "window_id": {"type": "string", "minLength": 1},
             "deadline_at": {"type": "string", "minLength": 1}},

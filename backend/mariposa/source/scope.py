@@ -13,7 +13,7 @@ _COLS = ("id, provider, provider_conversation_id, provider_message_id,"
          " id_synthetic, parent_provider_message_id, raw_sender,"
          " normalized_sender, speaker, created_at, updated_at, occurred_date,"
          " text, attachments, has_thinking, has_tool_content, sequence,"
-         " import_batch_id, published, content_hash")
+         " import_batch_id, published, content_hash, live_superseded")
 
 
 def _find_conversation(conn, conversation_id: str):

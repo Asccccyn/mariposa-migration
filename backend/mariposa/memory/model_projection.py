@@ -120,5 +120,6 @@ def detail_view(page, historical_ids=()):
     if issues: out['incomplete_sections'] = issues
     if page.get('complete') is False: out['complete'] = False
     if page.get('next_cursor'): out['next_cursor'] = page['next_cursor']
+    if page.get('previous_cursor'): out['previous_cursor'] = page['previous_cursor']
     if page.get('changed_since_surface') is True: out['changed_since_surface'] = True
     return out

@@ -1819,6 +1819,28 @@ ALTER TABLE surface_judge_ledger ADD COLUMN cost_basis TEXT;
 CREATE INDEX IF NOT EXISTS idx_surface_ledger_created_at
   ON surface_judge_ledger(created_at);
 """),
+    (18, """
+ALTER TABLE surface_detail_snapshots RENAME TO surface_detail_snapshots_v17;
+CREATE TABLE surface_detail_snapshots(
+  snapshot_id TEXT PRIMARY KEY,
+  detail_ref TEXT NOT NULL,
+  memory_id TEXT,
+  memory_version TEXT NOT NULL,
+  domain_versions_json TEXT NOT NULL,
+  conversation_scope TEXT NOT NULL,
+  principal_id TEXT NOT NULL,
+  surfaced_version TEXT,
+  changed_since_surface INTEGER NOT NULL DEFAULT 0,
+  pages_json TEXT NOT NULL,
+  section_status_json TEXT NOT NULL,
+  complete INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+INSERT INTO surface_detail_snapshots SELECT * FROM surface_detail_snapshots_v17;
+DROP TABLE surface_detail_snapshots_v17;
+CREATE INDEX idx_surface_detail_ref ON surface_detail_snapshots(detail_ref);
+"""),
 ]
 
 

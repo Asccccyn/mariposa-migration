@@ -188,7 +188,7 @@ def consume_validation_receipt(receipt_id: str, status: str) -> None:
 
 # --------------------------------------------------------------- 详情快照
 
-def save_detail_snapshot(detail_ref: str, memory_id: str,
+def save_detail_snapshot(detail_ref: str, memory_id: str | None,
                          memory_version: str, domain_versions: dict,
                          conversation_scope: str, principal_id: str,
                          surfaced_version: str | None,

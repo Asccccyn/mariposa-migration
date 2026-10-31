@@ -27,7 +27,6 @@ def isolated():
 def test_request_cap_applies_before_each_candidate_in_one_prepare(actors, monkeypatch):
     _policy_on(monkeypatch)
     monkeypatch.setattr(config, "SURFACE_DAILY_JUDGE_REQUEST_CAP", 1)
-    monkeypatch.setattr(config, "SURFACE_JUDGE_BATCH_SIZE", 1)
     _hold(actors, 1, text="7.9记忆库建成甲", original_title="甲")
     _hold(actors, 2, text="7.9记忆库建成乙", original_title="乙")
     transport = CountingTransport()

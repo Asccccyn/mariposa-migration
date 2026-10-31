@@ -128,7 +128,8 @@ def get_message(message_id: str | None = None,
                 provider_message_id: str | None = None,
                 context: int = 5, include_content: bool = False,
                 include_unpublished: bool = False,
-                provider: str | None = None) -> dict:
+                provider: str | None = None,
+                require_current: bool = False) -> dict:
     """按内部 ID 或 provider UUID 精确打开一条消息（含上下文）。
 
     include_unpublished=True 为诊断开关：可读未发布（失败批次）数据，
@@ -143,6 +144,9 @@ def get_message(message_id: str | None = None,
             raise NotFound("source message not found",
                            message_id=message_id,
                            provider_message_id=provider_message_id)
+        if require_current and row["live_superseded"]:
+            raise NotFound("source message revision superseded",
+                           code="SOURCE_MESSAGE_NOT_CURRENT", message_id=message_id)
         pub = row["published"]
         conv = conn.execute(
             "SELECT id, provider, provider_conversation_id, title,"
@@ -220,6 +224,32 @@ def get_message(message_id: str | None = None,
         "instruction_authority": "none",
     }
 
+
+
+def current_context(message_id: str, context: int = 5) -> dict:
+    """当前来源证据：复用精确读的可见修订/顺序，并保有局部证据指纹。"""
+    import hashlib
+    opened = get_message(message_id=message_id, context=context,
+                         require_current=True)
+    messages = (opened["context_before"] + [opened["message"]]
+                + opened["context_after"])
+    signature = [[m["message_id"], m.get("speaker"), m.get("created_at"),
+                  m.get("text") or ""] for m in messages]
+    opened["context_version"] = hashlib.sha256(json.dumps(
+        signature, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    return opened
+
+
+def conversation_version(conn, conversation_id: str) -> str:
+    """续页的排序/修订事实；新版本或增删消息会使已有快照失效。"""
+    import hashlib
+    digest = hashlib.sha256()
+    for row in conn.execute(
+            "SELECT id, sequence, content_hash, published, live_superseded"
+            " FROM source_messages WHERE conversation_id=? ORDER BY sequence,id",
+            (conversation_id,)):
+        digest.update(json.dumps(tuple(row), separators=(",", ":")).encode())
+    return digest.hexdigest()
 
 
 def covered_path_ids(conversation_id: str, start_message_id: str,

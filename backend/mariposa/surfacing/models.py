@@ -138,9 +138,6 @@ def surface_policy_snapshot() -> dict:
         "delivery_same_occurrence_threshold": config.SURFACE_DELIVERY_SAME_OCCURRENCE_THRESHOLD,
         "candidate_union_cap": config.SURFACE_CANDIDATE_UNION_CAP,
         "per_hypothesis_cap": config.SURFACE_CANDIDATES_PER_HYPOTHESIS_CAP,
-        # F9（审计 2026-10-31）：max_hypotheses/judge_batch_size 是旧假设链
-        # 与"批量请求"声明的残留，v5 无读者——从快照撤下（配置常量随
-        # 迁移历史保留，不再进政策面）
         "max_queries": config.SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB,
         "max_judge_request_bytes": config.SURFACE_MAX_JUDGE_REQUEST_BYTES,
         "max_judge_job_input_bytes": config.SURFACE_MAX_JUDGE_JOB_INPUT_BYTES,

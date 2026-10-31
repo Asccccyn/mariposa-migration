@@ -317,7 +317,7 @@ def read_page(principal, a: dict) -> dict:
     # 来源层文本出站与补查同门（judge 层 source_excerpt 许可）；无许可时
     # 如实阻断，不退回伪造桶。
     if item.get("kind") == "source" or not memory_id:
-        return _source_only_page(item, a)
+        return _read_source_snapshot(principal, item, a)
 
     with db.formal() as conn:
         try:
@@ -432,62 +432,87 @@ def _find_surfaced_item(detail_ref: str) -> dict | None:
                 return out
     return None
 
-def _source_only_page(item: dict, a: dict) -> dict:
-    """source-only 深读页：中心消息全文按码点分页（partial/incomplete 如实
-    标注，不冒称完整）+ 有界前后文窗口；沿用 detail 页字节预算。"""
-    from ..retrieval import raw_access
-    from ..recall import judge_policy
-    ok, basis = raw_access.judge_outbound_authorization(
-        judge_policy.effective())
-    if not ok:
-        raise SurfaceBlocked("SURFACE_OUTBOUND_NOT_GRANTED", basis=basis)
+def _read_source_snapshot(principal, item: dict, a: dict) -> dict:
+    """无桶来源沿既有会话reader取范围、detail快照做整体字节分页。"""
     source_id = str(item.get("source_id") or "")
-    budget = int(getattr(config, "SURFACE_DETAIL_PAGE_BYTES", 24576))
-    # 码点预算（按仓库既有码点分片先例）
-    char_budget = max(512, budget // 3)
-    with db.formal() as conn:
-        row = conn.execute(
-            "SELECT m.id, m.text, m.speaker, m.created_at, c.provider"
-            " FROM source_messages m JOIN source_conversations c"
-            " ON c.id=m.conversation_id WHERE m.id=? AND m.published=1",
-            (source_id,)).fetchone()
-        if row is None:
-            raise SurfaceBlocked("DETAIL_NOT_FOUND", source_id=source_id)
-        window = []
-        try:
-            for w in conn.execute(
-                    "SELECT speaker, text, created_at, sequence FROM"
-                    " source_messages WHERE conversation_id="
-                    "(SELECT conversation_id FROM source_messages WHERE id=?)"
-                    " AND published=1 AND sequence BETWEEN"
-                    " (SELECT sequence FROM source_messages WHERE id=?)-1 AND"
-                    " (SELECT sequence FROM source_messages WHERE id=?)+1"
-                    " ORDER BY sequence", (source_id, source_id, source_id)):
-                window.append({
-                    "speaker": w["speaker"],
-                    "text": w["text"] or "",
-                    "occurred_at": w["created_at"],
-                    "conversation_title": row["provider"],
-                })
-        except Exception:
-            window = []
-    text = row["text"] or ""
     try:
-        offset = int(a.get("cursor") or 0)
-    except (TypeError, ValueError):
-        offset = 0
-    page_text = text[offset:offset + char_budget]
-    has_more = offset + char_budget < len(text)
-    page = {
-        "kind": "source",
-        "date": (row["created_at"] or "")[:10] or None,
-        "title": "来源消息（无记忆桶原文）",
-        "text": page_text,
-        "source": window,
-        "next_cursor": str(offset + char_budget) if has_more else None,
-        "incomplete_sections": ({"memory": "来源消息分页读取中"}
-                                if has_more else {}),
-    }
-    if has_more:
-        page["partial"] = True
-    return page
+        current = src_query.current_context(source_id)
+    except NotFound:
+        raise SurfaceBlocked("DETAIL_SNAPSHOT_STALE") from None
+    conversation_id = current["conversation"]["id"]
+    cursor = a.get("cursor")
+    page_no = None
+    part = 0
+    cursor_version = None
+    if cursor:
+        try:
+            prefix, cursor_version, number, part_raw = str(cursor).split(":")
+            if prefix != "source":
+                raise ValueError()
+            page_no = int(number)
+            if part_raw == "last":
+                part = None
+            elif part_raw.startswith("p"):
+                part = int(part_raw[1:])
+            else:
+                raise ValueError()
+            if page_no < 1 or (part is not None and part < 0):
+                raise ValueError()
+        except ValueError:
+            raise SurfaceBlocked("DETAIL_REF_NOT_SEEN", detail="bad_cursor") from None
+    with db.formal() as conn:
+        version = src_query.conversation_version(conn, conversation_id)
+    if cursor_version is not None and cursor_version != version:
+        raise SurfaceBlocked("DETAIL_SNAPSHOT_STALE")
+    try:
+        opened = src_query.get_conversation(
+            conversation_id, page=page_no or 1, limit=10,
+            around_message_id=source_id if page_no is None else None)
+    except NotFound:
+        raise SurfaceBlocked("DETAIL_SNAPSHOT_STALE") from None
+    page_no = opened["page"]
+    key = snapshot_key(a["detail_ref"], f"source:{page_no}")
+    snap = surface_store.load_detail_snapshot_by_ref(key)
+    if cursor and snap and snap["domain_versions"].get("source") != version:
+        raise SurfaceBlocked("DETAIL_SNAPSHOT_STALE")
+    if not snap or not cursor:
+        rows = []
+        for msg in opened["messages"]:
+            rows.append({
+                "message_id": msg["message_id"], "speaker": msg.get("speaker"),
+                "occurred_at": msg.get("created_at"), "text": msg.get("text") or "",
+                "attachments": msg.get("attachments") or [],
+            })
+        status = {"source": "complete" if rows else "empty"}
+        # 元数据和游标也占字节；所有正文都经过同一个结构分片器。
+        pages = _paginate({"source": rows}, status,
+                          config.SURFACE_DETAIL_PAGE_BYTES - 768)
+        with db.formal() as conn:
+            if version != src_query.conversation_version(conn, conversation_id):
+                raise SurfaceBlocked("DETAIL_SNAPSHOT_UNSTABLE")
+        vector = {"source": version, "page": page_no,
+                  "total_pages": opened["total_pages"]}
+        changed = (current["context_version"] != item.get("source_context_version"))
+        surface_store.save_detail_snapshot(
+            key, None, version, vector, item.get("conversation_scope") or "",
+            principal.principal_id, item.get("source_context_version"), changed,
+            pages, status, len(pages) == 1 and not opened["has_more"])
+        snap = surface_store.load_detail_snapshot_by_ref(key)
+    if not snap:
+        raise SurfaceBlocked("DETAIL_REF_NOT_SEEN", detail="bad_cursor")
+    if part is None:
+        part = len(snap["pages"]) - 1
+    if part >= len(snap["pages"]):
+        raise SurfaceBlocked("DETAIL_REF_NOT_SEEN", detail="bad_cursor")
+    result = _page_view(snap, part)
+    result["kind"] = "source"
+    more_parts = part + 1 < len(snap["pages"])
+    more_pages = page_no < snap["domain_versions"]["total_pages"]
+    result["next_cursor"] = (f"source:{version}:{page_no}:p{part + 1}" if more_parts else
+                             f"source:{version}:{page_no + 1}:p0" if more_pages else None)
+    result["complete"] = not (more_parts or more_pages)
+    if part > 0:
+        result["previous_cursor"] = f"source:{version}:{page_no}:p{part - 1}"
+    elif page_no > 1:
+        result["previous_cursor"] = f"source:{version}:{page_no - 1}:last"
+    return result

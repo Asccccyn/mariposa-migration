@@ -49,6 +49,7 @@ def _policy_on(monkeypatch):
         conn.execute(
             "UPDATE recall_judge_policy SET allowed_data=? WHERE id=1",
             (json.dumps({"event_excerpt": True,
+                         "word_excerpt": True,
                          "structured_metadata": True,
                          "current_dialogue": True,
                          "source_excerpt": True}),))
@@ -155,8 +156,8 @@ def test_words_route_delivers_real_speaker_and_quote(actors, monkeypatch):
     """route=words：引语原样交付（真实说话人），JEV 按用途判断。"""
     _policy_on(monkeypatch)
     _seed_source("conv-moon", [
-        ("sm-j", "human", 1, "中秋那晚的合成消息j"),
-        ("sm-q", "assistant", 2, "中秋那晚的合成消息q")])
+        ("sm-j", "assistant", 1, "我是你的月亮"),
+        ("sm-q", "human", 2, "你是我的月亮")])
     _hold(actors, 0, text="中秋事件正文",
           our_words=[{"speaker": "jiaming", "text": "我是你的月亮",
                       "source_ref": "source_msg:sm-j"},
@@ -239,7 +240,8 @@ def test_raw_probe_not_triggered_when_disabled(actors, monkeypatch):
                   _prepare_args("你说过月亮原话吗", plan, op="v5-raw2"))
     tiers = out["data"]["coverage"]["tiers"]["ev_1"]
     assert tiers["raw_probe"] == {"ran": False, "reason": "raw_disabled"}
-    assert out["data"]["status"] == "empty"   # 真实零结果如实为空，不伪装
+    assert out["data"]["status"] == "blocked"
+    assert out["data"]["reason_code"] == "SURFACE_SUPPLEMENT_BLOCKED"
 
 
 def test_words_winner_carries_bounded_source_context(actors, monkeypatch):
@@ -404,7 +406,7 @@ def test_supplement_incomplete_when_budget_short(actors, monkeypatch):
             "time_hint": None, "speaker": None}
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("那句话怎么说来着", plan, op="v5-sup2"))
-    assert out["data"]["status"] == "empty"
+    assert out["data"]["status"] == "blocked"
     stage = out["data"]["coverage"]["quote_supplement"]["ev_1"]
     assert stage == {"stage": "incomplete", "reason": "budget"}
     assert out["data"]["reason_code"] == "SURFACE_SUPPLEMENT_INCOMPLETE"
@@ -424,7 +426,7 @@ def test_supplement_blocked_records_real_reason(actors, monkeypatch):
             "time_hint": None, "speaker": None}
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("那句话怎么说来着", plan, op="v5-sup3"))
-    assert out["data"]["status"] == "empty"
+    assert out["data"]["status"] == "blocked"
     stage = out["data"]["coverage"]["quote_supplement"]["ev_1"]
     assert stage["stage"] == "source_access_blocked"
     assert out["data"]["reason_code"] == "SURFACE_SUPPLEMENT_BLOCKED"
@@ -501,7 +503,7 @@ def test_source_only_deep_read_via_existing_reader(actors, monkeypatch):
         "detail_ref": item["detail_ref"], "view": "model"})
     data = page["data"]
     assert data["kind"] == "source"
-    assert "我就是你的月亮" in data["text"]
+    assert any("我就是你的月亮" in m["text"] for m in data["source"])
     speakers = [e["text"] for e in data.get("source") or []]
     assert any("上一条合成消息" in t for t in speakers)
     assert any("下一条合成消息" in t for t in speakers)
@@ -532,8 +534,10 @@ def test_same_source_not_rejudged_across_representations(actors, monkeypatch):
     _policy_on(monkeypatch)
     monkeypatch.setattr(config, "RECALL_RAW_FALLBACK_ENABLED", True)
     _seed_source("conv-dup", [
-        ("sm-dup", "assistant", 1, "别处的月亮很亮"),
+        ("sm-dup", "assistant", 1, "月亮很亮"),
     ])
+    with db.formal() as conn:
+        conn.execute("UPDATE source_messages SET created_at='2026-07-09T00:00:00Z' WHERE id='sm-dup'")
     _hold(actors, 0, text="别处事件",
           our_words=[{"speaker": "jiaming", "text": "月亮很亮",
                       "source_ref": "source_msg:sm-dup"}])
@@ -558,7 +562,7 @@ def test_same_source_not_rejudged_across_representations(actors, monkeypatch):
                   _prepare_args("月亮那句", plan, op="v5-f9"))
     # words 候选被拒 → 补查命中同一条来源消息；其 source 表示与 words
     # 表示绑定同一 source_msg —— 跨表示去重后不重复送审
-    assert "别处的月亮很亮" not in judged_texts, "同一来源的 source 表示未入池送审"
+    assert judged_texts == ["月亮很亮"], "正文及上下文未变化时不重复送审"
     assert "月亮很亮" in judged_texts, "words 表示正常审查"
     stage = out["data"]["coverage"]["quote_supplement"]["ev_1"]
     assert stage["stage"] == "supplemented_no_match", stage

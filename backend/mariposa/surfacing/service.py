@@ -21,6 +21,7 @@ from .. import config, db
 from ..errors import Busy, Forbidden, NotFound, OutcomeUnknown
 from ..memory import detail as memory_detail
 from ..recall import judge_policy
+from ..retrieval import fusion
 from . import candidates as cand_mod
 from . import contract, facts
 from . import judge as judge_mod
@@ -223,17 +224,19 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
     plan = _plan_from_args(a)
     if not plan["queries"] or len(plan["queries"]) > int(policy["max_queries"]):
         # schema 已限定 1..3；此处按政策上限再收口（不截断猜意图）
-        return {**base, "surface_run_id": "", "status": "rejected",
+        return {**base, "surface_run_id": "", "status": "blocked",
                 "candidate_snapshot_ref": None, "selected_count": 0,
-                "coverage": {}, "expires_at": None,
-                "reason_code": "SURFACE_EVENT_AMBIGUOUS"}
+                "coverage": {"query_count": len(plan["queries"]),
+                             "query_budget": int(policy["max_queries"])},
+                "expires_at": None,
+                "reason_code": "SURFACE_BUDGET_EXHAUSTED"}
     source = a["source_input"]
     ctx_bytes = len(json.dumps(
         [source, a.get("recent_dialogue") or [], plan],
         ensure_ascii=False).encode("utf-8"))
     if ctx_bytes > int(policy["max_source_context_bytes"]):
         # 超源上限整次拒绝，不把源消息截成不完整请求
-        return {**base, "surface_run_id": "", "status": "rejected",
+        return {**base, "surface_run_id": "", "status": "blocked",
                 "candidate_snapshot_ref": None, "selected_count": 0,
                 "coverage": {"source_context_bytes": ctx_bytes},
                 "expires_at": None,
@@ -249,7 +252,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 "revision": source["revision"], "text": source["text"],
                 "body_hash": source["body_hash"],
                 "occurred_at": source.get("occurred_at")}
-    groups = judge_mod.plan_groups(src_dict, plan)
+    groups = judge_mod.plan_groups(src_dict, plan, a.get("recent_dialogue") or [])
     now_year = _source_year(source)
     route = plan["route"]
     run_event = route in ("event", "mixed")
@@ -343,10 +346,23 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 e["evidence_ref"] = _evidence_ref(e)
                 r["candidates"].append(e)
 
+    for r in retrieval.values():
+        events = [c for c in r["candidates"] if c.get("kind", "event") == "event"]
+        families = {
+            name: fusion.family_rank(sorted(
+                [c for c in events if c.get(f"{name}_rank")],
+                key=lambda c: c[f"{name}_rank"]))
+            for name in ("lexical", "dense")}
+        fused = fusion.rrf_fuse(families)
+        scores = {c["resource_ref"]: c["rrf_score"] for c in fused}
+        for c in events:
+            c["rrf_score"] = scores.get(c["resource_ref"], 0.0)
+
     skip = {ev for ev, d in deterministic.items()
             if d and d.outcome in contract.CONFIRMED_OUTCOMES}
     pool_cap = int(policy.get("judge_pool_cap") or 24)
-    per_cap = max(4, pool_cap // max(1, len(groups)))
+    first_cap = min(pool_cap, 12) if run_words else pool_cap
+    per_cap = max(1, first_cap // max(1, len(groups)))
     judge_pool: list[dict] = []
     selection_pool: list[dict] = []
     seen_ref: set[str] = set()
@@ -367,9 +383,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         ordered_words = sorted(words_first, key=lambda c: (
             -float(c.get("rrf_score") or 0.0), c["resource_ref"]))
         ordered_events = sorted(events, key=lambda c: (
-            -int(c.get("strong_match") is not None),
-            -int(bool(c.get("recall_hit"))),
-            -float(c.get("dense_score") or 0.0), c["resource_ref"]))
+            -float(c.get("rrf_score") or 0.0), c["resource_ref"]))
         ordered = ordered_words + ordered_events
         for c in ordered[:per_cap]:
             if c["resource_ref"] in seen_ref:
@@ -402,20 +416,19 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         coverage["words"] = words_cov
     if degraded:
         coverage["degraded"] = degraded
-    if not selection_pool:
-        # F6：检索层技术失败不是"正常查完没有"——raw/words provider_error
-        # 如实转 blocked（技术失败语义），空结果语义只留给真实查完
-        tier_failed = []
-        for r in retrieval.values():
-            for tname, tier in (r.get("tiers") or {}).items():
-                cov = tier.get("coverage") if isinstance(tier, dict) else None
-                if cov == "provider_error":
-                    tier_failed.append(tname)
-        if tier_failed:
+    for r in retrieval.values():
+        raw = r["tiers"].get("raw_probe") or {}
+        if raw.get("coverage") == "provider_error":
             return {**base, "surface_run_id": "", "status": "blocked",
                     "candidate_snapshot_ref": None, "selected_count": 0,
                     "coverage": coverage, "expires_at": None,
                     "reason_code": "SURFACE_UNKNOWN_OUTCOME"}
+        if run_words and raw.get("reason") not in (None, "our_words_hit"):
+            return {**base, "surface_run_id": "", "status": "blocked",
+                    "candidate_snapshot_ref": None, "selected_count": 0,
+                    "coverage": coverage, "expires_at": None,
+                    "reason_code": "SURFACE_SUPPLEMENT_BLOCKED"}
+    if not selection_pool:
         coverage["judge_requests_prepare"] = 0
         run_id = store.new_surface_run(
             op_key, str(a["conversation_scope"]), "empty",
@@ -480,7 +493,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
     #    无绑定可用时才做有界原文探查。预算/许可不足=必要路径未完成，
     #    不冒充"完整检索后未找到"。
     quote_stage: dict[str, dict] = {}
-    supplemented = False
+    supplement_candidates: list[dict] = []
     if run_words:
         for i, g in enumerate(groups):
             satisfied = any(
@@ -493,12 +506,18 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             if satisfied:
                 quote_stage[g.event_id] = {"stage": "satisfied"}
                 continue
+            if any(a.event_id == g.event_id and a.reason_code == "SURFACE_BODY_TOO_LARGE"
+                   for a in decision.assessments):
+                quote_stage[g.event_id] = {"stage": "incomplete",
+                                           "reason": "SURFACE_BODY_TOO_LARGE"}
+                continue
             if tier.get("ran"):
                 # 检索层零结果时已在首轮前补查（该轮即本组的必要补查），
                 # 补查候选也未被接受 → 如实记补查后仍无匹配
                 quote_stage[g.event_id] = {
-                    "stage": "supplemented_no_match",
-                    "trigger": tier.get("trigger", "zero_first_round")}
+                    "stage": "supplemented_no_match" if tier.get("coverage") == "complete_within_scope" else "incomplete",
+                    "trigger": tier.get("trigger", "zero_first_round"),
+                    "reason": tier.get("coverage")}
                 continue
             ok, stage, why = _supplement_gate(deadline)
             if not ok:
@@ -521,27 +540,33 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             retrieval[g.event_id]["candidates"] = list(
                 retrieval[g.event_id].get("candidates") or []) + \
                 probe["candidates"]
-            # F9a：跨表示去重——已有 words 候选绑定同一来源消息时，其
-            # source_msg 表示是同一材料（含同窗口），不重复入池送审。
-            # 合并时同步计数，阶段按**实际入池数**判定（去重后 0 入池 =
-            # 同材料已审过/无新增 → supplemented_no_match）。
-            seen_sources = {
-                str(c.get("source_ref")) for c in selection_pool
-                if c.get("source_ref")}
+            if probe["coverage"] == "provider_error":
+                quote_stage[g.event_id] = {"stage": "incomplete", "reason": "provider_error"}
+                continue
+            # 相同来源的更完整正文/语境是新证据，只有内容身份相同才合并。
+            def evidence_key(c):
+                return (c.get("source_ref"), c.get("speaker"), c.get("memory_date"),
+                        c.get("quote_text") or c.get("event_text"),
+                        c.get("source_context_text"))
+            seen_evidence = {evidence_key(c) for c in selection_pool if c.get("source_ref")}
             added_count = 0
             for e in probe["candidates"]:
+                if len(judge_pool) >= pool_cap:
+                    quote_stage[g.event_id] = {"stage": "incomplete", "reason": "candidate_budget"}
+                    break
                 if e["resource_ref"] in seen_ref:
                     continue
-                if e.get("source_ref") and e["source_ref"] in seen_sources:
+                if evidence_key(e) in seen_evidence:
                     continue
                 seen_ref.add(e["resource_ref"])
-                if e.get("source_ref"):
-                    seen_sources.add(e["source_ref"])
+                seen_evidence.add(evidence_key(e))
+                supplement_candidates.append(e)
                 judge_pool.append(e)
                 selection_pool.append(e)
                 added_count += 1
+            if quote_stage.get(g.event_id, {}).get("stage") == "incomplete":
+                continue
             if added_count > 0:
-                supplemented = True
                 quote_stage[g.event_id] = {
                     "stage": "supplemented", "trigger": "post_judgment",
                     "hits": probe["hits"], "added": added_count}
@@ -550,13 +575,12 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                     "stage": "supplemented_no_match",
                     "trigger": "post_judgment",
                     "coverage": probe["coverage"]}
-        if supplemented:
-            # 第二趟判断：仅新增 source 候选出站——旧候选在本会话内
-            # 缓存命中（resolved 模型已观测），内容相同不重复付费审。
+        if supplement_candidates:
             _before_deadline(deadline)
-            decision = judge.judge_prepare(
+            added_decision = judge.judge_prepare(
                 src_dict, a.get("recent_dialogue") or [], plan,
-                judge_pool, groups=groups, skip_events=skip)
+                supplement_candidates, groups=groups, skip_events=skip)
+            decision.assessments.extend(added_decision.assessments)
             winners, abstain = _select(selection_pool)
 
     store.record_judge_requests(
@@ -571,6 +595,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
 
     snapshot = {
         "winners": [_snapshot_winner(w) for w in winners],
+        "judgment_context": judge_mod._context_hash("prepare", src_dict, a.get("recent_dialogue") or [], plan=plan),
         "plan": plan,
         "source_input": {"message_id": source["message_id"],
                          "revision": source["revision"],
@@ -599,6 +624,26 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 reason = "SURFACE_SUPPLEMENT_INCOMPLETE"
             elif "source_access_blocked" in stages:
                 reason = "SURFACE_SUPPLEMENT_BLOCKED"
+    capacity_unjudged = sum(a.reason_code == "SURFACE_BODY_TOO_LARGE"
+                            for a in decision.assessments)
+    if capacity_unjudged:
+        coverage["capacity_unjudged"] = capacity_unjudged
+    if not usable and any(a.reason_code == "OUTBOUND_NOT_GRANTED" for a in decision.assessments):
+        status, reason = "blocked", "SURFACE_OUTBOUND_NOT_GRANTED"
+    if run_words:
+        stages = list(quote_stage.values())
+        if any(q.get("reason") == "provider_error" for q in stages):
+            status, reason = "blocked", "SURFACE_UNKNOWN_OUTCOME"
+        elif any(q.get("stage") == "source_access_blocked" for q in stages):
+            status, reason = "blocked", "SURFACE_SUPPLEMENT_BLOCKED"
+        elif any(q.get("stage") == "incomplete" for q in stages) or (
+                not usable and any(c.get("source_context_status") == "incomplete" for c in selection_pool)):
+            status, reason = "blocked", "SURFACE_SUPPLEMENT_INCOMPLETE"
+    capacity_incomplete = (not usable and (capacity_unjudged or any(
+        w.get("skipped_reason") == "SURFACE_BODY_TOO_LARGE" for w in winners))) or any(
+            q.get("reason") == "SURFACE_BODY_TOO_LARGE" for q in quote_stage.values())
+    if capacity_incomplete and reason != "SURFACE_UNKNOWN_OUTCOME":
+        status, reason = "blocked", "SURFACE_BODY_TOO_LARGE"
     run_id = store.new_surface_run(
         op_key, str(a["conversation_scope"]), status, snapshot, coverage,
         policy["policy_revision"], policy["prompt_prepare"], reason)
@@ -617,7 +662,7 @@ def _snapshot_winner(w: dict) -> dict:
         "merged_event_ids", "rank_signal", "tier_hits", "strong_match",
         "kind", "word_id", "speaker", "quote_text", "source_ref",
         "source_id", "source_binding_version", "identity_anchored",
-        "source_context_text")}
+        "source_context_text", "source_context_status", "source_context_version", "source_body_hash")}
 
 
 def _run_expiry(run_id: str) -> str | None:
@@ -716,7 +761,7 @@ def validate(principal, a: dict) -> dict:
         store.complete_operation(principal.principal_id, op_key, result)
         return result
 
-    jp, reason = _surface_gates(policy)
+    jp, reason = _surface_access_gates()
     if reason:
         result = {**base, "status": "blocked", "validation_receipt": None,
                   "as_of": now.isoformat(), "expires_at": None,
@@ -739,6 +784,8 @@ def validate(principal, a: dict) -> dict:
     judge = SurfaceJudge(jp["provider"], policy,
                          deadline_monotonic=deadline, operation_key=op_key, phase="delivery")
     constraints_by_event = run["snapshot"].get("constraints") or {}
+    same_context = run["snapshot"].get("judgment_context") == judge_mod._context_hash(
+        "prepare", target, a.get("recent_dialogue") or [], plan=run["snapshot"].get("plan"))
     try:
         decision = judge.judge_delivery(
             {"message_id": source_input["message_id"],
@@ -746,7 +793,7 @@ def validate(principal, a: dict) -> dict:
              "body_hash": source_input["body_hash"]},
             a.get("recent_dialogue") or [], a["target_input"],
             run["snapshot"].get("plan"), winners,
-            constraints_by_event)
+            constraints_by_event, reuse_prepare=same_context)
     except SurfaceBlocked as sb:
         store.record_judge_requests(op_key, "delivery", jp["provider"],
                                     judge.request_count, None, "blocked")
@@ -764,6 +811,14 @@ def validate(principal, a: dict) -> dict:
     rejected = 0
     reason_code = None
     for w, asm in zip(winners, decision.assessments):
+        if not (jp.get("allowed_data") or {}).get(judge_mod.candidate_grant(w.get("kind") or "event")):
+            rejected += 1
+            reason_code = reason_code or "SURFACE_OUTBOUND_NOT_GRANTED"
+            continue
+        if w.get("source_ref") and not cand_mod.source_evidence_current(w):
+            rejected += 1
+            reason_code = reason_code or "SURFACE_VERSION_STALE"
+            continue
         # 同一份合同：delivery 语义 + relevant_now（contract.admit 内）
         if not asm.strictly_confirmed():
             rejected += 1
@@ -782,7 +837,7 @@ def validate(principal, a: dict) -> dict:
                 reason_code = reason_code or "SURFACE_VERSION_STALE"
                 continue
             # 交付正文取当前来源状态（快照 hash 仅作漂移核对）
-            full_text = (cur["text"] or "").strip()
+            full_text = cur["text"] or ""
             if not full_text or _hash(full_text) != w["body_hash"]:
                 rejected += 1
                 reason_code = reason_code or "SURFACE_VERSION_STALE"
@@ -803,7 +858,7 @@ def validate(principal, a: dict) -> dict:
             items.append({
                 "resource_ref": w.get("resource_ref"),
                 "kind": "source",
-                "event_id": w["event_id"],
+                "event_id": None,
                 "source_id": w.get("source_id"),
                 "memory_id": None,
                 "memory_version": None,
@@ -817,9 +872,8 @@ def validate(principal, a: dict) -> dict:
                 "quote_text": w.get("quote_text"),
                 "source_ref": w.get("source_ref"),
             })
-            with db.formal() as conn:
-                items[-1]["source_context_text"] = cand_mod.source_window(
-                    conn, str(w.get("source_ref") or ""))
+            items[-1].update({key: w.get(key) for key in (
+                "source_context_text", "source_context_version", "source_body_hash")})
             continue
         if w.get("kind") == "words":
             # words 证据：引语原文/说话人/来源绑定按当前 our_words 行复核
@@ -851,9 +905,7 @@ def validate(principal, a: dict) -> dict:
                     "SURFACE_UNCERTAIN")
                 continue
             detail_ref = "sdr_" + secrets.token_hex(16)
-            with db.formal() as conn:
-                source_context = cand_mod.source_window(
-                    conn, str(w.get("source_ref") or ""))
+            source_context = w.get("source_context_text")
             items.append({
                 "resource_ref": w.get("resource_ref"),
                 "kind": "words",
@@ -874,6 +926,8 @@ def validate(principal, a: dict) -> dict:
                 # 定向来源展开（docs/02 §5）：有界上下文随引语交付，
                 # 完整来源仍可经既有深读入口继续阅读
                 "source_context_text": source_context,
+                "source_context_version": w.get("source_context_version"),
+                "source_body_hash": w.get("source_body_hash"),
             })
             continue
         # 版本/正文/跨域向量复核：赢家与当前正式状态不一致 → 该事件
@@ -971,7 +1025,7 @@ def check(principal, a: dict) -> dict:
     invalid = lambda code: {          # noqa: E731
         "valid": False, "as_of": now.isoformat(), "expires_at": None,
         "accepted_detail_refs": [], "reason_code": code}
-    _, reason = _surface_access_gates()
+    jp, reason = _surface_access_gates()
     if reason:
         return invalid(reason)
     if receipt is None or receipt["status"] != "issued":
@@ -990,7 +1044,13 @@ def check(principal, a: dict) -> dict:
         return invalid("SURFACE_TIMEOUT")
 
     accepted: list[str] = []
+    grant_denied = False
     for item in receipt["items"]:
+        if not (jp.get("allowed_data") or {}).get(judge_mod.candidate_grant(item.get("kind") or "event")):
+            grant_denied = True
+            continue
+        if item.get("source_ref") and not cand_mod.source_evidence_current(item):
+            continue
         with db.formal() as conn:
             if item.get("kind") == "words":
                 cur = cand_mod.words_current_state(
@@ -1016,7 +1076,7 @@ def check(principal, a: dict) -> dict:
             continue
         accepted.append(item["detail_ref"])
     if not accepted:
-        return invalid("SURFACE_VERSION_STALE")
+        return invalid("SURFACE_OUTBOUND_NOT_GRANTED" if grant_denied else "SURFACE_VERSION_STALE")
     age_ms = max(1, int(config.SURFACE_MAX_RECEIPT_AGE_MS))
     expires = (_dt.datetime.now(_dt.timezone.utc)
                + _dt.timedelta(milliseconds=age_ms)).isoformat()
@@ -1028,10 +1088,6 @@ def check(principal, a: dict) -> dict:
 
 def detail_read(principal, a: dict) -> dict:
     page = memory_detail.read_page(principal, a)
-    if page.get("kind") == "source":
-        # F4d：source-only 深读页已是模型形状的有界来源页（自带分页/
-        # 截断标注），不经记忆桶 detail_view 投影重排
-        return page
     if a.get("view") == "model":
         from ..memory.model_projection import detail_view
         # Resolve history labels from the complete private snapshot, not just

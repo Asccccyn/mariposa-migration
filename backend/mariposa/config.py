@@ -205,8 +205,8 @@ SURFACE_ENABLED = _flag("MARIPOSA_SURFACE_ENABLED", "")
 # 到 Sol plan（purpose/route/breadth/queries）；JEV 问句改 serves_purpose 为主，
 # same_occurrence 仅作定位锚（不再全局门控）；selection 歧义门按用途改造。
 # revision/prompt/schema 升版使 v4 run 在 validate 处失效、v4 缓存换键。
-SURFACE_POLICY_REVISION = 5
-SURFACE_POLICY_VERSION = "surface-v5-purpose"
+SURFACE_POLICY_REVISION = 6
+SURFACE_POLICY_VERSION = "surface-v6-source-evidence"
 SURFACE_PROMPT_PREPARE = "surface_prepare_v5"
 SURFACE_PROMPT_DELIVERY = "surface_delivery_v5"
 # 判断 schema 版本（judge-decision.schema.json 的 schema_version const）
@@ -240,12 +240,8 @@ SURFACE_CANDIDATE_UNION_CAP = _env_int(
     "MARIPOSA_SURFACE_CANDIDATE_UNION_CAP", 60)
 SURFACE_CANDIDATES_PER_HYPOTHESIS_CAP = _env_int(
     "MARIPOSA_SURFACE_CANDIDATES_PER_HYPOTHESIS_CAP", 20)
-SURFACE_MAX_EVENT_HYPOTHESES = _env_int(
-    "MARIPOSA_SURFACE_MAX_EVENT_HYPOTHESES", 24)
 SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB = _env_int(
     "MARIPOSA_SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB", 8)
-SURFACE_JUDGE_BATCH_SIZE = _env_int(
-    "MARIPOSA_SURFACE_JUDGE_BATCH_SIZE", 12)
 # SOL_RECALL_REFACTOR 工程初值（docs/02 §4）：一次任务候选去重后进入
 # 审查的上限 24；related 交付预算 6（可配置工作预算，不是"历史只有六件"，
 # 也不复用旧 RECALL_DELIVERY_LIMIT=3 的全局 top-3 业务硬门）。

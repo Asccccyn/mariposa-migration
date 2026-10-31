@@ -252,11 +252,12 @@ def tiered_partition_retrieval(conn, query: dict, hyp_id: str,
         if e is not None:
             e["tier_hits"].append("date")
             entries[mid] = e
-    for mid, card in t2["cards_by_id"].items():
+    for rank, (mid, card) in enumerate(t2["cards_by_id"].items(), 1):
         e = entries.get(mid) or _entry_from_memory(conn, mid, hyp_id, card)
         if e is None:
             continue
         e["tier_hits"].append("lexical")
+        e["lexical_rank"] = rank
         e["recall_hit"] = True
         e["matched_fields"] = list(card.get("matched_fields") or [])
         entries[mid] = e
@@ -290,13 +291,10 @@ def dense_supplement(conn, semantic: str, hyp_id: str,
     只进语义路径（相似度不是身份）。空结果不等于"库里没有"——状态由
     调用方写入 coverage。
     F2（审计 2026-10-31）：semantic 模块 import 曾遮蔽同名参数，把模块
-    对象传给 dense_tail——现改名 _semantic_mod 并对查询串做显式断言。"""
+    对象传给 dense_tail——模块使用别名，输入校验仍由入口schema负责。"""
     from ..retrieval import semantic as _semantic_mod
     from ..retrieval import query_plan as qp
     from ..retrieval.semantic import LOCAL_PROVIDERS
-    if not isinstance(semantic, str) or not semantic.strip():
-        # 查询串缺失是接线缺陷，不静默当空结果
-        return [], {"status": "provider_error", "hits": 0, "pending": 0}
     status = {"status": "not_requested", "hits": 0, "pending": 0}
     if config.SEMANTIC_PROVIDER not in LOCAL_PROVIDERS:
         status["status"] = "unavailable"
@@ -320,16 +318,18 @@ def dense_supplement(conn, semantic: str, hyp_id: str,
     status["status"] = cov.get("dense_event") or "complete_within_scope"
     status["pending"] = int(cov.get("dense_pending_vectors") or 0)
     out: list[dict] = []
-    for c in cards:
+    for rank, c in enumerate(cards, 1):
         mid = c["memory_id"]
         if mid in existing:
             existing[mid]["tier_hits"].append("dense")
+            existing[mid]["dense_rank"] = rank
             continue
         e = _entry_from_memory(conn, mid, hyp_id, c)
         if e is None:
             continue
         e["tier_hits"].append("dense")
         e["dense_score"] = c.get("score")
+        e["dense_rank"] = rank
         out.append(e)
     status["hits"] = len(cards)
     return out, status
@@ -498,7 +498,7 @@ def raw_source_candidates(query: dict, hyp_id: str,
             continue
         # 交付身份=来源消息全文（不截断/不摘要；超体由 finalize 如实跳过）；
         # excerpt 只是命中窗口引语
-        full_text = (h.get("text") or excerpt).strip()
+        full_text = h.get("text") or excerpt
         out.append({
             "kind": "source",
             "resource_ref": h["resource_ref"],
@@ -509,7 +509,7 @@ def raw_source_candidates(query: dict, hyp_id: str,
             "date_confidence": None,
             "original_title": None,
             "event_text": full_text,
-            "quote_text": excerpt,
+            "quote_text": full_text,
             "body_hash": hashlib.sha256(
                 full_text.encode("utf-8")).hexdigest(),
             "speaker": h.get("speaker"),
@@ -542,96 +542,66 @@ def source_facts(entry: dict) -> dict:
 
 
 def source_current_state(conn, source_id: str) -> dict | None:
-    """source-only 交付复核：来源消息仍存在且已发布、命中窗口仍在正文。"""
-    row = conn.execute(
-        "SELECT id, text, speaker, created_at, published"
-        " FROM source_messages WHERE id=?", (source_id,)).fetchone()
-    if row is None or not row["published"]:
+    from ..source import query as source_query
+    from ..errors import NotFound
+    try:
+        opened = source_query.current_context(source_id, context=0)
+    except NotFound:
         return None
-    return {"source_id": row["id"], "text": row["text"] or "",
-            "speaker": row["speaker"],
-            "occurred_date": (row["created_at"] or "")[:10] or None}
-
-
-def source_window(conn, source_ref: str, before: int = 1, after: int = 1,
-                   budget_bytes: int = 4096) -> str | None:
-    """围绕命中消息的有界来源窗口（R3 裁定③）：前文与**后文**都可读、
-    可按需扩展（before/after 参数），初始窗口小不等于固定排除后文——
-    续句/纠正/"刚才那句是引用"等关键语境常在后一条。返回按消息顺序
-    标注说话人的有界正文；超预算从最旧一侧收窄并如实截短（coverage
-    记录），完整来源仍经既有深读入口可读。已有可靠绑定时定向读取，
-    不做全库搜索。"""
-    if not isinstance(source_ref, str) or not source_ref.startswith(
-            "source_msg:"):
-        return None
-    mid = source_ref[len("source_msg:"):]
-    center = conn.execute(
-        "SELECT id, conversation_id, sequence, speaker, text, created_at"
-        " FROM source_messages WHERE id=?", (mid,)).fetchone()
-    if center is None:
-        return None
-
-    def _rows(where_seq: str, order: str, limit: int) -> list:
-        if limit <= 0:
-            return []
-        return conn.execute(
-            f"SELECT id, speaker, text, created_at FROM source_messages"
-            f" WHERE conversation_id=? AND sequence {where_seq} ?"
-            f" AND published=1 ORDER BY {order} LIMIT ?",
-            (center["conversation_id"], center["sequence"],
-             limit)).fetchall()
-
-    prev = list(reversed(_rows("<", "sequence DESC", before)))
-    nxt = _rows(">", "sequence ASC", after)
-
-    def _line(r) -> str:
-        who = {"jiaming": "char", "qiaosheng": "宿主用户"}.get(
-            r["speaker"], r["speaker"] or "?")
-        when = (r["created_at"] or "")[:16]
-        return f"{who}({when})：{r['text'] or ''}"
-
-    # F4c：容量不足时先丢最旧前文；仍超则保中心+最近后文并如实标注
-    # 截断（不冒称完整；完整内容沿既有深读入口可读）
-    def _join(rows_prev):
-        return "\n".join([_line(r) for r in rows_prev] + [_line(center)]
-                          + [_line(r) for r in nxt])
-
-    out = _join(prev)
-    while (len(out.encode("utf-8")) > budget_bytes and prev):
-        prev = prev[1:]
-        out = _join(prev)
-    if len(out.encode("utf-8")) > budget_bytes:
-        keep = max(1, budget_bytes // 3)
-        out = out[-keep:] if len(out) > keep else out
-        out += "\n（上下文超出字节预算，已按最近消息截断；完整内容可继续深读）"
-    return out
+    row = opened["message"]
+    return {"source_id": row["message_id"], "text": row["text"] or "",
+            "speaker": row.get("speaker"),
+            "occurred_date": row.get("occurred_date")}
 
 
 def attach_source_window(conn, entries: list[dict],
-                         before: int = 1, after: int = 1) -> None:
-    """给 words/source 候选附上有界双向窗口（进 JEV 核对视图与交付）。
-    event 候选不带窗口（普通事件不自动打开原文，docs/01 §7）。
-
-    F4a（审计 2026-10-31）：窗口是**来源层文本**，出站（给 JEV/主模型）
-    与原文补查同门——judge 层 source_excerpt 许可缺失时不附窗口（本地
-    引语/事件正文仍按既有许可交付），不绕过授权读前后文。"""
+                         before: int = 5, after: int = 5) -> None:
     from ..recall import judge_policy
     from ..retrieval import raw_access
-    ok, _basis = raw_access.judge_outbound_authorization(
-        judge_policy.effective())
-    if not ok:
-        for e in entries:
-            if e.get("kind") in ("words", "source"):
-                e["source_context_text"] = None
-        return
-    for e in entries:
-        if e.get("kind") not in ("words", "source"):
+    from ..source import query as source_query
+    from ..errors import NotFound
+    allowed, _ = raw_access.judge_outbound_authorization(judge_policy.effective())
+    for entry in entries:
+        if entry.get("kind") not in ("words", "source") or not entry.get("source_ref"):
             continue
-        ref = e.get("source_ref")
-        if not ref:
-            continue
+        entry["source_context_text"] = None
         try:
-            e["source_context_text"] = source_window(
-                conn, str(ref), before=before, after=after)
-        except Exception:
-            e["source_context_text"] = None
+            opened = source_query.current_context(
+                entry["source_ref"].split(":", 1)[1],
+                context=max(before, after) if allowed else 0)
+            entry["source_body_hash"] = hashlib.sha256(
+                opened["message"]["text"].encode("utf-8")).hexdigest()
+            if not allowed:
+                entry["source_context_status"] = "blocked"
+                continue
+            rows = opened["context_before"][-before:] if before else []
+            rows += [opened["message"]] + opened["context_after"][:after]
+            text = "\n".join(
+                f"{r.get('speaker') or r.get('normalized_sender') or '?'}"
+                f"({r.get('created_at') or ''})：{r.get('text') or ''}" for r in rows)
+            entry["source_context_version"] = opened["context_version"]
+            entry["source_context_status"] = "complete"
+            if len(text.encode("utf-8")) > config.SURFACE_MAX_EVENT_BODY_BYTES:
+                entry["source_context_status"] = "incomplete"
+            else:
+                entry["source_context_text"] = text
+        except NotFound:
+            entry["source_context_status"] = "stale"
+
+
+def source_evidence_current(entry: dict) -> bool:
+    """使用前复核可变化的来源版本；不重新判断同一份证据。"""
+    from ..source import query as source_query
+    from ..errors import NotFound
+    ref = entry.get("source_ref")
+    if not ref:
+        return True
+    try:
+        opened = source_query.current_context(ref.split(":", 1)[1])
+    except NotFound:
+        return False
+    if entry.get("source_body_hash") != hashlib.sha256(
+            opened["message"]["text"].encode("utf-8")).hexdigest():
+        return False
+    return (not entry.get("source_context_version")
+            or entry["source_context_version"] == opened["context_version"])

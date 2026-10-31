@@ -25,11 +25,13 @@ from mariposa.surfacing import judge as surface_judge
 from mariposa.surfacing import selection as sel
 from mariposa.surfacing.models import SurfaceBlocked, surface_policy_snapshot
 from tests.conftest import reset_all
+from tests.unit.test_surface_v5_purpose import _policy_on
 
 
 @pytest.fixture(autouse=True)
-def _env():
+def _env(monkeypatch):
     reset_all()
+    _policy_on(monkeypatch)
     surface_judge.clear_transport_override()
     yield
     surface_judge.clear_transport_override()
@@ -354,6 +356,7 @@ class TestSurfaceJudge:
         # 不拿标题代替），且没有任何出站请求
         assert decision.assessments[0].verdict == "uncertain"
         assert decision.assessments[0].outcome == contract.UNKNOWN
+        assert decision.assessments[0].reason_code == "SURFACE_BODY_TOO_LARGE"
         assert transport.calls == []
 
     # ------------------------------------------------------------ 缓存

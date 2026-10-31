@@ -14,11 +14,13 @@ from mariposa.surfacing import judge as surface_judge
 from mariposa.surfacing import selection as sel
 from mariposa.surfacing.models import surface_policy_snapshot
 from tests.conftest import reset_all
+from tests.unit.test_surface_v5_purpose import _policy_on
 
 
 @pytest.fixture(autouse=True)
-def _env():
+def _env(monkeypatch):
     reset_all()
+    _policy_on(monkeypatch)
     surface_judge.clear_transport_override()
     yield
     surface_judge.clear_transport_override()
@@ -218,7 +220,7 @@ class _Transport:
         out = {}
         for k in payload["questions"]:
             view = payload["state"]["candidates"][0]
-            ref = next((c["resource_ref"] for c in self.pool if c["event_text"] == view["text"] and (c.get("original_title") or "") == view["title"]), "")
+            ref = next((c["resource_ref"] for c in self.pool if c["event_text"] == view["text"]), "")
             out[k] = {"noul": self.per_ref.get(ref, self.default)}
         return {"answers": out, "model": self.model}
 
@@ -339,7 +341,7 @@ class TestContractIdentity:
         assert p["judge_schema_version"] == "surface-judge-v3"
         assert p["purpose_rules_version"] == "purpose-v1"
         assert p["prompt_prepare"] == "surface_prepare_v5"
-        assert p["policy_revision"] == 5
+        assert p["policy_revision"] == 6
 
     def test_fingerprint_sensitive_to_every_contract_field(self):
         base = C.contract_fingerprint(_policy(), "surface:typesafe_jev:jev-latest")
@@ -347,7 +349,7 @@ class TestContractIdentity:
                      ("delivery_same_occurrence_threshold", 0.95),
                      ("facts_rules_version", "facts-v3"),
                      ("prompt_prepare", "surface_prepare_v6"),
-                     ("risk_threshold", 0.05), ("policy_revision", 6),
+                     ("risk_threshold", 0.05), ("policy_revision", _policy()["policy_revision"] + 1),
                      ("judge_schema_version", "surface-judge-v4"),
                      ("purpose_rules_version", "purpose-v2")):
             assert C.contract_fingerprint(_policy(**{k: v}),

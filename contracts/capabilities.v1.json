@@ -1013,7 +1013,7 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "自动浮现准备：既有候选生成→事件分组→严格 prepare 判断→每事件唯一赢家（快照入 surface 运行库；judge 费用独立台账；默认 SURFACE_ENABLED=false 时 blocked）"
+      "description": "自动浮现准备（v5）：消费 Sol 检索计划（purpose/route/breadth/queries）→ event/words 分域检索→按用途严格 prepare 判断（serves_purpose 主问；same_occurrence 仅定位锚）→按 breadth 选证据规模（快照入 surface 运行库；judge 费用独立台账；默认 SURFACE_ENABLED=false 时 blocked）"
     },
     {
       "canonical_name": "memory.surfacing.validate",
