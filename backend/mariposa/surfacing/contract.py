@@ -40,12 +40,14 @@ NON_COMPETING_OUTCOMES = frozenset({REJECT_FACTS, NOT_SAME})
 
 SEM_CONFIRMED, SEM_NOT_SAME, SEM_UNKNOWN = "confirmed", "not_same", "unknown"
 
-#: 本合同出站的有限问句集合（prepare 只问 same_occurrence；delivery 加
-#: relevant_now）。ambiguity_risk / participants / time_status /
-#: sufficient_evidence / distinct / pair_same 全部退役：前四项改由 facts
-#: 确定性校验，后两项随分组降级为分区而不再付费。
-PREPARE_QUESTIONS = ("same_occurrence",)
-DELIVERY_QUESTIONS = ("same_occurrence", "relevant_now")
+#: 本合同出站的有限问句集合（SOL_RECALL_REFACTOR v5）：语义主问句是
+#: serves_purpose——候选是否服务当前检索目的（purpose 由 Sol plan 提供，
+#: 随 state 出站）。same_occurrence 只作**定位锚**（selection 仅在
+#: "single + 明确定位某次事件 + 多个不同桶都被锚定"时判真实对象歧义），
+#: 不再是全局准入条件——related 与非定位 single 不因它被拒。
+#: delivery 加 relevant_now；participants/time/evidence 仍由 facts 确定性校验。
+PREPARE_QUESTIONS = ("serves_purpose", "same_occurrence")
+DELIVERY_QUESTIONS = ("serves_purpose", "relevant_now")
 
 
 def _valid_noul(value) -> bool:
@@ -137,6 +139,7 @@ def contract_fingerprint(policy: dict, requested_model: str) -> str:
         "anchors_rules_version": policy.get("anchors_rules_version"),
         "deterministic_rules_version": policy.get("deterministic_rules_version"),
         "deterministic_max_date_set": policy.get("deterministic_max_date_set"),
+        "purpose_rules_version": policy.get("purpose_rules_version"),
         "requested_model": requested_model,
     }
     return hashlib.sha256(json.dumps(

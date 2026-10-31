@@ -16,6 +16,9 @@ ERROR_CODES = frozenset({
     "SURFACE_PREPARE_NOT_READY", "SURFACE_TARGET_MISMATCH",
     "SURFACE_TARGET_CHANGED", "SURFACE_TARGET_MISSED",
     "SURFACE_NOT_RELEVANT_NOW", "SURFACE_UNCERTAIN",
+    # R3 裁定①（2026-10-30）：找原话的必要来源补查未执行——预算/时间
+    # 不够（INCOMPLETE）或来源访问被阻断（BLOCKED）。都不是"查完未找到"。
+    "SURFACE_SUPPLEMENT_INCOMPLETE", "SURFACE_SUPPLEMENT_BLOCKED",
     "SURFACE_EVENT_AMBIGUOUS", "SURFACE_VERSION_STALE",
     "SURFACE_ALREADY_COVERED", "SURFACE_BODY_TOO_LARGE",
     "SURFACE_TIMEOUT", "SURFACE_POLICY_CHANGED", "SURFACE_SCOPE_DENIED",
@@ -43,14 +46,6 @@ def forbid_surface(code: str, **details):
 
 
 @dataclass
-class EventHypothesis:
-    hypothesis_id: str
-    start_cp: int
-    end_cp: int
-    inherited_date_span: dict | None = None
-
-
-@dataclass
 class CandidateAssessment:
     """单个 (event, candidate) 的归一化判断结果（provider 无关）。
 
@@ -73,6 +68,9 @@ class CandidateAssessment:
     rank_signal: float | None = None  # [0,1]，仅排序用，不是确认
     reason_code: str = "INSUFFICIENT_EVIDENCE"
     resolved_model: str | None = None  # 本次判断实际应答的模型版本
+    #: same_occurrence ≥ 门限 → 该候选被锚定为"用户正在定位的那次往事"。
+    #: 只用于 selection 的真实对象歧义检查，不参与准入（v5 用途合同）。
+    identity_anchored: bool = False
 
     def strictly_confirmed(self) -> bool:
         """可交付 = outcome ∈ CONFIRMED_*，且 delivery 阶段 relevant_now 为
@@ -130,6 +128,9 @@ def surface_policy_snapshot() -> dict:
         "anchors_rules_version": config.SURFACE_ANCHORS_RULES_VERSION,
         "deterministic_rules_version": config.SURFACE_DETERMINISTIC_RULES_VERSION,
         "deterministic_max_date_set": config.SURFACE_DETERMINISTIC_MAX_DATE_SET,
+        "purpose_rules_version": config.SURFACE_PURPOSE_RULES_VERSION,
+        "judge_pool_cap": config.SURFACE_JUDGE_POOL_CAP,
+        "related_delivery_budget": config.SURFACE_RELATED_DELIVERY_BUDGET,
         "dense_queries_per_job": config.SURFACE_DENSE_QUERIES_PER_JOB,
         "positive_threshold": config.SURFACE_POSITIVE_NOUL_THRESHOLD,
         "risk_threshold": config.SURFACE_RISK_NOUL_THRESHOLD,
@@ -137,9 +138,10 @@ def surface_policy_snapshot() -> dict:
         "delivery_same_occurrence_threshold": config.SURFACE_DELIVERY_SAME_OCCURRENCE_THRESHOLD,
         "candidate_union_cap": config.SURFACE_CANDIDATE_UNION_CAP,
         "per_hypothesis_cap": config.SURFACE_CANDIDATES_PER_HYPOTHESIS_CAP,
-        "max_hypotheses": config.SURFACE_MAX_EVENT_HYPOTHESES,
+        # F9（审计 2026-10-31）：max_hypotheses/judge_batch_size 是旧假设链
+        # 与"批量请求"声明的残留，v5 无读者——从快照撤下（配置常量随
+        # 迁移历史保留，不再进政策面）
         "max_queries": config.SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB,
-        "judge_batch_size": config.SURFACE_JUDGE_BATCH_SIZE,
         "max_judge_request_bytes": config.SURFACE_MAX_JUDGE_REQUEST_BYTES,
         "max_judge_job_input_bytes": config.SURFACE_MAX_JUDGE_JOB_INPUT_BYTES,
         "max_event_body_bytes": config.SURFACE_MAX_EVENT_BODY_BYTES,

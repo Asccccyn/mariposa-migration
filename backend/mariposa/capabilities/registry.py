@@ -392,9 +392,12 @@ def _register() -> dict[str, Capability]:
     # _SURFACE_RUNTIME_CAPS），不进正式能力幂等缓存；E 侧专用
     # service binding 的 capabilities_allowlist 只放行这四个名字。
     add("memory.surfacing.prepare", _surface_prepare, _owners(), True,
-        description="自动浮现准备：既有候选生成→事件分组→严格 prepare "
-                    "判断→每事件唯一赢家（快照入 surface 运行库；judge "
-                    "费用独立台账；默认 SURFACE_ENABLED=false 时 blocked）")
+        description="自动浮现准备（v5）：消费 Sol 检索计划"
+                    "（purpose/route/breadth/queries）→ event/words 分域"
+                    "检索→按用途严格 prepare 判断（serves_purpose 主问；"
+                    "same_occurrence 仅定位锚）→按 breadth 选证据规模"
+                    "（快照入 surface 运行库；judge 费用独立台账；默认 "
+                    "SURFACE_ENABLED=false 时 blocked）")
     add("memory.surfacing.validate", _surface_validate, _owners(), True,
         description="投递前复核：目标消息当前相关性+版本/域向量复核+"
                     "验证回执签发（不检索；不改原赢家；deadline 内有界）")

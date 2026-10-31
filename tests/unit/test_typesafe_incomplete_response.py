@@ -99,7 +99,7 @@ def test_recovery_obeys_absolute_deadline(monkeypatch):
 
 def test_surface_cache_reuses_recovered_value_but_never_invalid_partial(monkeypatch):
     from tests.conftest import reset_all
-    from tests.unit.test_surface_selection_judge import _pool_entry,_SOURCE,_HYP
+    from tests.unit.test_surface_selection_judge import _pool_entry,_SOURCE,_PLAN
     from mariposa.surfacing import judge
     from mariposa.surfacing.models import surface_policy_snapshot,SurfaceBlocked
     from mariposa import db
@@ -113,13 +113,13 @@ def test_surface_cache_reuses_recovered_value_but_never_invalid_partial(monkeypa
         return response(json.dumps(b).encode())
     monkeypatch.setattr(ts.urllib.request,'urlopen',urlopen)
     j=judge.SurfaceJudge('typesafe_jev',surface_policy_snapshot())
-    first=j.judge_prepare(_SOURCE,[],_HYP,[_pool_entry()])
-    second=j.judge_prepare(_SOURCE,[],_HYP,[_pool_entry()])
+    first=j.judge_prepare(_SOURCE,[],_PLAN,[_pool_entry()])
+    second=j.judge_prepare(_SOURCE,[],_PLAN,[_pool_entry()])
     assert first.assessments[0].rank_signal==second.assessments[0].rank_signal==0.95
-    assert len(calls)==1 and j.cache_hits==1
+    assert len(calls)==1 and j.cache_hits==2   # v5 两问各命中一次
     with db.recall_runtime() as c:count=c.execute('SELECT COUNT(*) FROM jev_feature_cache').fetchone()[0]
     valid[0]=False
     with pytest.raises(SurfaceBlocked,match='SURFACE_UNKNOWN_OUTCOME'):
-        j.judge_prepare({**_SOURCE,'body_hash':'new-input'},[],_HYP,[_pool_entry()])
+        j.judge_prepare({**_SOURCE,'body_hash':'new-input'},[],_PLAN,[_pool_entry()])
     with db.recall_runtime() as c:assert c.execute('SELECT COUNT(*) FROM jev_feature_cache').fetchone()[0]==count
     assert len(calls)==2

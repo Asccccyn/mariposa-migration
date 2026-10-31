@@ -83,9 +83,10 @@ def _prepare_args(actors, text="7.9记忆库做成了"):
                           "text": text, "body_hash": "a" * 64,
                           "occurred_at": None},
         "recent_dialogue": [],
-        "event_hypotheses": [
-            {"hypothesis_id": "h1", "start_cp": 0, "end_cp": 9,
-             "inherited_date_span": None}],
+        "plan": {"purpose": "找用户当前提到的往事证据",
+                 "route": "event", "breadth": "single",
+                 "queries": [{"semantic": text, "keywords": []}],
+                 "time_hint": None, "speaker": None},
     }
 
 
@@ -116,19 +117,18 @@ class TestGates:
         out = _invoke(actors, "memory.surfacing.prepare", _prepare_args(actors))
         assert out["data"]["reason_code"] == "SURFACE_BUDGET_UNCONFIGURED"
 
-    def test_hypotheses_over_cap_rejected_whole(self, actors, monkeypatch):
+    def test_queries_over_cap_rejected_whole(self, actors, monkeypatch):
         _policy_on(monkeypatch)
         args = _prepare_args(actors)
-        args["event_hypotheses"] = [
-            {"hypothesis_id": f"h{i}", "start_cp": 0, "end_cp": 2,
-             "inherited_date_span": None}
-            for i in range(config.SURFACE_MAX_EVENT_HYPOTHESES + 1)]
-        # registry 面：schema maxItems=24 结构性先拦
+        args["plan"]["queries"] = [
+            {"semantic": f"方向{i}", "keywords": []} for i in range(4)]
+        # registry 面：schema maxItems=3 结构性先拦（v5：查询方向上限）
         with pytest.raises(Forbidden) as ei:
             _invoke(actors, "memory.surfacing.prepare", args)
         assert "SCHEMA_VIOLATION" in str(ei.value) or \
             ei.value.code == "SCHEMA_VIOLATION"
-        # service 面（防御纵深）：直调同样整次拒绝，不截前半段猜意图
+        # service 面（防御纵深）：政策上限收紧后同样整次拒绝，不截前半段
+        monkeypatch.setattr(config, "SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB", 3)
         from mariposa.surfacing import service as surface_service
         out = surface_service.prepare(actors["jiaming"], args)
         assert out["status"] == "rejected"

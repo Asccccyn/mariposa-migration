@@ -201,12 +201,18 @@ SURFACE_ENABLED = _flag("MARIPOSA_SURFACE_ENABLED", "")
 # 一份准入合同。revision 升 2 使 v1 下 prepare 的 run 在 validate 处按
 # SURFACE_POLICY_CHANGED 失效；v1 判断缓存因 schema 版本换键自然不可达，
 # 不删不截。
-SURFACE_POLICY_REVISION = 4
-SURFACE_POLICY_VERSION = "surface-v4-semantic-only"
-SURFACE_PROMPT_PREPARE = "surface_prepare_v4"
-SURFACE_PROMPT_DELIVERY = "surface_delivery_v4"
+# v5（SOL_RECALL_REFACTOR 2026-10-30）：prepare 合同从 event_hypotheses 迁移
+# 到 Sol plan（purpose/route/breadth/queries）；JEV 问句改 serves_purpose 为主，
+# same_occurrence 仅作定位锚（不再全局门控）；selection 歧义门按用途改造。
+# revision/prompt/schema 升版使 v4 run 在 validate 处失效、v4 缓存换键。
+SURFACE_POLICY_REVISION = 5
+SURFACE_POLICY_VERSION = "surface-v5-purpose"
+SURFACE_PROMPT_PREPARE = "surface_prepare_v5"
+SURFACE_PROMPT_DELIVERY = "surface_delivery_v5"
 # 判断 schema 版本（judge-decision.schema.json 的 schema_version const）
-SURFACE_JUDGE_SCHEMA_VERSION = "surface-judge-v2"
+SURFACE_JUDGE_SCHEMA_VERSION = "surface-judge-v3"
+# 用途判断规则版本（prompts/JEV_PURPOSE_RULES 合入）：进合同指纹
+SURFACE_PURPOSE_RULES_VERSION = "purpose-v1"
 # 确定性硬校验规则版本（facts.py）；进合同指纹与 policy 快照
 SURFACE_FACTS_RULES_VERSION = "facts-v2"
 # P2（她 2026-10-20 二批复）：召回词项/强事件身份规则与确定性准入规则版本，
@@ -240,6 +246,17 @@ SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB = _env_int(
     "MARIPOSA_SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB", 8)
 SURFACE_JUDGE_BATCH_SIZE = _env_int(
     "MARIPOSA_SURFACE_JUDGE_BATCH_SIZE", 12)
+# SOL_RECALL_REFACTOR 工程初值（docs/02 §4）：一次任务候选去重后进入
+# 审查的上限 24；related 交付预算 6（可配置工作预算，不是"历史只有六件"，
+# 也不复用旧 RECALL_DELIVERY_LIMIT=3 的全局 top-3 业务硬门）。
+SURFACE_JUDGE_POOL_CAP = _env_int(
+    "MARIPOSA_SURFACE_JUDGE_POOL_CAP", 24)
+SURFACE_RELATED_DELIVERY_BUDGET = _env_int(
+    "MARIPOSA_SURFACE_RELATED_DELIVERY_BUDGET", 6)
+# R3 裁定①：找原话必要补查的最低剩余预算——低于此值不做补查并如实
+# 记"必要路径未完成"（SURFACE_SUPPLEMENT_INCOMPLETE），不冒充查完。
+SURFACE_SUPPLEMENT_MIN_BUDGET_MS = _env_int(
+    "MARIPOSA_SURFACE_SUPPLEMENT_MIN_BUDGET_MS", 1500)
 SURFACE_MAX_AUTO_ADDED_TOKENS_PER_TURN = _env_int(
     "MARIPOSA_SURFACE_MAX_AUTO_ADDED_TOKENS_PER_TURN", 4096)
 SURFACE_MAX_AUTO_RETAINED_TOKENS_PER_WINDOW = _env_int(

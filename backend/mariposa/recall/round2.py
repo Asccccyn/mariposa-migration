@@ -170,27 +170,14 @@ def _round2_gate(conn, session: dict, reason: str) -> tuple[bool, dict]:
             sid, reason,
             receipt["coverage"].get("_first_round_facts") or {})
 
-    # 4. raw 搜索 + 判断层外发授权（S15；§4.4 政策分形）：开启=当前
-    #    所选 provider 自己的 source_excerpt 许可（provider 无关，
-    #    不再 isinstance TypeSafeJevJudge）；关闭=无外发不要求许可；
-    #    未配置=无许可（fail-closed）
-    provider = (judge_base.apply_policy_overrides(
-        judge_factory.get_provider_by_name(policy["provider"]),
-        model_id=policy.get("model_id"),
-        allowed_data=(policy.get("allowed_data") or None))
-        if policy["mode"] == "on" else None)
-    if policy["mode"] == "off":
-        profile_ok = True  # 未向辅助判断模型外发原文
-        gate["judge_outbound_basis"] = "bypassed_by_user"
-    elif policy["mode"] == "on":
-        profile_ok = "source_excerpt" in provider.outbound_grants()
-        gate["judge_outbound_basis"] = "provider_grant"
-    else:
-        profile_ok = False
-        gate["judge_outbound_basis"] = "unconfigured"
-    gate["raw_search_authorized"] = bool(
-        config.RECALL_RUNTIME_ENABLED
-        and config.RECALL_RAW_FALLBACK_ENABLED)
+    # 4. raw 搜索 + 判断层外发授权（S15；§4.4 政策分形）：与自动
+    #    surface 补查共用同一份 raw_access 规则（R3 裁定②——不复制
+    #    两份规则；此处不再各自内联判断）
+    from ..retrieval import raw_access
+    profile_ok, outbound_basis = raw_access.judge_outbound_authorization(
+        policy)
+    gate["judge_outbound_basis"] = outbound_basis
+    gate["raw_search_authorized"] = raw_access.raw_search_authorized()
     gate["judge_outbound_authorized"] = profile_ok
 
     # 5. 预算（真实 burst 计数）+ 同 burst 无既有 raw 轮
@@ -361,18 +348,12 @@ def _round2_resolve_offset(a: dict, session: dict) -> int:
     # =无外发不要求许可（R08：切换/撤权后按当前模式重检，不静默重开）
     if cont_token:
         from . import judge_policy as _jp
-        _pol = _jp.effective()
-        if _pol["mode"] == "on":
-            _prov = judge_base.apply_policy_overrides(
-                judge_factory.get_provider_by_name(_pol["provider"]),
-                model_id=_pol.get("model_id"),
-                allowed_data=(_pol.get("allowed_data") or None))
-            if "source_excerpt" not in _prov.outbound_grants():
-                raise _F("当前判断 provider 不含 source_excerpt 外发"
-                         "许可；Raw 翻页拒绝", code="RAW_PROFILE_WITHDRAWN")
-        elif _pol["mode"] == "unconfigured":
-            raise _F("判断层未配置（provider 缺失）；原文外发许可不"
-                     "存在，Raw 翻页拒绝", code="RAW_PROFILE_WITHDRAWN")
+        from ..retrieval import raw_access as _ra
+        _ok, _basis = _ra.judge_outbound_authorization(_jp.effective())
+        if not _ok:
+            raise _F("当前判断层无 source_excerpt 外发许可"
+                     f"（{_basis}）；Raw 翻页拒绝",
+                     code="RAW_PROFILE_WITHDRAWN")
     with _db.recall_runtime() as conn:
         if cont_token:
             cont = store.read_raw_continuation(

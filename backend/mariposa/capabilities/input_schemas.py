@@ -1296,11 +1296,15 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
     # ===== EST_MARIPOSA_AUTO_SURFACING_V1（2026-10-19）：四新面输入
     # 合同（包内 contracts/*.schema.json 的仓内方言翻译；禁止
     # allowUnknownFields/additionalProperties 漏口）=====
+    # SOL_RECALL_REFACTOR（2026-10-30）：prepare 合同承载 Sol 判定计划
+    # （purpose/route/breadth/queries）；旧 event_hypotheses 分句假设链退役。
+    # 近文上限 6→16：窗口按用户消息计数（3 条先前用户消息 + 其间回复 +
+    # 依赖提问），不再是混合 LIMIT 6。
     "memory.surfacing.prepare": {
         "type": "object",
         "required": ["operation_id", "conversation_scope",
                      "source_input", "recent_dialogue",
-                     "event_hypotheses"],
+                     "plan"],
         "additionalProperties": False,
         "properties": {
             "operation_id": {"type": "string", "minLength": 1},
@@ -1339,33 +1343,40 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                         "text": {"type": "string"},
                         "sequence": {"type": "integer", "minimum": 0}}},
             },
-            "event_hypotheses": {
-                "type": "array", "maxItems": 24,
-                "items": {
-                    "type": "object",
-                    # inherited_date_span 允许 null（同 occurred_at 方言处理）
-                    "required": ["hypothesis_id", "start_cp", "end_cp"],
-                    "additionalProperties": False,
-                    "properties": {
-                        "hypothesis_id": {"type": "string", "minLength": 1},
-                        "start_cp": {"type": "integer", "minimum": 0},
-                        "end_cp": {"type": "integer", "minimum": 1},
-                        "inherited_date_span": {
-                            "anyOf": [
-                                {"type": "null"},
-                                {"type": "object",
-                                 "required": ["start_cp", "end_cp"],
-                                 "additionalProperties": False,
-                                 "properties": {
-                                     "start_cp": {"type": "integer",
-                                                   "minimum": 0},
-                                     "end_cp": {"type": "integer",
-                                                 "minimum": 1},
-                                 },
-                                },
-                            ],
+            "plan": {
+                "type": "object",
+                "required": ["purpose", "route", "breadth", "queries"],
+                "additionalProperties": False,
+                "properties": {
+                    "purpose": {"type": "string", "minLength": 1,
+                                "maxLength": 400},
+                    "route": {"enum": ["event", "words", "mixed"]},
+                    "breadth": {"enum": ["single", "related"]},
+                    "queries": {
+                        "type": "array", "minItems": 1, "maxItems": 3,
+                        "items": {
+                            "type": "object",
+                            "required": ["semantic", "keywords"],
+                            "additionalProperties": False,
+                            "properties": {
+                                "semantic": {"type": "string",
+                                             "minLength": 1,
+                                             "maxLength": 300},
+                                "keywords": {
+                                    "type": "array", "maxItems": 6,
+                                    "items": {"type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 48}},
+                            },
                         },
                     },
+                    # time_hint / speaker 允许 null（同 occurred_at 方言）
+                    "time_hint": {"anyOf": [
+                        {"type": "null"},
+                        {"type": "string", "maxLength": 80}]},
+                    "speaker": {"anyOf": [
+                        {"type": "null"},
+                        {"type": "string", "maxLength": 80}]},
                 },
             },
         },
@@ -1407,7 +1418,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                         {"type": "null"}, {"type": "string"}]}},
             },
             "recent_dialogue": {
-                "type": "array", "maxItems": 6,
+                "type": "array", "maxItems": 16,
                 "items": {
                     "type": "object",
                     "required": ["message_id", "revision", "role",

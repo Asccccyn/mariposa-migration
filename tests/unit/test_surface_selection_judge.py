@@ -1,5 +1,9 @@
 """surface 严格选择与两阶段 judge 适配器（TypeSafe 有限问句归一）。
 
+v5（SOL_RECALL_REFACTOR 2026-10-30）：judge_prepare/judge_delivery 消费
+Sol plan（purpose 进 state 与缓存身份）；语义主问句 serves_purpose；
+same_occurrence 降为定位锚；selection 按 breadth 选证据规模——related
+多赢家、single 仅在多锚定桶时判真实歧义。
 v2（她 2026-10-20 P0 裁定）对本文件的改动与理由：
 - 选择只消费 contract.admit 的 outcome（_asm 带 outcome；旧 ambiguity_resolved
   检查项退役）；
@@ -52,7 +56,7 @@ def _pool_entry(ref="memory:m1", text="事件正文", **kw):
                       "field": "event_text", "source_ref": f"memory:{mid}",
                       "source_version": "1", "snippet": text[:20]}],
         "rrf_score": 1.0,
-        "hypotheses": ["h1"],
+        "hypotheses": ["q_1"],
     }
     entry.update(kw)
     return entry
@@ -64,15 +68,16 @@ _OUTCOME_FOR = {"confirmed": contract.CONFIRMED_SEMANTIC,
 
 
 def _asm(event, ref, verdict="confirmed", rank=0.99, outcome=None,
-         reason=None):
+         reason=None, identity_anchored=False):
     outcome = outcome or _OUTCOME_FOR[verdict]
     return {"event_id": event, "candidate_ref": ref, "verdict": verdict,
             "outcome": outcome,
-            "checks": {"same_occurrence": verdict == "confirmed",
+            "checks": {"same_occurrence": identity_anchored,
                        "participants_consistent": None,
                        "time_status_consistent": None,
                        "evidence_sufficient": True},
             "rank_signal": rank,
+            "identity_anchored": identity_anchored,
             "reason_code": reason or (
                 "EXACT_MATCH" if verdict == "confirmed"
                 else "NOT_SAME_OCCURRENCE" if verdict == "rejected"
@@ -81,9 +86,8 @@ def _asm(event, ref, verdict="confirmed", rank=0.99, outcome=None,
 
 class TestStrictSelection:
     def test_one_winner_per_event_no_runnerup(self):
-        pool = [_pool_entry("memory:a", hypotheses=["h1"]),
-                _pool_entry("memory:b", hypotheses=["h1"])]
-        groups = [{"event_id": "ev_1", "hypothesis_ids": ["h1"]}]
+        pool = [_pool_entry("memory:a"), _pool_entry("memory:b")]
+        groups = [{"event_id": "ev_1", "hypothesis_ids": ["q_1"]}]
         # a 确认、b 被明确否定（NOT_SAME）→ 只选 a；否定者不阻断
         asm = [_asm("ev_1", "memory:a"),
                _asm("ev_1", "memory:b", verdict="rejected")]
@@ -93,18 +97,30 @@ class TestStrictSelection:
 
     def test_winner_failed_no_fallback(self):
         pool = [_pool_entry("memory:a"), _pool_entry("memory:b")]
-        groups = [{"event_id": "ev_1", "hypothesis_ids": ["h1"]}]
+        groups = [{"event_id": "ev_1", "hypothesis_ids": ["q_1"]}]
         asm = [_asm("ev_1", "memory:a", verdict="rejected"),
                _asm("ev_1", "memory:b")]
         winners, _ = sel.choose_winners(groups, asm, pool)
         assert [w["memory_id"] for w in winners] == ["b"]
 
-    def test_uncertain_competitor_suppresses_event(self):
-        """同分区 UNKNOWN = 可能是同一事件的竞争候选 → 保守弃权。"""
+    def test_uncertain_competitor_no_longer_vetoes_v5(self):
+        """v5：非定位场景下，同分区 UNKNOWN 竞争者不否决已合格证据——
+        旧 v2 一票弃权正是"确认了却选不出来"的根因之一。"""
         pool = [_pool_entry("memory:a"), _pool_entry("memory:b")]
-        groups = [{"event_id": "ev_1", "hypothesis_ids": ["h1"]}]
+        groups = [{"event_id": "ev_1", "hypothesis_ids": ["q_1"]}]
         asm = [_asm("ev_1", "memory:a"),
                _asm("ev_1", "memory:b", verdict="uncertain")]
+        winners, abstain = sel.choose_winners(groups, asm, pool)
+        assert [w["memory_id"] for w in winners] == ["a"]
+        assert abstain == {}
+
+    def test_anchored_localization_ambiguity_still_abstains(self):
+        """v5：single + 两个不同桶都被锚定为"定位的那一次" → 真实对象
+        歧义，保持弃权（不挑分高）。"""
+        pool = [_pool_entry("memory:a"), _pool_entry("memory:b")]
+        groups = [{"event_id": "ev_1", "hypothesis_ids": ["q_1"]}]
+        asm = [_asm("ev_1", "memory:a", identity_anchored=True),
+               _asm("ev_1", "memory:b", identity_anchored=True)]
         winners, abstain = sel.choose_winners(groups, asm, pool)
         assert winners == []
         assert abstain["ev_1"] == "SURFACE_EVENT_AMBIGUOUS"
@@ -112,21 +128,50 @@ class TestStrictSelection:
     def test_rank_not_confirmation(self):
         """分数不是确认：outcome 非 CONFIRMED 的最高分不入选。"""
         pool = [_pool_entry("memory:a"), _pool_entry("memory:b")]
-        groups = [{"event_id": "ev_1", "hypothesis_ids": ["h1"]}]
+        groups = [{"event_id": "ev_1", "hypothesis_ids": ["q_1"]}]
         asm = [_asm("ev_1", "memory:a", verdict="uncertain", rank=1.0),
                _asm("ev_1", "memory:b", verdict="uncertain", rank=0.1)]
         winners, abstain = sel.choose_winners(groups, asm, pool)
         assert winners == []
 
-    def test_two_confirmed_distinct_refs_is_competition(self):
-        """v2：同事件两个不同桶都确认 = 竞争 → 弃权，不挑分高/ID 小者。"""
+    def test_two_confirmed_unanchored_single_picks_best(self):
+        """v5：两个不同桶都合格但都未锚定（泛找一件小事类需要）→ single
+        取一份够用的证据，不再整体弃权。"""
         pool = [_pool_entry("memory:zz"), _pool_entry("memory:aa")]
-        groups = [{"event_id": "ev_1", "hypothesis_ids": ["h1"]}]
+        groups = [{"event_id": "ev_1", "hypothesis_ids": ["q_1"]}]
         asm = [_asm("ev_1", "memory:zz", rank=0.99),
-               _asm("ev_1", "memory:aa", rank=0.99)]
+               _asm("ev_1", "memory:aa", rank=0.9)]
         winners, abstain = sel.choose_winners(groups, asm, pool)
-        assert winners == []
-        assert abstain["ev_1"] == "SURFACE_EVENT_AMBIGUOUS"
+        assert [w["memory_id"] for w in winners] == ["zz"]
+        assert abstain == {}
+
+    def test_related_keeps_complementary_confirmed(self):
+        """v5：related 保留多个互补合格证据（预算内），跨分区同 ref 合并。"""
+        pool = [_pool_entry("memory:a", hypotheses=["q_1"]),
+                _pool_entry("memory:b", hypotheses=["q_1"]),
+                _pool_entry("memory:c", hypotheses=["q_2"])]
+        groups = [{"event_id": "ev_1", "hypothesis_ids": ["q_1"]},
+                  {"event_id": "ev_2", "hypothesis_ids": ["q_2"]}]
+        asm = [_asm("ev_1", "memory:a"), _asm("ev_1", "memory:b"),
+               _asm("ev_2", "memory:c")]
+        winners, abstain = sel.choose_winners(
+            groups, asm, pool, plan={"breadth": "related",
+                                     "_related_budget": 6})
+        assert [w["memory_id"] for w in winners] == ["a", "b", "c"]
+        assert abstain == {}
+
+    def test_related_budget_is_engineering_cap(self):
+        """related 总量受预算裁剪（排序优先），不虚构"历史只有 N 件"。"""
+        pool = [_pool_entry(f"memory:m{i}", hypotheses=["q_1"])
+                for i in range(8)]
+        groups = [{"event_id": "ev_1", "hypothesis_ids": ["q_1"]}]
+        asm = [_asm("ev_1", f"memory:m{i}", rank=1 - i * 0.1)
+               for i in range(8)]
+        winners, _ = sel.choose_winners(
+            groups, asm, pool, plan={"breadth": "related",
+                                     "_related_budget": 6})
+        assert len(winners) == 6
+        assert winners[0]["memory_id"] == "m0"
 
     def test_finalize_prepare_skips_oversize_body(self):
         big = "字" * 30000
@@ -156,8 +201,10 @@ class FakeTransport:
         return {"answers": answers, "model": self.model}
 
 
-_HYP = [{"hypothesis_id": "h1", "start_cp": 0, "end_cp": 9,
-         "inherited_date_span": None}]
+_PLAN = {"purpose": "找用户提到的往事证据", "route": "event",
+         "breadth": "single",
+         "queries": [{"semantic": "7.9记忆库做成了", "keywords": []}],
+         "time_hint": None, "speaker": None}
 _SOURCE = {"message_id": "m", "revision": 1, "text": "7.9记忆库做成了",
            "body_hash": "b" * 64}
 
@@ -172,7 +219,7 @@ class TestSurfaceJudge:
         transport = FakeTransport(0.99)
         surface_judge.set_transport_for_tests(transport)
         sj = surface_judge.SurfaceJudge("typesafe_jev", _policy())
-        decision = sj.judge_prepare(_SOURCE, [], _HYP,
+        decision = sj.judge_prepare(_SOURCE, [], _PLAN,
                                     [_pool_entry("memory:m1")])
         assert decision.phase == "prepare"
         a = decision.assessments[0]
@@ -180,10 +227,13 @@ class TestSurfaceJudge:
         assert a.strictly_confirmed()
         assert a.resolved_model == "jev-fake-1"
         assert decision.resolved_model == "jev-fake-1"
-        # v2 有限问句：prepare 只问 same_occurrence 一问，无自由生成
+        # v5 有限问句：prepare 问 serves_purpose（主）+ same_occurrence
+        # （定位锚），无自由生成
         q = transport.calls[0]["questions"]
-        assert list(q) == ["c0_same_occurrence"]
+        assert sorted(q) == ["c0_same_occurrence", "c0_serves_purpose"]
         assert all(v["type"] == "noul" for v in q.values())
+        # purpose 随 state 出站（按用途判断的证据）
+        assert transport.calls[0]["state"]["purpose"] == _PLAN["purpose"]
         # 请求显式携带 requested 模型别名（与 recall 路径一致）
         assert transport.calls[0]["model"] == sj.model_id
         # 出站候选带完整正文（judge 必须读全文）
@@ -202,8 +252,8 @@ class TestSurfaceJudge:
                   "body_hash": "b" * 64}
         decision = sj.judge_prepare(
             source, [],
-            [{"hypothesis_id": "h1", "start_cp": 0, "end_cp": 4,
-              "inherited_date_span": None}], [_pool_entry()])
+            {**_PLAN, "queries": [{"semantic": "那件事", "keywords": []}]},
+            [_pool_entry()])
         a = decision.assessments[0]
         assert a.verdict == "uncertain"
         assert a.outcome == contract.UNKNOWN
@@ -214,7 +264,7 @@ class TestSurfaceJudge:
         """≤ risk 门=明确否定 NOT_SAME（不阻断同分区赢家）。"""
         surface_judge.set_transport_for_tests(FakeTransport(0.01))
         sj = surface_judge.SurfaceJudge("typesafe_jev", _policy())
-        decision = sj.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
+        decision = sj.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
         a = decision.assessments[0]
         assert a.outcome == contract.NOT_SAME
         assert a.verdict == "rejected"
@@ -228,8 +278,8 @@ class TestSurfaceJudge:
                   "body_hash": "b" * 64}
         decision = sj.judge_prepare(
             source, [],
-            [{"hypothesis_id": "h1", "start_cp": 0, "end_cp": 1,
-              "inherited_date_span": None}], [_pool_entry()])
+            {**_PLAN, "queries": [{"semantic": "x", "keywords": []}]},
+            [_pool_entry()])
         a = decision.assessments[0]
         assert a.verdict == "uncertain"
         assert a.outcome == contract.UNKNOWN
@@ -240,26 +290,27 @@ class TestSurfaceJudge:
         assert a.checks["participants_consistent"] is None
         assert a.checks["evidence_sufficient"] is True
 
-    def test_partition_one_event_per_hypothesis_no_pair_questions(self):
-        """分组降级为分区：每假设一事件、恒 confirmed、零 pair/distinct 出站。"""
+    def test_one_partition_per_query_no_pair_questions(self):
+        """v5：每个查询方向一个分区、零 pair/distinct 出站；事实约束来自
+        完整源消息原话（两个分区共享同一原话日期约束，不造 span）。"""
         transport = FakeTransport(0.5)
         surface_judge.set_transport_for_tests(transport)
         sj = surface_judge.SurfaceJudge("typesafe_jev", _policy())
         source = {"message_id": "m", "revision": 1,
                   "text": "7.9结婚纪念日，也是记忆库完成", "body_hash": "b" * 64}
-        hyps = [{"hypothesis_id": "h1", "start_cp": 0, "end_cp": 9,
-                 "inherited_date_span": None},
-                {"hypothesis_id": "h2", "start_cp": 9, "end_cp": len(source["text"]),
-                 "inherited_date_span": None}]
-        pool = [_pool_entry("memory:m1", hypotheses=["h1", "h2"])]
-        decision = sj.judge_prepare(source, [], hyps, pool)
+        plan = {"purpose": "找那两件事", "route": "event", "breadth": "related",
+                "queries": [{"semantic": "结婚纪念日", "keywords": []},
+                            {"semantic": "记忆库完成", "keywords": []}],
+                "time_hint": None, "speaker": None}
+        pool = [_pool_entry("memory:m1", hypotheses=["q_1", "q_2"])]
+        decision = sj.judge_prepare(source, [], plan, pool)
         assert len(decision.event_groups) == 2
-        assert all(len(g.hypothesis_ids) == 1
-                   for g in decision.event_groups)
-        # 分区各自携带用户原话约束：h1 有 7.9 日期，h2 没有
-        assert decision.event_groups[0].constraints["dates"] == [
-            {"year": None, "month": 7, "day": 9}]
-        assert decision.event_groups[1].constraints["dates"] == []
+        assert [g.hypothesis_ids for g in decision.event_groups] == [
+            ["q_1"], ["q_2"]]
+        # 原话日期约束对两个分区都成立（可追到原话，不从计划凭空生成）
+        for g in decision.event_groups:
+            assert g.constraints["dates"] == [
+                {"year": None, "month": 7, "day": 9}]
         for call in transport.calls:
             assert not any(k.startswith("hypothesis_")
                            for k in call["questions"])
@@ -282,15 +333,15 @@ class TestSurfaceJudge:
         target = {"message_id": "m2", "revision": 1, "text": "今天吃什么",
                   "body_hash": "c" * 64}
         winners = [_pool_entry("memory:m1", event_id="ev_1")]
-        decision = sj.judge_delivery(source, [], target, [], winners)
+        decision = sj.judge_delivery(source, [], target, _PLAN, winners)
         a = decision.assessments[0]
         assert a.verdict == "rejected"
         assert a.reason_code == "TOPIC_CHANGED"
         assert a.checks["relevant_now"] is False
         assert not a.strictly_confirmed()
-        # delivery 两问：same_occurrence + relevant_now
+        # delivery 两问：serves_purpose + relevant_now（定位锚不再复问）
         assert sorted(calls[0]["questions"]) == sorted([
-            "c0_same_occurrence", "c0_relevant_now"])
+            "c0_serves_purpose", "c0_relevant_now"])
 
     def test_request_byte_gate(self):
         transport = FakeTransport(0.99)
@@ -298,7 +349,7 @@ class TestSurfaceJudge:
         sj = surface_judge.SurfaceJudge(
             "typesafe_jev", _policy(max_judge_request_bytes=64))
         decision = sj.judge_prepare(
-            _SOURCE, [], _HYP, [_pool_entry(text="超长" * 500)])
+            _SOURCE, [], _PLAN, [_pool_entry(text="超长" * 500)])
         # 单候选超判断字节预算：无法完整判断 → unknown（不截正文、
         # 不拿标题代替），且没有任何出站请求
         assert decision.assessments[0].verdict == "uncertain"
@@ -311,41 +362,41 @@ class TestSurfaceJudge:
         transport = FakeTransport(0.99)
         surface_judge.set_transport_for_tests(transport)
         sj = surface_judge.SurfaceJudge("typesafe_jev", _policy())
-        sj.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
+        sj.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
         n1 = sj.request_count
-        sj.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
+        sj.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
         assert n1 == 1 and sj.request_count == 1   # 同会话第二次零出站
-        assert sj.cache_hits == 1
+        assert sj.cache_hits == 2   # v5 两问（serves_purpose+锚）各命中一次
 
     def test_new_session_first_batch_always_live(self):
         """跨会话：未观测 resolved 模型前不读缓存（jev-latest 漂移防护）。"""
         transport = FakeTransport(0.99)
         surface_judge.set_transport_for_tests(transport)
         sj = surface_judge.SurfaceJudge("typesafe_jev", _policy())
-        sj.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
+        sj.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
         sj2 = surface_judge.SurfaceJudge("typesafe_jev", _policy())
-        sj2.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
+        sj2.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
         assert sj2.request_count == 1
         # 观测到同一 resolved 后，再问同一候选即命中
-        sj2.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
-        assert sj2.request_count == 1 and sj2.cache_hits == 1
+        sj2.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
+        assert sj2.request_count == 1 and sj2.cache_hits == 2
 
     def test_cache_miss_on_resolved_model_drift(self):
         """缓存行 resolved=1.13 而本会话观测 1.14 → miss，不冒充新模型。"""
         surface_judge.set_transport_for_tests(FakeTransport(0.99, model="jev-1.13.0"))
         sj = surface_judge.SurfaceJudge("typesafe_jev", _policy())
-        sj.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
+        sj.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
         t2 = FakeTransport(0.99, model="jev-1.14.0")
         surface_judge.set_transport_for_tests(t2)
         sj2 = surface_judge.SurfaceJudge("typesafe_jev", _policy())
         other = _pool_entry("memory:other")
-        sj2.judge_prepare(_SOURCE, [], _HYP, [other])      # 观测 1.14
-        sj2.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
+        sj2.judge_prepare(_SOURCE, [], _PLAN, [other])      # 观测 1.14
+        sj2.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
         assert sj2.cache_hits == 0
         assert sj2.request_count == 2
         # 会话内再次问 m1 → 命中的是 1.14 新写入的行
-        sj2.judge_prepare(_SOURCE, [], _HYP, [_pool_entry()])
-        assert sj2.cache_hits == 1
+        sj2.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry()])
+        assert sj2.cache_hits == 2
 
     def test_resolved_drift_within_session_is_unknown_outcome(self):
         models = iter(["jev-1.13.0", "jev-1.14.0"])
@@ -355,11 +406,11 @@ class TestSurfaceJudge:
                     "model": next(models)}
         surface_judge.set_transport_for_tests(transport_fn)
         sj = surface_judge.SurfaceJudge("typesafe_jev", _policy())
-        sj.judge_prepare(_SOURCE, [], _HYP, [_pool_entry("memory:a")])
+        sj.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry("memory:a")])
         # Drift is a provider-wide unknown outcome: stop the remaining pool,
         # rather than pay for later candidates under an unverifiable session.
         with pytest.raises(SurfaceBlocked, match="SURFACE_UNKNOWN_OUTCOME"):
-            sj.judge_prepare(_SOURCE, [], _HYP, [_pool_entry("memory:b"), _pool_entry("memory:c")])
+            sj.judge_prepare(_SOURCE, [], _PLAN, [_pool_entry("memory:b"), _pool_entry("memory:c")])
         assert sj.request_count == 2
 
     def test_contract_fingerprint_changes_cache_key(self):

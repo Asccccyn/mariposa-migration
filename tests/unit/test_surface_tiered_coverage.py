@@ -82,9 +82,10 @@ def _prepare(actors, text, hyps, op):
             "source_input": {"message_id": "m1", "revision": 1, "sequence": 10, "text": text,
                              "body_hash": "a" * 64, "occurred_at": "2026-10-20T10:00:00+08:00"},
             "recent_dialogue": [],
-            "event_hypotheses": [{"hypothesis_id": h["hypothesis_id"], "start_cp": h["start_cp"],
-                                  "end_cp": min(h["end_cp"], len(text)),
-                                  "inherited_date_span": None} for h in hyps]}
+            "plan": {"purpose": "找用户当前提到的往事证据",
+                     "route": "event", "breadth": "single",
+                     "queries": [{"semantic": text, "keywords": []}],
+                     "time_hint": None, "speaker": None}}
     return registry.invoke(actors["jiaming"], "memory.surfacing.prepare", args, None)["data"]
 
 

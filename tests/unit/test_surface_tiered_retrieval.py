@@ -76,8 +76,10 @@ def _prepare(actors, text, op="op-1", occurred_at=None):
                          "text": text, "body_hash": "a" * 64,
                          "occurred_at": occurred_at},
         "recent_dialogue": [],
-        "event_hypotheses": [{"hypothesis_id": "h1", "start_cp": 0,
-                              "end_cp": len(text), "inherited_date_span": None}],
+        "plan": {"purpose": "找用户当前提到的往事证据",
+                 "route": "event", "breadth": "single",
+                 "queries": [{"semantic": text, "keywords": []}],
+                 "time_hint": None, "speaker": None},
     }
     out = registry.invoke(actors["jiaming"], "memory.surfacing.prepare", args, None)
     return out["data"]

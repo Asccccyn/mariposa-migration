@@ -1,15 +1,18 @@
-"""surface 严格选择 v2：一事件 0/1 个已准入最高桶（docs/03 + 她 1020 P0）。
+"""surface 严格选择 v5：按用途选证据（SOL_RECALL_REFACTOR 2026-10-30）。
 
-- 只消费 contract.admit 的 outcome：CONFIRMED_* 才能当赢家；分数只排序
-  已准入者，RRF/relevance 第一名不自动当通过（R35）。
-- 竞争语义：**同分区**的 UNKNOWN 候选=可能是同一事件 → 保守弃权；
-  REJECT_FACTS / NOT_SAME 已确知不是它 → 不阻断（旧合同里任何
-  uncertain 都阻断，造成"确认了却选不出来"）。
-- 同事件 ≥2 个不同桶都确认 = 竞争 → 弃权（不挑分高的）。
-- 跨分区同一 resource_ref 的赢家合并为一条（分区只是竞争域，不证明
-  独立事件；同一往事被拆成多个分区不得重复浮现）。
-- 选定后又发现已覆盖/超预算/已修订/复核失败：本事件零注入，**不退到
-  第二名**（她"不要放宽"硬规则 R34）。
+- 只消费 contract.admit 的 outcome：CONFIRMED_*（serves_purpose 确认）
+  才能当赢家；分数只排序已准入者（R35 不变）。
+- 歧义门按用途改造（旧 v2 的三处全局拒绝退役）：
+  * 同分区 UNKNOWN 竞争者不再一票弃权——related/非定位场景下未知候选
+    不能全盘否定已合格结果；
+  * ≥2 个不同桶合格不再自动 SURFACE_EVENT_AMBIGUOUS——只有当它们
+    **都被 identity_anchored**（用户在定位某次指定事件且各自锚定）时
+    才是真实对象歧义；
+  * related 允许多个互补合格证据一起入选（预算内），single 只取一份
+    够用的证据（"讲件开心小事"不要求全库唯一）。
+- 跨分区同一 resource_ref 的赢家合并为一条（分区只是竞争域）。
+- 选定后发现已覆盖/超预算/已修订/复核失败：该条零注入，不退第二名
+  （R34 不变）。
 """
 from __future__ import annotations
 
@@ -18,16 +21,19 @@ from . import contract
 
 
 def choose_winners(groups: list[dict], assessments: list[dict],
-                   pool: list[dict]) -> tuple[list[dict], dict]:
-    """每个分区选 0/1 个赢家，再跨分区按 resource_ref 合并。
+                   pool: list[dict],
+                   plan: dict | None = None) -> tuple[list[dict], dict]:
+    """按 Sol plan 的 breadth 选择证据规模，返回 (winners, abstain)。
 
-    返回 (winners, abstain)。winners 项 = pool 候选 + event_id + 判断
-    依据（+merged_event_ids 若有合并）；abstain[event_id] = 原因码。
-    （R07 2026-10-24：恒真 grouping_confirmed 门与缺 outcome 旧形状兼容
-    分支退役——partition_hypotheses 是唯一生产构造方、恒一假设一分区，
-    两类生产 assessment 均显式填 outcome。）
+    breadth=single：每个分区至多一份证据；仅当同分区出现**多个被锚定的
+    不同桶**（真实定位歧义）时弃权该分区。breadth=related：同分区所有
+    合格互补证据都保留，未知竞争者不否决；总量由 related 预算裁剪
+    （排序后取前 N，不虚构"只有 N 件历史"）。
     """
     by_ref = {c["resource_ref"]: c for c in pool}
+    related = bool(plan and plan.get("breadth") == "related")
+    budget = int((plan or {}).get("_related_budget")
+                 or config.SURFACE_RELATED_DELIVERY_BUDGET)
     abstain: dict[str, str] = {}
     winners: list[dict] = []
     for g in groups:
@@ -37,39 +43,47 @@ def choose_winners(groups: list[dict], assessments: list[dict],
             abstain[ev] = "SURFACE_UNCERTAIN"
             continue
         pool_refs = {c["resource_ref"] for c in _event_pool(pool, g)}
-        relevant = [a for a in assessed if a["candidate_ref"] in pool_refs]
+        relevant = [a for a in assessments if a["event_id"] == ev
+                    and a["candidate_ref"] in pool_refs]
         eligible = [a for a in relevant
                     if a["outcome"] in contract.CONFIRMED_OUTCOMES
                     and a.get("reason_code") != "TOPIC_CHANGED"]
-        competing = [a for a in relevant if a["outcome"] == contract.UNKNOWN]
         if not eligible:
             reasons = {a.get("reason_code") for a in relevant}
             abstain[ev] = ("SURFACE_NOT_RELEVANT_NOW"
                            if relevant and reasons == {"TOPIC_CHANGED"}
                            else "SURFACE_UNCERTAIN")
             continue
-        if competing:
-            # 同分区仍有无法排除的候选：可能是同一事件 → 保守弃权
-            abstain[ev] = "SURFACE_EVENT_AMBIGUOUS"
-            continue
-        if len({a["candidate_ref"] for a in eligible}) > 1:
-            # 多个不同桶都被确认 = 竞争，不挑分高的（R34）
-            abstain[ev] = "SURFACE_EVENT_AMBIGUOUS"
-            continue
 
         def sort_key(a):
             cand = by_ref[a["candidate_ref"]]
             return (-float(a.get("rank_signal") or 0.0),
                     -_evidence_priority(cand),
-                    -int(bool(cand.get("event_text"))),
+                    -int(bool(cand.get("event_text")
+                              or cand.get("quote_text"))),
                     cand["resource_ref"])
-        best = sorted(eligible, key=sort_key)[0]
-        cand = dict(by_ref[best["candidate_ref"]])
-        cand["event_id"] = ev
-        cand["judge_reason"] = best.get("reason_code")
-        cand["judge_outcome"] = best["outcome"]
-        cand["rank_signal"] = best.get("rank_signal")
-        winners.append(cand)
+
+        eligible = sorted(eligible, key=sort_key)
+        if related:
+            # related：全部合格互补证据入选（跨分区去重后仍受总预算约束）
+            picked = eligible
+        else:
+            # single：一份够用的证据。真实对象歧义 = 多个不同桶都被
+            # 锚定为"用户正在定位的那一次"（此时无法确定选哪个）。
+            anchored_refs = {a["candidate_ref"] for a in eligible
+                             if a.get("identity_anchored")}
+            if len(anchored_refs) > 1:
+                abstain[ev] = "SURFACE_EVENT_AMBIGUOUS"
+                continue
+            picked = eligible[:1]
+        for best in picked:
+            cand = dict(by_ref[best["candidate_ref"]])
+            cand["event_id"] = ev
+            cand["judge_reason"] = best.get("reason_code")
+            cand["judge_outcome"] = best["outcome"]
+            cand["rank_signal"] = best.get("rank_signal")
+            cand["identity_anchored"] = bool(best.get("identity_anchored"))
+            winners.append(cand)
 
     merged: list[dict] = []
     by_winner_ref: dict[str, dict] = {}
@@ -81,6 +95,10 @@ def choose_winners(groups: list[dict], assessments: list[dict],
             continue
         by_winner_ref[ref] = w
         merged.append(w)
+    if related and len(merged) > budget:
+        # 预算裁剪（排序优先级已定）：保留前 budget 条；这是工程预算，
+        # 不是"历史只有 N 件"的业务裁定（docs/02 §4）
+        merged = merged[:budget]
     return merged, abstain
 
 
@@ -109,15 +127,15 @@ def _evidence_priority(cand: dict) -> int:
 def finalize_prepare(winners: list[dict], policy: dict) -> list[dict]:
     """prepare 出口过滤（不退补）：
 
-    - 正文超 max_event_body_bytes → 该事件 skipped（SURFACE_BODY_TOO_
-      LARGE），不改摘要/不换次优桶；
-    - 正文为空 → 该事件 skipped。
+    - 正文/引语超 max_event_body_bytes → 该条 skipped（SURFACE_BODY_TOO_
+      LARGE），不改摘要/不换次优桶；words 证据按引语原文计；
+    - 正文为空 → 该条 skipped。
     返回仍带 skipped_reason 字段的赢家列表（reason=None 表示入选）。
     """
     max_bytes = int(policy.get("max_event_body_bytes")
                     or config.SURFACE_MAX_EVENT_BODY_BYTES)
     for w in winners:
-        body = w.get("event_text") or ""
+        body = w.get("quote_text") or w.get("event_text") or ""
         if not body:
             w["skipped_reason"] = "SURFACE_BODY_TOO_LARGE"
         elif len(body.encode("utf-8")) > max_bytes:

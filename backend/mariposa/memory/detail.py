@@ -312,6 +312,13 @@ def read_page(principal, a: dict) -> dict:
         raise SurfaceBlocked("DETAIL_REF_NOT_SEEN")
     memory_id = item["memory_id"]
 
+    # F4d（审计 2026-10-31）：source-only 证据没有记忆桶（memory_id=None），
+    # 沿既有 reader 承接：按来源消息分页读原文（前后文窗口一并给出）。
+    # 来源层文本出站与补查同门（judge 层 source_excerpt 许可）；无许可时
+    # 如实阻断，不退回伪造桶。
+    if item.get("kind") == "source" or not memory_id:
+        return _source_only_page(item, a)
+
     with db.formal() as conn:
         try:
             current_version = read_version(conn, memory_id)
@@ -424,3 +431,63 @@ def _find_surfaced_item(detail_ref: str) -> dict | None:
                 out["conversation_scope"] = r["conversation_scope"]
                 return out
     return None
+
+def _source_only_page(item: dict, a: dict) -> dict:
+    """source-only 深读页：中心消息全文按码点分页（partial/incomplete 如实
+    标注，不冒称完整）+ 有界前后文窗口；沿用 detail 页字节预算。"""
+    from ..retrieval import raw_access
+    from ..recall import judge_policy
+    ok, basis = raw_access.judge_outbound_authorization(
+        judge_policy.effective())
+    if not ok:
+        raise SurfaceBlocked("SURFACE_OUTBOUND_NOT_GRANTED", basis=basis)
+    source_id = str(item.get("source_id") or "")
+    budget = int(getattr(config, "SURFACE_DETAIL_PAGE_BYTES", 24576))
+    # 码点预算（按仓库既有码点分片先例）
+    char_budget = max(512, budget // 3)
+    with db.formal() as conn:
+        row = conn.execute(
+            "SELECT m.id, m.text, m.speaker, m.created_at, c.provider"
+            " FROM source_messages m JOIN source_conversations c"
+            " ON c.id=m.conversation_id WHERE m.id=? AND m.published=1",
+            (source_id,)).fetchone()
+        if row is None:
+            raise SurfaceBlocked("DETAIL_NOT_FOUND", source_id=source_id)
+        window = []
+        try:
+            for w in conn.execute(
+                    "SELECT speaker, text, created_at, sequence FROM"
+                    " source_messages WHERE conversation_id="
+                    "(SELECT conversation_id FROM source_messages WHERE id=?)"
+                    " AND published=1 AND sequence BETWEEN"
+                    " (SELECT sequence FROM source_messages WHERE id=?)-1 AND"
+                    " (SELECT sequence FROM source_messages WHERE id=?)+1"
+                    " ORDER BY sequence", (source_id, source_id, source_id)):
+                window.append({
+                    "speaker": w["speaker"],
+                    "text": w["text"] or "",
+                    "occurred_at": w["created_at"],
+                    "conversation_title": row["provider"],
+                })
+        except Exception:
+            window = []
+    text = row["text"] or ""
+    try:
+        offset = int(a.get("cursor") or 0)
+    except (TypeError, ValueError):
+        offset = 0
+    page_text = text[offset:offset + char_budget]
+    has_more = offset + char_budget < len(text)
+    page = {
+        "kind": "source",
+        "date": (row["created_at"] or "")[:10] or None,
+        "title": "来源消息（无记忆桶原文）",
+        "text": page_text,
+        "source": window,
+        "next_cursor": str(offset + char_budget) if has_more else None,
+        "incomplete_sections": ({"memory": "来源消息分页读取中"}
+                                if has_more else {}),
+    }
+    if has_more:
+        page["partial"] = True
+    return page

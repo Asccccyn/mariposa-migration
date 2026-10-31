@@ -29,8 +29,11 @@ def source():
 def prepare_args():
     src = source()
     return {"operation_id": "audit-prepare", "conversation_scope": "audit-room",
-            "source_input": src, "recent_dialogue": [], "event_hypotheses": [
-                {"hypothesis_id": "h1", "start_cp": 0, "end_cp": len(src["text"]), "inherited_date_span": None}]}
+            "source_input": src, "recent_dialogue": [],
+            "plan": {"purpose": "找用户当前提到的往事证据",
+                     "route": "event", "breadth": "single",
+                     "queries": [{"semantic": src["text"], "keywords": []}],
+                     "time_hint": None, "speaker": None}}
 
 
 def invoke(actors, name, args):
@@ -120,23 +123,24 @@ def test_validate_inflight_or_unknown_operation_never_runs_judge_again(actors, m
     assert transport.calls == before
 
 
-def test_inherited_date_is_a_real_constraint_not_ignored():
+def test_explicit_dates_are_real_constraints_not_ignored():
+    # v5：日期约束来自完整源消息原话 + plan.time_hint 的显式日期
     text = "2026年7月9日记忆库建成，也是结婚纪念日。"
-    split = text.index("，") + 1
-    hypotheses = [
-        {"hypothesis_id": "h1", "start_cp": 0, "end_cp": split, "inherited_date_span": None},
-        {"hypothesis_id": "h2", "start_cp": split, "end_cp": len(text),
-         "inherited_date_span": {"start_cp": 0, "end_cp": len("2026年7月9日")}}]
-    groups = judge.partition_hypotheses({"text": text}, hypotheses)
-    constraint = groups[1].constraints
+    plan = {"purpose": "找那天的往事", "route": "event", "breadth": "single",
+            "queries": [{"semantic": "记忆库建成那天", "keywords": []}],
+            "time_hint": "2026年7月9日", "speaker": None}
+    groups = judge.plan_groups({"text": text}, plan)
+    constraint = groups[0].constraints
     assert constraint["dates"] == [{"year": 2026, "month": 7, "day": 9}]
     verdict = facts.hard_checks({"memory_date": "2026-08-19"}, constraint)
     assert verdict["time"]["status"] == "conflict"
 
 
-def test_invalid_inherited_span_cannot_manufacture_a_date():
-    text = "2026年7月9日记忆库建成，也是结婚纪念日。"
-    hypotheses = [{"hypothesis_id": "h1", "start_cp": 12, "end_cp": len(text),
-                   "inherited_date_span": {"start_cp": -100, "end_cp": 999}}]
-    with pytest.raises(Exception, match="SURFACE_EVENT_AMBIGUOUS"):
-        judge.partition_hypotheses({"text": text}, hypotheses)
+def test_relative_time_hint_cannot_manufacture_a_date():
+    # 相对措辞（"那天/前几年"）不得凭空造出显式日期；无年份不猜年份
+    text = "我们当初约定好的那件事，你还记得吗？"
+    plan = {"purpose": "找那次约定", "route": "event", "breadth": "single",
+            "queries": [{"semantic": "当初的约定", "keywords": []}],
+            "time_hint": "那天", "speaker": None}
+    groups = judge.plan_groups({"text": text}, plan)
+    assert not groups[0].constraints["dates"]
