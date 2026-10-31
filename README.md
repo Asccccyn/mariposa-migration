@@ -51,6 +51,10 @@ PYTHONPATH=backend MARIPOSA_ROOT=<数据根> .venv/bin/python -m uvicorn maripos
 - 遵守 AGENTS.md 硬约束（2026-09-22 内存事故后）：pytest 分批、
   指定文件/用例、`-q -x`、前台显式超时（60/120s），禁缓存/字节码
   写入仓库；预期内存 >2GB 或 >20 分钟先确认再跑
+- 2026-10-31 基线（`29b7637`，工作区全净）：**unit 1504 绿 / 0 失败 /
+  6 跳过（~71s）**——surface v5 用途合同批（Sol plan 消费/按用途选择/
+  原文补查/审计修复）后的新全绿基线；后续以 0 失败为对照，任何新增
+  失败即回归。venv：`.venv/bin/python -m pytest tests/unit -q`。
 - 2026-10-18 夜批基线：unit 1240 绿 / 2 失败（words 惰性重建移除与
   读流上限预检属原文分页在途批的既有失败，与本批无关）——本批=
   我们的话只剩原文（删 expression_kind 全链+迁移 39）+ memory.update
