@@ -42,7 +42,8 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
            speaker: str | None = None,
            speakers_excluded: list[str] | None = None,
            date_ranges_excluded: list[dict] | None = None,
-           anchor_terms: list[str] | None = None) -> dict:
+           anchor_terms: list[str] | None = None,
+           exclude_ids: list[str] | None = None) -> dict:
     """原文专项搜索：关键词 + 说话人 + 日期区间 + 会话过滤（同集分页）。
 
     fts_expr：已编译的 FTS 表达式（含 OR 等布尔组合）直接使用，不再
@@ -53,6 +54,10 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
     anchor_terms：excerpt 命中窗口的定位锚词（三轮复审#5：检索用的
     FTS 表达式与摘录定位分离——表达式含 OR/引号，正文不会原样包含，
     不能拿它当关键词找命中位置）。
+    exclude_ids（RECALL_SOURCE_BOUNDARY 2026-11-01）：按**来源身份**
+    （source_messages.id）在候选生成处排除——当前请求的触发消息及其
+    修订/回声不能充当历史证据（自证），SQL 原生下推使其不占 top-k；
+    绝不按文本相等排除（真旧原文逐字相同仍合格，T05）。
     """
     limit = max(1, min(int(limit), 100))
     offset = max(0, int(offset))
@@ -62,6 +67,12 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
     # 自审③：当前投影不含换代旧修订（检索投影文档只维护最新版，此处
     # 过滤是第二道——evidence_like 通道不走 FTS 文档）
     where.append("m.published=1 AND m.live_superseded=0")
+    ex_ids = sorted({x for x in (exclude_ids or [])
+                     if isinstance(x, str) and x.startswith("sm_")})
+    if ex_ids:
+        marks = ",".join("?" * len(ex_ids))
+        where.append(f"m.id NOT IN ({marks})")
+        params += ex_ids
     if speaker:
         where.append("m.speaker=?")
         params.append(speaker)

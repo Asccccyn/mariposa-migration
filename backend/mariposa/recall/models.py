@@ -57,6 +57,10 @@ class QueryPlan:
     evidence_requirement: str = "any"
     raw_fallback: str = "off"
     delivery_limit: int = config.RECALL_DELIVERY_LIMIT
+    # RECALL_SOURCE_BOUNDARY（2026-11-01）：来源身份级排除（宿主下推的
+    # sm id；触发消息及修订/回声）。主动 recall 与自动浮现共用同一资格
+    # 规则——当前请求自身不能充当"以前说过"的证据；round2 raw SQL 下推。
+    excluded_source_ids: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -78,6 +82,7 @@ class QueryPlan:
             "evidence_requirement": self.evidence_requirement,
             "raw_fallback": self.raw_fallback,
             "delivery_limit": self.delivery_limit,
+            "excluded_source_ids": list(self.excluded_source_ids),
         }
 
 
@@ -249,8 +254,26 @@ def validate_query_plan(plan: dict) -> dict:
         delivery_limit=max(0, min(int(plan.get("delivery_limit",
                                                 config.RECALL_DELIVERY_LIMIT)),
                                   config.RECALL_DELIVERY_LIMIT)),
+        excluded_source_ids=_validated_excluded_ids(
+            plan.get("excluded_source_ids")),
     )
     return qp.to_dict()
+
+
+def _validated_excluded_ids(value) -> list[str]:
+    """RECALL_SOURCE_BOUNDARY（2026-11-01）：来源身份排除集的规范化
+    （sm_/source_msg:sm_ 两形态归一为 sm_ id；上限 64）。非字符串/未知
+    形态条目丢弃（fail-open 于旧记忆缺字段场景），不整单拒绝。"""
+    out: list[str] = []
+    if not isinstance(value, list):
+        return out
+    for x in value[:64]:
+        if not isinstance(x, str) or not x:
+            continue
+        sid = x.split(":", 1)[1] if x.startswith("source_msg:") else x
+        if sid.startswith("sm_"):
+            out.append(sid)
+    return list(dict.fromkeys(out))
 
 
 SESSION_STATUSES = (

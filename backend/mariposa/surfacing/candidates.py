@@ -340,11 +340,32 @@ def dense_supplement(conn, semantic: str, hyp_id: str,
 # retrieval/words.words_search（"我们的话"，真实说话人/来源保留）。
 # ======================================================================
 
+def normalized_blocked_refs(excluded_ids) -> set[str]:
+    """RECALL_SOURCE_BOUNDARY（2026-11-01）：把宿主下推的来源排除集
+    （sm id 或 source_msg:sm id）归一为两种形态都收的集合。
+    排除键=来源身份，绝不按文本相等（真旧原文逐字相同仍合格，T05）。"""
+    out: set[str] = set()
+    for x in excluded_ids or []:
+        if not isinstance(x, str) or not x:
+            continue
+        sid = x.split(":", 1)[1] if x.startswith("source_msg:") else x
+        if sid.startswith("sm_"):
+            out.add(sid)
+            out.add(f"source_msg:{sid}")
+    return out
+
+
 def words_candidates(conn, query: dict, hyp_id: str,
-                     speaker: str | None = None) -> dict:
+                     speaker: str | None = None,
+                     excluded_ids: list[str] | None = None) -> dict:
     """按 Sol 查询方向查 our_words；plan.speaker 只约束 words 方向
-    （不污染事件通道）。命中条目带 kind=words 与真实说话人/来源。"""
+    （不污染事件通道）。命中条目带 kind=words 与真实说话人/来源。
+
+    excluded_ids：本轮新生成、来源绑定全部落在排除集内的引语桶
+    （当前消息的派生副本，T04）不合格；绑定指向旧来源或无绑定的
+    旧桶一律保留（缺字段不全局禁用，B5）。"""
     from ..retrieval import words as words_mod
+    blocked = normalized_blocked_refs(excluded_ids)
     semantic = str(query.get("semantic") or "")
     keywords = [k for k in (query.get("keywords") or [])
                 if isinstance(k, str) and k.strip()]
@@ -366,7 +387,14 @@ def words_candidates(conn, query: dict, hyp_id: str,
     }
     result = words_mod.words_search(conn, plan)
     out: list[dict] = []
+    dropped_echo = 0
     for hit in result.get("hits") or []:
+        # 来源资格（T04）：hit 的来源绑定（单一 source_ref）落在排除集内
+        # → 本轮派生引语，不进池不占 JEV 配额；无绑定/旧绑定保留
+        hit_ref = hit.get("source_ref")
+        if hit_ref and normalized_blocked_refs([hit_ref]) & blocked:
+            dropped_echo += 1
+            continue
         quote = hit.get("excerpt") or hit.get("text") or ""
         e = {
             "kind": "words",
@@ -462,9 +490,13 @@ def raw_probe_allowed() -> tuple[bool, str]:
 
 def raw_source_candidates(query: dict, hyp_id: str,
                           speaker: str | None = None,
-                          limit: int = 8) -> dict:
+                          limit: int = 8,
+                          excluded_ids: list[str] | None = None) -> dict:
     """原文探查（有界一轮，不翻页不重试）：返回 kind=source 候选——
-    无记忆桶，绝不伪造 event/memory 身份；speaker/时间/全文窗口保留。"""
+    无记忆桶，绝不伪造 event/memory 身份；speaker/时间/全文窗口保留。
+
+    excluded_ids（RECALL_SOURCE_BOUNDARY 2026-11-01）：触发消息及其
+    修订/回声按来源身份在候选生成处排除（SQL NOT IN，不占 top-k）。"""
     from ..recall import pipeline as _pl
     semantic = str(query.get("semantic") or "")
     keywords = [k for k in (query.get("keywords") or [])
@@ -472,6 +504,8 @@ def raw_source_candidates(query: dict, hyp_id: str,
     terms = keywords or ([semantic] if semantic else [])
     if not terms:
         return {"hits": 0, "coverage": "not_requested", "candidates": []}
+    blocked = sorted({x.split(":", 1)[1] if x.startswith("source_msg:") else x
+                      for x in normalized_blocked_refs(excluded_ids)})
     plan = {
         "request_ref": f"surface-raw:{hyp_id}",
         "original_request": semantic or " ".join(keywords),
@@ -484,6 +518,7 @@ def raw_source_candidates(query: dict, hyp_id: str,
         "alternate_queries": [], "unknowns": [],
         "temporal_axis": "event_time", "evidence_requirement": "any",
         "raw_fallback": "off",
+        "excluded_source_ids": blocked,
     }
     out: list[dict] = []
     try:
@@ -528,6 +563,21 @@ def raw_source_candidates(query: dict, hyp_id: str,
     return {"hits": len(out), "coverage": coverage, "candidates": out}
 
 
+def echo_derived_entry(entry: dict, excluded_ids) -> bool:
+    """event 桶候选的来源资格（T04）：证据列表非空且**全部** source_msg
+    证据都落在排除集内 → 本轮派生内容（当前消息的引语/摘要副本），
+    不是独立旧原话。证据指向旧来源、或无 source_msg 证据（旧桶缺
+    绑定）一律不算派生（B5：缺字段不全局禁用；T05：不按文本）。"""
+    refs = [x.get("source_ref") for x in (entry.get("evidence") or [])
+            if isinstance(x, dict)
+            and isinstance(x.get("source_ref"), str)
+            and x["source_ref"].startswith("source_msg:")]
+    if not refs:
+        return False
+    blocked = normalized_blocked_refs(excluded_ids)
+    return all(r in blocked for r in refs)
+
+
 def source_facts(entry: dict) -> dict:
     """source-only 证据的确定性事实面：raw_verbatim 证据等级。"""
     ev = entry.get("evidence") or []
@@ -555,12 +605,14 @@ def source_current_state(conn, source_id: str) -> dict | None:
 
 
 def attach_source_window(conn, entries: list[dict],
-                         before: int = 5, after: int = 5) -> None:
+                         before: int = 5, after: int = 5,
+                         excluded_ids: list[str] | None = None) -> None:
     from ..recall import judge_policy
     from ..retrieval import raw_access
     from ..source import query as source_query
     from ..errors import NotFound
     allowed, _ = raw_access.judge_outbound_authorization(judge_policy.effective())
+    blocked = normalized_blocked_refs(excluded_ids)
     for entry in entries:
         if entry.get("kind") not in ("words", "source") or not entry.get("source_ref"):
             continue
@@ -574,8 +626,17 @@ def attach_source_window(conn, entries: list[dict],
             if not allowed:
                 entry["source_context_status"] = "blocked"
                 continue
-            rows = opened["context_before"][-before:] if before else []
-            rows += [opened["message"]] + opened["context_after"][:after]
+            # C2（RECALL_SOURCE_BOUNDARY）：展开窗跳过排除集中的消息
+            # 位置——历史种子的前后文不再吸入当前回声；被跳过的只是
+            # 排除集成员，旧候选自身语义与其真实邻句不动（T13）。
+            def _keep(r: dict) -> bool:
+                rid = r.get("message_id") or r.get("id")
+                return not (rid and (rid in blocked
+                                     or f"source_msg:{rid}" in blocked))
+            rows = [r for r in opened["context_before"][-before:] if _keep(r)] \
+                if before else []
+            rows += [opened["message"]] + \
+                [r for r in opened["context_after"][:after] if _keep(r)]
             text = "\n".join(
                 f"{r.get('speaker') or r.get('normalized_sender') or '?'}"
                 f"({r.get('created_at') or ''})：{r.get('text') or ''}" for r in rows)

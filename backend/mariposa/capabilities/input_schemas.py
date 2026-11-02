@@ -1329,6 +1329,16 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                     "occurred_at": {"anyOf": [
                         {"type": "null"}, {"type": "string"}]}},
             },
+            # RECALL_SOURCE_BOUNDARY（2026-11-01）：宿主下推的来源边界
+            # （E 经 source_sync_receipts 解析的 sm id；可选，缺省=无边界）。
+            # excluded=历史证据资格（触发消息及修订/回声，自动+主动共用）；
+            # in_context=自动补充去重（当前有效输入已有原文，仅自动路径）。
+            "excluded_source_ids": {
+                "type": "array", "maxItems": 64,
+                "items": {"type": "string", "minLength": 1}},
+            "in_context_source_ids": {
+                "type": "array", "maxItems": 128,
+                "items": {"type": "string", "minLength": 1}},
             "recent_dialogue": {
                 "type": "array", "maxItems": 16,
                 "items": {

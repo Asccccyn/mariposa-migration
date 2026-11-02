@@ -69,6 +69,11 @@ def raw_deep_search(principal, plan: dict, limit: int = 20,
     scope = _qp.source_scope(plan)
     anchors = terms + [p for p in (plan.get("exact_phrases") or [])
                        if isinstance(p, str) and p.strip()]
+    # RECALL_SOURCE_BOUNDARY（2026-11-01）：来源身份级排除随 plan 全程
+    # 一致（round2 不丢约束）——当前请求的触发消息/修订/回声不能充当
+    # 历史证据；SQL 原生 NOT IN 下推，不占 top-k（T12）。
+    excluded = sorted({x for x in (plan.get("excluded_source_ids") or [])
+                       if isinstance(x, str) and x.startswith("sm_")})
     res = source_query.search(
         None, fts_expr=fts_query or None,
         senders=["human", "assistant"],
@@ -77,6 +82,7 @@ def raw_deep_search(principal, plan: dict, limit: int = 20,
         speakers_excluded=scope["speakers_excluded"],
         date_ranges_excluded=scope["date_ranges_excluded"],
         anchor_terms=anchors or None,
+        exclude_ids=excluded or None,
         limit=limit, offset=offset)
     hits = []
     for h in res["hits"]:
@@ -263,6 +269,27 @@ def round1_lexical_hits(conn, plan: dict, rejected: set[str],
             "_row": m,
         }
         hits.append(card)
+    excluded = {x for x in (plan.get("excluded_source_ids") or [])
+                if isinstance(x, str)}
+    if excluded and hits:
+        # RECALL_SOURCE_BOUNDARY（2026-11-01，T04）：绑定非空且全部范围
+        # 两端都落在排除集内的桶=本轮派生内容（当前消息的引语/摘要副本），
+        # 不占 round1 候选位；旧绑定/无绑定桶保留（缺字段不全局禁用）。
+        marks = ",".join("?" * len(hits))
+        bind_rows = conn.execute(
+            "SELECT memory_id, start_message_id, end_message_id"
+            " FROM memory_source_bindings"
+            " WHERE bind_confidence != 'revoked'"
+            f" AND memory_id IN ({marks})",
+            [h["memory_id"] for h in hits]).fetchall()
+        by_mem: dict[str, list] = {}
+        for r in bind_rows:
+            by_mem.setdefault(r["memory_id"], []).append(r)
+        hits = [h for h in hits
+                if not (by_mem.get(h["memory_id"])
+                        and all(r["start_message_id"] in excluded
+                                and r["end_message_id"] in excluded
+                                for r in by_mem[h["memory_id"]]))]
     return hits
 
 

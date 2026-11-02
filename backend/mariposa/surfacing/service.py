@@ -198,14 +198,17 @@ def _supplement_gate(deadline: float) -> tuple[bool, str, str]:
 
 
 def _run_raw_probe(conn, query: dict, hyp_id: str,
-                   speaker: str | None) -> dict:
+                   speaker: str | None,
+                   excluded_ids: list[str] | None = None) -> dict:
     """执行一轮有界原文探查：source-only 候选 + 确定性事实面 + 有界
     双向来源窗口（进 JEV 核对视图）。技术失败由检索器如实返回，不算
-    空结果、不触发扩大检索。"""
-    probe = cand_mod.raw_source_candidates(query, hyp_id, speaker)
+    空结果、不触发扩大检索。excluded_ids：来源身份级排除（自证闸）。"""
+    probe = cand_mod.raw_source_candidates(query, hyp_id, speaker,
+                                           excluded_ids=excluded_ids)
     for e in probe["candidates"]:
         e["facts"] = cand_mod.source_facts(e)
-    cand_mod.attach_source_window(conn, probe["candidates"])
+    cand_mod.attach_source_window(conn, probe["candidates"],
+                                  excluded_ids=excluded_ids)
     return probe
 
 
@@ -231,6 +234,19 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 "expires_at": None,
                 "reason_code": "SURFACE_BUDGET_EXHAUSTED"}
     source = a["source_input"]
+    # RECALL_SOURCE_BOUNDARY（2026-11-01）：宿主下推的来源边界（E 是实际
+    # 上下文持有方，经 source_sync_receipts 解析后的 sm id）。
+    #  - excluded_source_ids：历史证据资格（自动+主动共用）——触发消息
+    #    及其修订/网关回声不能自证"以前说过"；
+    #  - in_context_source_ids：仅自动补充去重——当前有效输入里已有的
+    #    原文不再自动注入（换窗携带的旧原文同受抑，T07）；主动 recall
+    #    不用此集（用户明确核对时可重读，B4）。
+    # 两集合在 prepare（自动路径）合并过滤；键=来源身份，绝不按文本。
+    _excluded = [x for x in (a.get("excluded_source_ids") or [])
+                 if isinstance(x, str) and x.strip()]
+    _in_context = [x for x in (a.get("in_context_source_ids") or [])
+                   if isinstance(x, str) and x.strip()]
+    blocked_ids: list[str] = list(dict.fromkeys(_excluded + _in_context))
     ctx_bytes = len(json.dumps(
         [source, a.get("recent_dialogue") or [], plan],
         ensure_ascii=False).encode("utf-8"))
@@ -273,6 +289,12 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 r = cand_mod.tiered_partition_retrieval(
                     conn, query, g.hypothesis_ids[0], g.constraints,
                     now_year)
+                if blocked_ids:
+                    # T04：证据非空且全部 source_msg 证据都落在排除集内
+                    # → 本轮派生桶，不进池不占确定性配额；旧绑定保留
+                    r["candidates"] = [
+                        c for c in r["candidates"]
+                        if not cand_mod.echo_derived_entry(c, blocked_ids)]
                 _before_deadline(deadline)
                 for e in r["candidates"]:
                     e["facts"] = facts.hard_checks(e, g.constraints)
@@ -282,13 +304,15 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                     policy)
             if run_words:
                 w = cand_mod.words_candidates(
-                    conn, query, g.hypothesis_ids[0], plan.get("speaker"))
+                    conn, query, g.hypothesis_ids[0], plan.get("speaker"),
+                    excluded_ids=blocked_ids)
                 _before_deadline(deadline)
                 for e in w["candidates"]:
                     e["facts"] = cand_mod.words_facts(e)
                 # 有界双向来源窗口随候选进 JEV 核对视图（R3 裁定③：
                 # 必要后文必须能参与核对，不能固定只读前文）
-                cand_mod.attach_source_window(conn, w["candidates"])
+                cand_mod.attach_source_window(conn, w["candidates"],
+                                              excluded_ids=blocked_ids)
                 r.setdefault("candidates", [])
                 r["candidates"] = list(r.get("candidates") or []) + w["candidates"]
                 r["tiers"]["words"] = {"ran": True, "hits": w["hits"]}
@@ -301,7 +325,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                         _before_deadline(deadline)
                         probe = _run_raw_probe(
                             conn, query, g.hypothesis_ids[0],
-                            plan.get("speaker"))
+                            plan.get("speaker"), excluded_ids=blocked_ids)
                         r["candidates"] = list(r.get("candidates") or []) + \
                             probe["candidates"]
                         r["tiers"]["raw_probe"] = {
@@ -336,6 +360,9 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             added, status = cand_mod.dense_supplement(
                 conn, plan["queries"][i]["semantic"], g.hypothesis_ids[0],
                 existing, dense_budget)
+            if blocked_ids:
+                added = [e for e in added
+                         if not cand_mod.echo_derived_entry(e, blocked_ids)]
             _before_deadline(deadline)
             r["tiers"]["dense"] = status
             if status["status"] in ("complete_within_scope",
@@ -532,7 +559,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             with db.formal() as conn:
                 probe = _run_raw_probe(
                     conn, plan["queries"][i], g.hypothesis_ids[0],
-                    plan.get("speaker"))
+                    plan.get("speaker"), excluded_ids=blocked_ids)
             retrieval[g.event_id]["tiers"]["raw_probe"] = {
                 "ran": True, "hits": probe["hits"],
                 "coverage": probe["coverage"],
@@ -591,6 +618,13 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         coverage["quote_supplement"] = quote_stage
 
     winners = sel_mod.finalize_prepare(winners, policy)
+    if blocked_ids:
+        # 最终证据形成处的兜底闸（C2）：检索层已过滤，此处防御性复核
+        # 赢家来源身份——排除集成员绝不成为交付证据
+        _blocked_refs = cand_mod.normalized_blocked_refs(blocked_ids)
+        winners = [w for w in winners
+                   if not (w.get("source_ref") and w["source_ref"] in _blocked_refs)
+                   and w.get("resource_ref") not in _blocked_refs]
     usable = [w for w in winners if not w.get("skipped_reason")]
 
     snapshot = {
@@ -610,6 +644,9 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         "coverage": coverage,
         "contract_fingerprint": judge.contract_fingerprint,
         "resolved_model": decision.resolved_model,
+        # 来源边界审计（仅后端快照，不进任何模型投影，C6）
+        "source_boundary": {"excluded": len(_excluded),
+                            "in_context": len(_in_context)},
     }
     status = "prepared" if usable else "empty"
     reason = None

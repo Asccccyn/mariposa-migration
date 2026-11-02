@@ -515,7 +515,7 @@ def test_retrieval_provider_error_is_blocked_not_empty(actors, monkeypatch):
     _policy_on(monkeypatch)
     monkeypatch.setattr(config, "RECALL_RAW_FALLBACK_ENABLED", True)
     from mariposa.surfacing import candidates as cand
-    def broken_probe(query, hyp_id, speaker=None, limit=8):
+    def broken_probe(query, hyp_id, speaker=None, excluded_ids=None):
         return {"hits": 0, "coverage": "provider_error", "candidates": []}
     monkeypatch.setattr(cand, "raw_source_candidates", broken_probe)
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
