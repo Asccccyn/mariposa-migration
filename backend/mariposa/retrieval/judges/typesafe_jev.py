@@ -669,12 +669,15 @@ class TypeSafeJevJudge(base.JudgeProvider):
             })
         attempt = 0
         while True:
-            timeout_s = config.RECALL_JUDGE_TIMEOUT_MS / 1000
-            if deadline_monotonic is not None:
+            # 执行包 P5 §9.3：带任务级 deadline 的调用（生产自动浮现）按剩余预算等待；
+            # 无 deadline 的消费者（主动 recall 等）维持 RECALL_JUDGE_TIMEOUT_MS 原合同。
+            if deadline_monotonic is None:
+                timeout_s = config.RECALL_JUDGE_TIMEOUT_MS / 1000
+            else:
                 remaining = deadline_monotonic - _time.monotonic()
                 if remaining <= 0:
                     raise JudgeUnavailable("deadline_exceeded")
-                timeout_s = min(timeout_s, remaining)
+                timeout_s = remaining
             try:
                 # Optional caller-owned admission for every real HTTP attempt,
                 # including explicit 429/529 retries. No network under DB locks.

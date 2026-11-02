@@ -12,6 +12,7 @@ detail.read。全部走既有 /api/capability/{name} HTTP 面 + identity 鉴权
 from __future__ import annotations
 
 import json
+import logging
 import math
 import secrets
 import sqlite3
@@ -94,10 +95,11 @@ def _surface_gates(policy: dict) -> tuple[dict | None, str | None]:
 
 
 def _deadline(raw, started: float, cap_ms: int) -> float:
-    """Translate one absolute upstream deadline to a monotonic local bound."""
-    limit = started + cap_ms / 1000
+    """任务级绝对截止优先（执行包 P5 §9.2）：显式 deadline_at 内运行——静态 cap 只保护
+    无截止调用方，不再把带截止的生产自动浮现任务提前截断；每个真实外部请求仍受该
+    剩余预算约束（JEV/补查/复核共享同一剩余），不是无限等待。"""
     if raw is None:
-        return limit
+        return started + cap_ms / 1000
     from datetime import datetime
     try:
         parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
@@ -108,12 +110,25 @@ def _deadline(raw, started: float, cap_ms: int) -> float:
             raise ValueError("non-finite deadline")
     except (ValueError, TypeError, OverflowError):
         raise SurfaceBlocked("SURFACE_TIMEOUT", detail="invalid_deadline") from None
-    return min(limit, started + wall - time.time())
+    return started + wall - time.time()
 
 
 def _before_deadline(deadline: float) -> None:
     if time.monotonic() >= deadline:
         raise SurfaceBlocked("SURFACE_TIMEOUT")
+
+
+_SURFACE_STAGE_LOG = logging.getLogger(__name__ + ".stage")
+
+
+def _log_stage(stage: str, op_key: str, started: float, deadline: float, **facts) -> None:
+    """执行包 P5 §9.4：生产分阶段耗时（单调时钟；不含正文/密钥）。"""
+    now = time.monotonic()
+    payload = {"stage": stage, "op": op_key,
+               "elapsed_ms": int((now - started) * 1000),
+               "budget_left_ms": int(max(0.0, (deadline - now) * 1000))}
+    payload.update({k: v for k, v in facts.items() if v is not None})
+    _SURFACE_STAGE_LOG.info("surface_stage %s", json.dumps(payload, ensure_ascii=False))
 
 
 def _plan_from_args(a: dict) -> dict:
@@ -170,6 +185,8 @@ def prepare(principal, a: dict) -> dict:
     try:
         deadline = _deadline(a.get("deadline_at"), started, config.SURFACE_PREPARE_DEADLINE_MS)
         _before_deadline(deadline)
+        _log_stage("prepare_enter", op_key, started, deadline,
+                   status=None, requested_ms=a.get("deadline_at"))
         result = _prepare_inner(principal, a, policy, op_key, deadline)
     except (SurfaceBlocked, sqlite3.OperationalError) as sb:
         if isinstance(sb, sqlite3.OperationalError) and time.monotonic() < deadline:
@@ -181,6 +198,10 @@ def prepare(principal, a: dict) -> dict:
                   "prompt_revision": policy["prompt_prepare"],
                   "expires_at": None, "reason_code": getattr(sb, "code", "SURFACE_TIMEOUT")}
     store.complete_operation(principal.principal_id, op_key, result)
+    _log_stage("prepare_done", op_key, started, deadline,
+               status=result.get("status"),
+               selected=result.get("selected_count"),
+               reason=result.get("reason_code"))
     return result
 
 
@@ -710,6 +731,19 @@ def _run_expiry(run_id: str) -> str | None:
 # --------------------------------------------------------------- validate
 
 def validate(principal, a: dict) -> dict:
+    """执行包 P5 §9.4：validate 包装——入口/完成耗时与剩余预算（单调时钟）。"""
+    _t0 = time.monotonic()
+    _op = str(a.get("operation_id") or "")
+    result = _validate_inner(principal, a)
+    _SURFACE_STAGE_LOG.info("surface_stage %s", json.dumps(
+        {"stage": "validate_done", "op": _op,
+         "elapsed_ms": int((time.monotonic() - _t0) * 1000),
+         "status": result.get("status"),
+         "reason": result.get("reason_code")}, ensure_ascii=False))
+    return result
+
+
+def _validate_inner(principal, a: dict) -> dict:
     policy = surface_policy_snapshot()
     operation_id = str(a["operation_id"])
     op_key = f"surface:validate:{operation_id}"
@@ -809,9 +843,11 @@ def validate(principal, a: dict) -> dict:
 
     started = time.monotonic()
     try:
+        # P5 §9.2：交付验证同受任务级截止约束（两处 deadline_at 中较早者）；静态 cap 只护无截止调用
         deadline = min(_deadline(a.get("deadline_at"), started, config.SURFACE_DELIVERY_VALIDATION_DEADLINE_MS),
                        _deadline(run["snapshot"].get("deadline_at"), started, config.SURFACE_DELIVERY_VALIDATION_DEADLINE_MS))
         _before_deadline(deadline)
+        _log_stage("validate_enter", str(a.get("operation_id") or ""), started, deadline)
     except SurfaceBlocked:
         result = {**base, "status": "timed_out", "validation_receipt": None,
                   "as_of": now.isoformat(), "expires_at": None, "items": [],
