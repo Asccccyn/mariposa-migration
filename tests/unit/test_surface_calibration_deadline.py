@@ -56,10 +56,12 @@ def test_prepare_is_provisional_delivery_is_stricter():
                              [{**_pool_entry(), 'event_id': 'ev_1'}])
     assert d.assessments[0].strictly_confirmed()
 
-def test_delivery_threshold_change_invalidates_cache_identity_only():
+def test_threshold_change_invalidates_cache_identity_only():
+    # R8（2026-11-03）：delivery_same_occurrence 已删除；换存活阈值验证
+    # 政策变化→缓存身份换键（不重发判断、不误用旧结论）
     p = surface_policy_snapshot()
     a = judge.SurfaceJudge('typesafe_jev', p)
-    b = judge.SurfaceJudge('typesafe_jev', {**p, 'delivery_same_occurrence_threshold': 0.95})
+    b = judge.SurfaceJudge('typesafe_jev', {**p, 'same_occurrence_threshold': 0.55})
     assert a._identity('delivery','q','ctx','memory:x@1') != b._identity('delivery','q','ctx','memory:x@1')
 
 def test_expired_judge_does_not_send_even_first_request():

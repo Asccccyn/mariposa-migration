@@ -124,22 +124,56 @@ def _evidence_priority(cand: dict) -> int:
     return 0
 
 
-def finalize_prepare(winners: list[dict], policy: dict) -> list[dict]:
+def _wire_estimate_bytes(w: dict) -> int:
+    """E 最终投影的近似计量（R1/R3，裁定 2026-11-03：跨线统一 UTF-8
+    bytes，量的是最终投影对象——NOTICE+JSON 包装+正文）。
+
+    按 E 端 renderAugmentation 同形估算：{memory_ref,kind,date,
+    speaker,text}，memory_ref 以短 handle 计，包装/NOTICE 以固定 256B
+    常量计入（E 对整包只计一次 NOTICE，此处逐条保守偏高）。E 终检
+    仍是权威；此估算只用于 M 侧按预算选完整条目，避免为注定装不下
+    的条目付复核成本。"""
+    import json as _json
+    payload = {
+        "memory_ref": "sf_" + "0" * 16,
+        "kind": w.get("kind") or "event",
+        "date": w.get("memory_date"),
+        "speaker": (w.get("speaker")
+                    if w.get("kind") in ("words", "source") else None),
+        # R5：词条/原文交付均不再携带原文展开窗，估算同形不含 context
+        "text": w.get("quote_text") or w.get("event_text") or "",
+    }
+    return 256 + len(_json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def finalize_prepare(winners: list[dict], policy: dict,
+                     delivery_budget_bytes: int | None = None) -> list[dict]:
     """prepare 出口过滤（不退补）：
 
-    - 正文/引语超 max_event_body_bytes → 该条 skipped（SURFACE_BODY_TOO_
+    - 正文/引语超 max_event_body_bytes → 该条 skipped（SURFACE_BODY_
       LARGE），不改摘要/不换次优桶；words 证据按引语原文计；
-    - 正文为空 → 该条 skipped。
+    - 正文为空 → 该条 skipped；
+    - R1（2026-11-03）：E 下发的本轮剩余投递预算（最终投影 bytes）内
+      按序装完整条目；放不下的整条 skipped（SURFACE_BUDGET_NO_ROOM，
+      不截断/不缩样），不占用预算，后续更小条目仍可入选。
     返回仍带 skipped_reason 字段的赢家列表（reason=None 表示入选）。
     """
     max_bytes = int(policy.get("max_event_body_bytes")
                     or config.SURFACE_MAX_EVENT_BODY_BYTES)
+    budget_left = (int(delivery_budget_bytes)
+                   if isinstance(delivery_budget_bytes, (int, float))
+                   and int(delivery_budget_bytes) > 0 else None)
     for w in winners:
         body = w.get("quote_text") or w.get("event_text") or ""
         if not body:
             w["skipped_reason"] = "SURFACE_BODY_TOO_LARGE"
         elif len(body.encode("utf-8")) > max_bytes:
             w["skipped_reason"] = "SURFACE_BODY_TOO_LARGE"
+        elif budget_left is not None and _wire_estimate_bytes(w) > budget_left:
+            w["skipped_reason"] = "SURFACE_BUDGET_NO_ROOM"
         else:
+            if budget_left is not None:
+                budget_left -= _wire_estimate_bytes(w)
             w["skipped_reason"] = None
     return winners

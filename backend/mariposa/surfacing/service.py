@@ -638,7 +638,20 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
     if quote_stage:
         coverage["quote_supplement"] = quote_stage
 
-    winners = sel_mod.finalize_prepare(winners, policy)
+    # R1（裁定 2026-11-03）：E 下发的本轮剩余投递预算（最终投影 bytes）。
+    # 属于操作载荷（payload_hash 幂等覆盖）：同一 operation_id 重试必须
+    # 携带同一份预算；无预算字段/非法值=不启用 M 侧预算选择，E 终检仍权威。
+    _budget_raw = a.get("delivery_budget_bytes")
+    delivery_budget = (int(_budget_raw)
+                       if isinstance(_budget_raw, (int, float))
+                       and int(_budget_raw) > 0 else None)
+    winners = sel_mod.finalize_prepare(winners, policy, delivery_budget)
+    if delivery_budget is not None:
+        coverage["delivery_budget_bytes"] = delivery_budget
+        _budget_skipped = sum(1 for w in winners
+                              if w.get("skipped_reason") == "SURFACE_BUDGET_NO_ROOM")
+        if _budget_skipped:
+            coverage["budget_skipped"] = _budget_skipped
     if blocked_ids:
         # 最终证据形成处的兜底闸（C2）：检索层已过滤，此处防御性复核
         # 赢家来源身份——排除集成员绝不成为交付证据
@@ -928,6 +941,9 @@ def _validate_inner(principal, a: dict) -> dict:
                     "SURFACE_UNCERTAIN")
                 continue
             detail_ref = "sdr_" + secrets.token_hex(16)
+            # R5（裁定 2026-11-03）：原文模式交付体=候选自带的命中处
+            # ±300 节选（快照 hash 核对的就是生成节选的那份全文）；
+            # 不再投递整条消息全文，也不再携带多消息展开窗。
             items.append({
                 "resource_ref": w.get("resource_ref"),
                 "kind": "source",
@@ -938,7 +954,7 @@ def _validate_inner(principal, a: dict) -> dict:
                 "domain_versions": {},
                 "memory_date": cur.get("occurred_date"),
                 "date_confidence": None,
-                "event_text": full_text,
+                "event_text": w.get("quote_text") or full_text,
                 "body_hash": w["body_hash"],
                 "detail_ref": detail_ref,
                 "speaker": cur.get("speaker") or w.get("speaker"),
@@ -947,6 +963,9 @@ def _validate_inner(principal, a: dict) -> dict:
             })
             items[-1].update({key: w.get(key) for key in (
                 "source_context_text", "source_context_version", "source_body_hash")})
+            # R5（裁定 2026-11-03）：原文模式交付=命中处 ±300 节选本体；
+            # 复核用展开窗不随交付下发（完整来源经既有深读入口）
+            items[-1]["source_context_text"] = None
             continue
         if w.get("kind") == "words":
             # words 证据：引语原文/说话人/来源绑定按当前 our_words 行复核
@@ -978,7 +997,6 @@ def _validate_inner(principal, a: dict) -> dict:
                     "SURFACE_UNCERTAIN")
                 continue
             detail_ref = "sdr_" + secrets.token_hex(16)
-            source_context = w.get("source_context_text")
             items.append({
                 "resource_ref": w.get("resource_ref"),
                 "kind": "words",
@@ -996,9 +1014,10 @@ def _validate_inner(principal, a: dict) -> dict:
                 "speaker": w.get("speaker"),
                 "quote_text": w.get("quote_text"),
                 "source_ref": w.get("source_ref"),
-                # 定向来源展开（docs/02 §5）：有界上下文随引语交付，
-                # 完整来源仍可经既有深读入口继续阅读
-                "source_context_text": source_context,
+                # R5（裁定 2026-11-03）：词条交付=记忆本体（登记原话+
+                # 日期+说话人），不再随交付携带原文展开窗——有界窗仅在
+                # prepare/delivery 复核侧使用；完整来源经既有深读入口。
+                "source_context_text": None,
                 "source_context_version": w.get("source_context_version"),
                 "source_body_hash": w.get("source_body_hash"),
             })

@@ -204,8 +204,8 @@ class SurfaceJudge:
         self.risk = float(policy["risk_threshold"])
         self.same_occurrence_threshold = float(
             policy["same_occurrence_threshold"])
-        self.delivery_threshold = float(policy.get(
-            "delivery_same_occurrence_threshold", self.same_occurrence_threshold))
+        # R8（2026-11-03）：delivery_same_occurrence_threshold 已删除——
+        # 从未参与判断（审计 G06）；deliver 侧准入=serves_purpose+risk+relevant_now
         self.model_id = config.RECALL_JUDGE_MODEL_ID
         self.requested_model = f"surface:{provider_name}:{self.model_id}"
         self.contract_fingerprint = contract.contract_fingerprint(

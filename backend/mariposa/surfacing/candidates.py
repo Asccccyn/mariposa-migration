@@ -527,13 +527,24 @@ def raw_source_candidates(query: dict, hyp_id: str,
         # 技术失败不是空结果（docs/02 §5）：如实记录，不触发更大兜底
         return {"hits": 0, "coverage": "provider_error", "candidates": []}
     from ..retrieval import evidence as evidence_mod
+    from ..source.query import anchors_window
     for h in raw.get("hits") or []:
         excerpt = h.get("excerpt") or ""
         if not excerpt:
             continue
-        # 交付身份=来源消息全文（不截断/不摘要；超体由 finalize 如实跳过）；
-        # excerpt 只是命中窗口引语
         full_text = h.get("text") or excerpt
+        # R5（裁定 2026-11-03）：原文模式交付体=真实锚词命中处前后各
+        # SURFACE_RAW_EXCERPT_RADIUS_CHARS 字符的节选，不再整条全文。
+        # 正文永不截断造句；锚词全部定位失败 → 不凭空指定裁切中心，
+        # 保持全文逐字，由既有体积门如实取舍。节选以"〔原文节选〕"
+        # 前缀如实标识，窗口边缘用省略号保留消息边界。
+        window, located = anchors_window(
+            full_text, terms,
+            radius=config.SURFACE_RAW_EXCERPT_RADIUS_CHARS)
+        if located and window and len(window) < len(full_text):
+            deliver_text = f"〔原文节选〕{window}"
+        else:
+            deliver_text = full_text
         out.append({
             "kind": "source",
             "resource_ref": h["resource_ref"],
@@ -543,8 +554,8 @@ def raw_source_candidates(query: dict, hyp_id: str,
             "memory_date": (h.get("occurred_at") or "")[:10] or None,
             "date_confidence": None,
             "original_title": None,
-            "event_text": full_text,
-            "quote_text": full_text,
+            "event_text": deliver_text,
+            "quote_text": deliver_text,
             "body_hash": hashlib.sha256(
                 full_text.encode("utf-8")).hexdigest(),
             "speaker": h.get("speaker"),
@@ -616,6 +627,11 @@ def attach_source_window(conn, entries: list[dict],
     for entry in entries:
         if entry.get("kind") not in ("words", "source") or not entry.get("source_ref"):
             continue
+        # R5/R6（裁定 2026-11-03）：记忆与原文分开——**交付侧**由
+        # service 序列化剥离原文窗（词条/原文均只投本体/节选）；此处
+        # 构建的有界窗是**复核侧**事实：相邻纠正/撤回必须能参与 JEV
+        # 核对（R3 裁定③语义保留），且 words/source 表示绑定同一来源
+        # 时共享同一窗指纹（跨表示不重复送审）。
         entry["source_context_text"] = None
         try:
             opened = source_query.current_context(

@@ -870,6 +870,16 @@ def _locate_window(text: str, kw: str, radius: int = 60) -> str | None:
     return None
 
 
+def anchors_window(text: str, anchors: list[str] | None,
+                   radius: int = 60) -> tuple[str, bool]:
+    """公开包装（R5 裁定 2026-11-03）：外部通道按锚词取正文命中窗。
+
+    与检索内部 _anchors_excerpt 同一规则：真实锚词可定位才有窗；
+    有锚词而全部定位失败返回 ("", False)——调用方不得凭空指定
+    裁切中心，只能回退整段逐字。"""
+    return _anchors_excerpt(text, None, anchors, radius=radius)
+
+
 def _anchors_excerpt(text: str, keyword: str, anchors: list[str] | None,
                      radius: int = 60) -> tuple[str, bool]:
     """锚词序列的命中窗：按序尝试，第一个能定位的锚词给出窗口。

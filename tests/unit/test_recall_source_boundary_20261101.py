@@ -176,13 +176,16 @@ def test_t13_window_expansion_skips_echo_neighbor():
          "created_at": "2026-11-01T05:11:00.000Z"},
     ])
     from mariposa.surfacing import candidates as cand
-    entry = {"kind": "source", "source_ref": f"source_msg:{ids[0]}"}
-    cand.attach_source_window(None, [entry], excluded_ids=[ids[2]])
-    assert entry.get("source_context_status") == "complete"
-    assert ECHO_TEXT not in (entry.get("source_context_text") or ""), \
-        "T13：历史种子的展开窗不再吸入当前回声"
-    assert "八月里的中间闲聊一句" in entry["source_context_text"], \
-        "真实邻句保留（不删旧候选自身语境）"
+    # 展开窗是复核侧事实（words/source 共用，R5 2026-11-03）：
+    # 排除集成员不吸入，真实邻句保留
+    for kind in ("source", "words"):
+        entry = {"kind": kind, "source_ref": f"source_msg:{ids[0]}"}
+        cand.attach_source_window(None, [entry], excluded_ids=[ids[2]])
+        assert entry.get("source_context_status") == "complete"
+        assert ECHO_TEXT not in (entry.get("source_context_text") or ""), \
+            "T13：历史种子的展开窗不再吸入当前回声"
+        assert "八月里的中间闲聊一句" in entry["source_context_text"], \
+            "真实邻句保留（不删旧候选自身语境）"
 
 
 def test_round1_echo_binding_bucket_filtered(actors):

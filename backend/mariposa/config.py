@@ -205,8 +205,11 @@ SURFACE_ENABLED = _flag("MARIPOSA_SURFACE_ENABLED", "")
 # 到 Sol plan（purpose/route/breadth/queries）；JEV 问句改 serves_purpose 为主，
 # same_occurrence 仅作定位锚（不再全局门控）；selection 歧义门按用途改造。
 # revision/prompt/schema 升版使 v4 run 在 validate 处失效、v4 缓存换键。
-SURFACE_POLICY_REVISION = 6
-SURFACE_POLICY_VERSION = "surface-v6-source-evidence"
+# v7（裁定 2026-11-03 批次2）：R5 交付视图分路（词条本体/原文±300节选/
+# 预算过线）+ R8 死配置出快照（AUTO×3/union60/256KiB/delivery_same_occ）
+# ——升版使 v6 在途 run 在 validate 处失效、判断缓存换键，不误投旧结果。
+SURFACE_POLICY_REVISION = 7
+SURFACE_POLICY_VERSION = "surface-v7-budget-excerpt"
 SURFACE_PROMPT_PREPARE = "surface_prepare_v5"
 SURFACE_PROMPT_DELIVERY = "surface_delivery_v5"
 # 判断 schema 版本（judge-decision.schema.json 的 schema_version const）
@@ -236,8 +239,6 @@ SURFACE_PREPARE_DEADLINE_MS = _env_int(
     "MARIPOSA_SURFACE_PREPARE_DEADLINE_MS", 10000)
 SURFACE_CANDIDATE_TTL_SECONDS = _env_int(
     "MARIPOSA_SURFACE_CANDIDATE_TTL_SECONDS", 86400)
-SURFACE_CANDIDATE_UNION_CAP = _env_int(
-    "MARIPOSA_SURFACE_CANDIDATE_UNION_CAP", 60)
 SURFACE_CANDIDATES_PER_HYPOTHESIS_CAP = _env_int(
     "MARIPOSA_SURFACE_CANDIDATES_PER_HYPOTHESIS_CAP", 20)
 SURFACE_MAX_RETRIEVAL_QUERIES_PER_JOB = _env_int(
@@ -253,12 +254,9 @@ SURFACE_RELATED_DELIVERY_BUDGET = _env_int(
 # 记"必要路径未完成"（SURFACE_SUPPLEMENT_INCOMPLETE），不冒充查完。
 SURFACE_SUPPLEMENT_MIN_BUDGET_MS = _env_int(
     "MARIPOSA_SURFACE_SUPPLEMENT_MIN_BUDGET_MS", 1500)
-SURFACE_MAX_AUTO_ADDED_TOKENS_PER_TURN = _env_int(
-    "MARIPOSA_SURFACE_MAX_AUTO_ADDED_TOKENS_PER_TURN", 4096)
-SURFACE_MAX_AUTO_RETAINED_TOKENS_PER_WINDOW = _env_int(
-    "MARIPOSA_SURFACE_MAX_AUTO_RETAINED_TOKENS_PER_WINDOW", 8192)
-SURFACE_MAX_AUTO_PACKET_BYTES = _env_int(
-    "MARIPOSA_SURFACE_MAX_AUTO_PACKET_BYTES", 24576)
+# R8（裁定 2026-11-03）：宿主侧抄录的 AUTO 三项预算（4096/8192/24576）
+# 与 SURFACE_MAX_AUTO_PACKET_BYTES 一并删除——M 从不消费，真实投递
+# 预算自 R1 起由 E 按操作载荷下发（delivery_budget_bytes），E 终检权威。
 SURFACE_DETAIL_PAGE_BYTES = _env_int(
     "MARIPOSA_SURFACE_DETAIL_PAGE_BYTES", 24576)
 SURFACE_MAX_SNAPSHOT_RETRIES = _env_int(
@@ -299,15 +297,20 @@ SURFACE_DENSE_QUERIES_PER_JOB = _env_int(
     "MARIPOSA_SURFACE_DENSE_QUERIES_PER_JOB", 1)
 SURFACE_MAX_JUDGE_REQUEST_BYTES = _env_int(
     "MARIPOSA_SURFACE_MAX_JUDGE_REQUEST_BYTES", 65536)
-SURFACE_MAX_JUDGE_JOB_INPUT_BYTES = _env_int(
-    "MARIPOSA_SURFACE_MAX_JUDGE_JOB_INPUT_BYTES", 262144)
+# R8（裁定 2026-11-03）：SURFACE_MAX_JUDGE_JOB_INPUT_BYTES(256KiB) 删除——
+# 仅入快照无预算消费者；JEV 作业输入的真实限额是上面的
+# SURFACE_MAX_SOURCE_CONTEXT_BYTES(96KiB) 与 SURFACE_MAX_JUDGE_REQUEST_BYTES。
 SURFACE_MAX_EVENT_BODY_BYTES = _env_int(
     "MARIPOSA_SURFACE_MAX_EVENT_BODY_BYTES", 24576)
 SURFACE_MAX_SOURCE_CONTEXT_BYTES = _env_int(
     "MARIPOSA_SURFACE_MAX_SOURCE_CONTEXT_BYTES", 98304)
+# R5（裁定 2026-11-03）：原文模式候选的交付体=真实锚词命中处前后各
+# radius 个字符的节选（非整条消息全文）。锚词定位失败时不造裁切中心，
+# 保持全文逐字交由既有体积门取舍。
+SURFACE_RAW_EXCERPT_RADIUS_CHARS = _env_int(
+    "MARIPOSA_SURFACE_RAW_EXCERPT_RADIUS_CHARS", 300)
 
-# 2026-10-21 synthetic calibration: prepare admits candidates provisionally;
-# final delivery has a separate, stricter same-occurrence gate. Fact conflicts,
-# evidence requirements and ambiguous competitors still block delivery.
-SURFACE_DELIVERY_SAME_OCCURRENCE_THRESHOLD = _env_float(
-    "MARIPOSA_SURFACE_DELIVERY_SAME_OCCURRENCE_THRESHOLD", 0.80)
+# R8（裁定 2026-11-03）：SURFACE_DELIVERY_SAME_OCCURRENCE_THRESHOLD 删除——
+# 赋过实例字段、进过指纹，但从未参与任何判断（审计 G06）；deliver 侧
+# 真实准入是 serves_purpose positive/risk + relevant_now，定位锚沿用
+# SURFACE_SAME_OCCURRENCE_THRESHOLD。

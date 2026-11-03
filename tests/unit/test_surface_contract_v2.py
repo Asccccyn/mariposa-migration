@@ -335,18 +335,22 @@ class TestContractIdentity:
     def test_policy_snapshot_carries_contract_fields(self):
         p = surface_policy_snapshot()
         assert p["same_occurrence_threshold"] == 0.75
-        assert p["delivery_same_occurrence_threshold"] == 0.80
         assert p["positive_threshold"] == 0.80
         assert p["facts_rules_version"] == "facts-v2"
         assert p["judge_schema_version"] == "surface-judge-v3"
         assert p["purpose_rules_version"] == "purpose-v1"
         assert p["prompt_prepare"] == "surface_prepare_v5"
-        assert p["policy_revision"] == 6
+        # R8（2026-11-03）：delivery_same_occurrence/union_cap/256KiB 已出快照
+        assert "delivery_same_occurrence_threshold" not in p
+        assert "candidate_union_cap" not in p
+        assert "max_judge_job_input_bytes" not in p
+        # R5：节选半径入快照（政策可观测）
+        assert p["raw_excerpt_radius_chars"] == 300
+        assert p["policy_revision"] == 7
 
     def test_fingerprint_sensitive_to_every_contract_field(self):
         base = C.contract_fingerprint(_policy(), "surface:typesafe_jev:jev-latest")
         for k, v in (("same_occurrence_threshold", 0.45),
-                     ("delivery_same_occurrence_threshold", 0.95),
                      ("facts_rules_version", "facts-v3"),
                      ("prompt_prepare", "surface_prepare_v6"),
                      ("risk_threshold", 0.05), ("policy_revision", _policy()["policy_revision"] + 1),

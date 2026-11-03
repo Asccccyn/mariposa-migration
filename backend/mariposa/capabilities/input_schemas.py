@@ -1312,6 +1312,10 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             # Absolute deadline from EST acceptance; older direct callers retain
             # the bounded local fallback, never a second budget in the host.
             "deadline_at": {"type": "string", "minLength": 1},
+            # R1（裁定 2026-11-03）：E 下发的本轮剩余投递预算（最终投影
+            # UTF-8 bytes）。属操作载荷（同 operation_id 重试同值）；
+            # 可选——缺失=不启用 M 侧预算选择，E 终检仍权威。
+            "delivery_budget_bytes": {"type": "integer", "minimum": 1},
             "source_input": {
                 "type": "object",
                 # occurred_at 允许 null（包合同 nullable）——本方言
@@ -1404,6 +1408,10 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "operation_id": {"type": "string", "minLength": 1},
             "conversation_scope": {"type": "string", "minLength": 1},
             "candidate_snapshot_ref": {"type": "string", "minLength": 1},
+            # R1（裁定 2026-11-03）：预算贯穿 prepare→validate→check，
+            # 同 job 同值（属操作载荷）；validate/check 接收并计入
+            # payload_hash，消费点在 prepare 的赢家选择。
+            "delivery_budget_bytes": {"type": "integer", "minimum": 1},
             "source_input_ref": {
                 "type": "object",
                 "required": ["message_id", "revision"],
@@ -1458,7 +1466,9 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "conversation_scope": {"type": "string", "minLength": 1},
             "target_message_id": {"type": "string", "minLength": 1},
             "target_revision": {"type": "integer", "minimum": 1},
-            "window_id": {"type": "string", "minLength": 1}},
+            "window_id": {"type": "string", "minLength": 1},
+            # R1（裁定 2026-11-03）：同 prepare/validate——载荷一致性字段
+            "delivery_budget_bytes": {"type": "integer", "minimum": 1}},
     },
     "memory.detail.read": {
         "type": "object", "required": ["detail_ref"],

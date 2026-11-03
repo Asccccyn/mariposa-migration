@@ -245,7 +245,8 @@ def test_raw_probe_not_triggered_when_disabled(actors, monkeypatch):
 
 
 def test_words_winner_carries_bounded_source_context(actors, monkeypatch):
-    """words 赢家定向来源展开：引语 + 有界来源上下文一起交付。"""
+    """R5（裁定 2026-11-03）：词条交付=记忆本体（引语+说话人+日期），
+    原文展开窗不再随交付下发；相邻语境（含后文）只须到达复核侧。"""
     _policy_on(monkeypatch)
     _seed_source("conv-ctx", [
         ("sm-ctx-prev", "human", 1, "那晚月亮升起来了"),
@@ -254,7 +255,8 @@ def test_words_winner_carries_bounded_source_context(actors, monkeypatch):
     _hold(actors, 0, text="中秋事件正文",
           our_words=[{"speaker": "jiaming", "text": "我是你的月亮",
                       "source_ref": "source_msg:sm-ctx"}])
-    surface_judge.set_transport_for_tests(PurposeTransport(0.95))
+    transport = PurposeTransport(0.95)
+    surface_judge.set_transport_for_tests(transport)
     plan = {"purpose": "找那句话", "route": "words", "breadth": "single",
             "queries": [{"semantic": "月亮那句话", "keywords": ["月亮"]}],
             "time_hint": None, "speaker": "jiaming"}
@@ -267,10 +269,13 @@ def test_words_winner_carries_bounded_source_context(actors, monkeypatch):
     item = vout["items"][0]
     assert item["kind"] == "words"
     assert item["quote_text"] == "我是你的月亮"
-    ctx = item.get("source_context_text") or ""
-    assert "我是你的月亮" in ctx and "那晚月亮升起来了" in ctx
-    # R3 裁定③：后文同样参与窗口——续句/纠正不再被固定排除
-    assert "我记住了这句话" in ctx
+    assert item.get("source_context_text") is None, \
+        "R5：词条交付不再携带原文展开窗（记忆本体即交付体）"
+    judged = json.dumps(transport.calls, ensure_ascii=False)
+    assert "我是你的月亮" in judged
+    # R3 裁定③语义保留在复核侧：前后文（含续句/纠正）仍参与 JEV 核对
+    assert "那晚月亮升起来了" in judged
+    assert "我记住了这句话" in judged
 
 
 def test_related_delivers_complementary_events_beyond_old_top3(
