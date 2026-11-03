@@ -519,6 +519,10 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "type": "object", "required": ["title"],
         "additionalProperties": False,
         "properties": {
+            # G2-F06（裁定 2026-11-03）：宿主 create 必发操作身份（既非
+            # 可选装饰）——schema 接受；幂等执行由信封 idempotency_key/
+            # Idempotency-Key 走通用传输幂等层，不在此收窄
+            "operation_id": {"type": "string", "minLength": 1},
             "title": {"type": "string", "minLength": 1},
             "content": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "state": {"type": "string",
