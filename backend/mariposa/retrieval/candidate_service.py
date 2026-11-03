@@ -16,6 +16,50 @@ from . import query_plan as qp
 from . import semantic
 
 
+def filter_excluded_derived(conn, hits: list, plan: dict) -> list:
+    """G1-F04（裁定 2026-11-03）：来源资格排除的通道级统一执行。
+
+    plan.excluded_source_ids 里的当前请求/回声来源（sm id）：
+    - words 类命中（带 source_ref）：绑定直接落在排除集内 → 派生引语，
+      不进池不占配额；
+    - event/桶级命中（带 memory_id）：非撤销绑定**全部**两端都落在
+      排除集内 → 本轮派生桶；旧绑定/无绑定保留（缺字段不全局禁用）。
+    与 pipeline 词法路（T04）同一语义，抽出共享——event Dense 与
+    words 词法/Dense 不再各漏一套。"""
+    excluded = {x.split(":", 1)[1] if x.startswith("source_msg:") else x
+                for x in (plan.get("excluded_source_ids") or [])
+                if isinstance(x, str)}
+    excluded = {x for x in excluded if x.startswith("sm_")}
+    if not excluded or not hits:
+        return hits
+    mem_ids = sorted({h["memory_id"] for h in hits if h.get("memory_id")})
+    bind_rows: dict[str, list] = {}
+    if mem_ids:
+        marks = ",".join("?" * len(mem_ids))
+        for r in conn.execute(
+                "SELECT memory_id, start_message_id, end_message_id"
+                " FROM memory_source_bindings"
+                " WHERE bind_confidence != 'revoked'"
+                f" AND memory_id IN ({marks})", mem_ids):
+            bind_rows.setdefault(r["memory_id"], []).append(r)
+    out = []
+    for h in hits:
+        src = h.get("source_ref")
+        if isinstance(src, str) and src:
+            sid = src.split(":", 1)[1] if src.startswith(
+                "source_msg:") else src
+            if sid in excluded:
+                continue
+        mem = h.get("memory_id")
+        if mem and bind_rows.get(mem) and all(
+                r["start_message_id"] in excluded
+                and r["end_message_id"] in excluded
+                for r in bind_rows[mem]):
+            continue
+        out.append(h)
+    return out
+
+
 def event_candidates(conn, plan: dict, rejected: set[str],
                      coverage: dict, degraded: list[str]) -> list[dict]:
     """event 通道：结构化过滤前置的作用域内词法检索 + scoped 向量。
@@ -152,7 +196,9 @@ def dense_tail(conn, plan, terms, phrases, base_where, base_params,
         if (config.SEMANTIC_PROVIDER != "local_bge_zh"
                 and plan.get("semantic_query")):
             degraded.append("semantic_unavailable")
-    return dense_hits
+    # G1-F04（2026-11-03）：dense 出口同过来源资格门——派生桶不再只靠
+    # 词法路拦截；不占 top-k（SQL 后滤在 dense 结果内执行）
+    return filter_excluded_derived(conn, dense_hits, plan)
 
 
 def attach_event_evidence(conn, candidates: list[dict]) -> None:

@@ -148,15 +148,24 @@ def _validate_constraints(plan: dict, channel: str,
     return out
 
 
-def validate_query_plan(plan: dict) -> dict:
+def validate_query_plan(plan: dict, *, inherit_excluded_from: dict | None = None) -> dict:
     """服务端 QueryPlan 校验（v1.4 §4.2）。
 
     principal_binding / 预算 / 权限版本由服务端写入，不接受客户端声明。
     两个明确条件互相冲突时抛 CONFLICT 类错误，不自动挑一个；明确条件与
     推测冲突时保留明确条件（推测只是软提示，无需在此裁决）。
+    G1-F02（裁定 2026-11-03）：refine 的整体替换归一化把缺席的
+    excluded_source_ids 当 []——调用方漏传即静默清空来源资格排除。
+    inherit_excluded_from（旧 plan）：新 plan **键缺席**（区别于显式
+    空数组）时继承旧排除集；显式 [] = 调用方明确清空。
     """
     if not isinstance(plan, dict):
         raise Forbidden("query_plan 必须是对象", code="INVALID_ARGUMENT")
+    if (inherit_excluded_from is not None
+            and "excluded_source_ids" not in plan):
+        inherited = inherit_excluded_from.get("excluded_source_ids")
+        if isinstance(inherited, list) and inherited:
+            plan = {**plan, "excluded_source_ids": inherited}
     original = plan.get("original_request")
     if not isinstance(original, str) or not original.strip():
         raise Forbidden("original_request 必填（原始请求必须保留）",

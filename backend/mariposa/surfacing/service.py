@@ -311,11 +311,11 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                     conn, query, g.hypothesis_ids[0], g.constraints,
                     now_year)
                 if blocked_ids:
-                    # T04：证据非空且全部 source_msg 证据都落在排除集内
-                    # → 本轮派生桶，不进池不占确定性配额；旧绑定保留
+                    # T04→G1-F05（2026-11-03）：绑定两端全落排除集=本轮
+                    # 派生桶，不进池不占确定性配额；旧绑定/无绑定保留
                     r["candidates"] = [
                         c for c in r["candidates"]
-                        if not cand_mod.echo_derived_entry(c, blocked_ids)]
+                        if not cand_mod.echo_derived_entry(conn, c, blocked_ids)]
                 _before_deadline(deadline)
                 for e in r["candidates"]:
                     e["facts"] = facts.hard_checks(e, g.constraints)
@@ -383,7 +383,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 existing, dense_budget)
             if blocked_ids:
                 added = [e for e in added
-                         if not cand_mod.echo_derived_entry(e, blocked_ids)]
+                         if not cand_mod.echo_derived_entry(conn, e, blocked_ids)]
             _before_deadline(deadline)
             r["tiers"]["dense"] = status
             if status["status"] in ("complete_within_scope",

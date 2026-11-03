@@ -65,6 +65,7 @@ from ..retrieval.candidate_service import (
     attach_event_evidence as _attach_event_evidence,
     dense_tail as _dense_tail,
     event_candidates as _event_candidates,
+    filter_excluded_derived as _filter_excluded_derived,
 )
 
 
@@ -302,6 +303,11 @@ def _run_round_compute(session: dict, plan: dict,
                 # _words_dense_fuse（1005B 重构：逐字搬移零变更）
                 words_hits = _words_dense_fuse(conn, plan,
                                                words_hits, coverage)
+                # G1-F04（裁定 2026-11-03）：words 词法+Dense 融合后统一
+                # 过来源资格门——本轮派生引语（source_ref 落在排除集）
+                # 不进池；与 event 词法/词法 T04 同一语义
+                words_hits = _filter_excluded_derived(
+                    conn, words_hits, plan)
 
         # 闭环复审 P1-2：第一轮不查 raw（S12/S13）——原文升级只有
         # Round2 门禁一条通路；证据不足时提示 continuation 走
@@ -829,7 +835,12 @@ def refine(principal, a: dict, op_ctx: dict | None = None) -> dict:
         raise Forbidden("expected_revision 过期（并发修改）；请 status 重读",
                         code="REVISION_CONFLICT",
                         current_revision=session["current_revision"])
-    plan = validate_query_plan(a.get("query_plan") or {})
+    # G1-F02（裁定 2026-11-03）：新 plan 缺席 excluded_source_ids 键时
+    # 继承当前 plan 的来源资格排除（显式 [] = 明确清空）——整体替换
+    # 归一化不再把漏传当空集，续查不会把当前请求/回声再当历史证据
+    plan = validate_query_plan(
+        a.get("query_plan") or {},
+        inherit_excluded_from=store.get_plan(a["session_id"]) or None)
     burst_no = session["current_burst"]
     cont_ref = a.get("continue_request_ref")
     bursts_used = None

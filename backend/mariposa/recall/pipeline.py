@@ -269,28 +269,11 @@ def round1_lexical_hits(conn, plan: dict, rejected: set[str],
             "_row": m,
         }
         hits.append(card)
-    excluded = {x for x in (plan.get("excluded_source_ids") or [])
-                if isinstance(x, str)}
-    if excluded and hits:
-        # RECALL_SOURCE_BOUNDARY（2026-11-01，T04）：绑定非空且全部范围
-        # 两端都落在排除集内的桶=本轮派生内容（当前消息的引语/摘要副本），
-        # 不占 round1 候选位；旧绑定/无绑定桶保留（缺字段不全局禁用）。
-        marks = ",".join("?" * len(hits))
-        bind_rows = conn.execute(
-            "SELECT memory_id, start_message_id, end_message_id"
-            " FROM memory_source_bindings"
-            " WHERE bind_confidence != 'revoked'"
-            f" AND memory_id IN ({marks})",
-            [h["memory_id"] for h in hits]).fetchall()
-        by_mem: dict[str, list] = {}
-        for r in bind_rows:
-            by_mem.setdefault(r["memory_id"], []).append(r)
-        hits = [h for h in hits
-                if not (by_mem.get(h["memory_id"])
-                        and all(r["start_message_id"] in excluded
-                                and r["end_message_id"] in excluded
-                                for r in by_mem[h["memory_id"]]))]
-    return hits
+    # RECALL_SOURCE_BOUNDARY（2026-11-01，T04）→ G1-F04（2026-11-03）：
+    # 派生桶过滤抽至 candidate_service.filter_excluded_derived 共享
+    # （event 词法/Dense、words 词法/Dense 同一门；语义不变）
+    from ..retrieval.candidate_service import filter_excluded_derived
+    return filter_excluded_derived(conn, hits, plan)
 
 
 def _locate_word_text(conn, memory_id: str, term_groups,

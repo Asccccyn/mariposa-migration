@@ -574,19 +574,19 @@ def raw_source_candidates(query: dict, hyp_id: str,
     return {"hits": len(out), "coverage": coverage, "candidates": out}
 
 
-def echo_derived_entry(entry: dict, excluded_ids) -> bool:
-    """event 桶候选的来源资格（T04）：证据列表非空且**全部** source_msg
-    证据都落在排除集内 → 本轮派生内容（当前消息的引语/摘要副本），
-    不是独立旧原话。证据指向旧来源、或无 source_msg 证据（旧桶缺
-    绑定）一律不算派生（B5：缺字段不全局禁用；T05：不按文本）。"""
-    refs = [x.get("source_ref") for x in (entry.get("evidence") or [])
-            if isinstance(x, dict)
-            and isinstance(x.get("source_ref"), str)
-            and x["source_ref"].startswith("source_msg:")]
-    if not refs:
+def echo_derived_entry(conn, entry: dict, excluded_ids) -> bool:
+    """event 桶候选的来源资格（T04）——G1-F05（裁定 2026-11-03）修正：
+    旧实现查 entry.evidence 里的 source_msg: 证据，但真实 event 候选
+    （attach_event_evidence）只带 memory: 身份证据——过滤从未真正生效。
+    改按 memory_source_bindings 判定：绑定非空且**全部**范围两端都落在
+    排除集内=本轮派生桶；证据语义不动（authored_event 不冒充原话）。
+    与检索层 filter_excluded_derived 同一门（单一事实源）。"""
+    from ..retrieval.candidate_service import filter_excluded_derived
+    if not entry.get("memory_id"):
         return False
-    blocked = normalized_blocked_refs(excluded_ids)
-    return all(r in blocked for r in refs)
+    kept = filter_excluded_derived(
+        conn, [entry], {"excluded_source_ids": list(excluded_ids or [])})
+    return not kept
 
 
 def source_facts(entry: dict) -> dict:
