@@ -286,7 +286,7 @@ def _run_round_compute(session: dict, plan: dict,
                 "lexical": fusion.family_rank(lexical),
                 "dense": fusion.family_rank(dense),
             })
-            _attach_event_evidence(conn, event_fused)
+            _attach_event_evidence(conn, event_fused, plan)
         if "words" in channels:
             if not config.RECALL_WORDS_ENABLED:
                 coverage["words_lexical"] = "blocked"
@@ -329,6 +329,7 @@ def _run_round_compute(session: dict, plan: dict,
     sel = selection.select(all_candidates, plan, rejected,
                            unjudged_count=unjudged,
                            judge_required=policy["judge_required"])
+    pending_receipts = store.prepare_delivery_receipts(sel["delivered"])
     if policy["mode"] == "off":
         # 关闭模式（§4.1）：冻结候选全集=合法去重后的本次检索全集
         #（不套 JUDGE_CAP/DELIVERY_LIMIT/多样性淘汰/分数排序——这些
@@ -366,11 +367,12 @@ def _run_round_compute(session: dict, plan: dict,
             "判断层不可用（not_configured/unavailable）：候选正文"
             "不直出（S10）；可在网页配置判断 provider 或经人工关闭后"
             "以全集分页交付")
-    continuation = None
-    if ("words" in channels and _words_evidence_insufficient(
-            plan, words_hits or [])):
-        continuation = {"available": True, "action": "round2_raw",
-                        "via": "memory.recall.round2"}
+    # Reserve all possible advice fields before byte budgeting. The final
+    # transaction replaces this provisional reason using the actual round1 gate;
+    # no provisional advice is returned or recorded as an operation result.
+    continuation = {"query": plan["original_request"], "channel": channels[0],
+                    "action": "round2_raw", "reason": "EXPLICIT_REJECT_AFTER_DELIVERY",
+                    "available": True}
 
     first_page = None
     if policy["mode"] == "off":
@@ -428,44 +430,9 @@ def _run_round_compute(session: dict, plan: dict,
          "scores": {"rrf": c.get("rrf_score"),
                     "judge": c.get("judge", {}).get("relevance_signal")}}
         for c in all_candidates]
-    if policy["mode"] == "off":
-        # 回执只绑真实出站的首页条目（整卡与片段都以资源为单位一次）
-        _page_refs: list[str] = []
-        for e in first_page["candidates"]:
-            ref = e.get("resource_ref")
-            if ref and ref not in _page_refs:
-                _page_refs.append(ref)
-        receipts = [{"receipt_id": f"rc_{uuid.uuid4().hex[:10]}",
-                     "resource_ref": ref,
-                     "content_version": next(
-                         (c.get("content_version")
-                          for c in frozen_cards
-                          if c.get("resource_ref") == ref), None),
-                     "representation_version": next(
-                         (c.get("representation_version")
-                          for c in frozen_cards
-                          if c.get("resource_ref") == ref), None),
-                     "permission_version": "owner_binding_v1"}
-                    for ref in _page_refs]
-        by_receipt = {r["receipt_id"]: r["resource_ref"] for r in receipts}
-        for c in frozen_cards:
-            if c.get("resource_ref") in by_receipt.values():
-                c["version_receipt"] = next(
-                    (k for k, v in by_receipt.items()
-                     if v == c["resource_ref"]), None)
-    else:
-        receipts = [{"receipt_id": f"rc_{uuid.uuid4().hex[:10]}",
-                     "resource_ref": c["resource_ref"],
-                     "content_version": c.get("content_version"),
-                     "representation_version":
-                         c.get("representation_version"),
-                     "permission_version": "owner_binding_v1"}
-                    for c in sel["delivered"]]
-        by_receipt = {r["receipt_id"]: r["resource_ref"] for r in receipts}
-        for c in sel["delivered"]:
-            c["version_receipt"] = next(
-                (k for k, v in by_receipt.items()
-                 if v == c["resource_ref"]), None)
+    delivered_ids = {c.get("memory_ref") for c in
+                     (first_page["candidates"] if first_page else sel["delivered"])}
+    receipts = [r for r in pending_receipts if r["receipt_id"] in delivered_ids]
 
     # status/S10/continuation 已上移至装页前（WP-01 A6：off 首页骨架
     # 需要全部终态字段）；on 模式 packet 组装继续用同名变量
@@ -587,7 +554,47 @@ def _run_round_compute(session: dict, plan: dict,
             "evidence_requirement": plan.get("evidence_requirement"),
         },
     }
+    _final_delivery_effects(packet, effects, plan)
     return packet, effects
+
+
+def _apply_round2_advice(conn, session: dict, packet: dict) -> None:
+    from .round2 import _round2_gate, _reason_fact_supported
+    continuation = packet["continuation"]
+    for key in ("action", "reason", "available"):
+        continuation.pop(key, None)
+    # Frozen-result pages are read first; they are not new recall/deep rounds.
+    if (packet.get("pagination") or {}).get("has_more"):
+        return
+    receipt = store.read_round1_receipt(conn, session["session_id"], session["current_revision"])
+    facts = (receipt or {}).get("coverage", {}).get("_first_round_facts", {})
+    reasons = ("EXPLICIT_REJECT_AFTER_DELIVERY", "NO_DELIVERABLE_CANDIDATE",
+               "VERBATIM_REQUIRED_NOT_MET", "EVIDENCE_INSUFFICIENT", "SOURCE_DISAMBIGUATION_NEEDED")
+    for reason in reasons:
+        if not _reason_fact_supported(session["session_id"], reason, facts):
+            continue
+        allowed, _ = _round2_gate(conn, session, reason)
+        if allowed:
+            continuation.update(action="round2_raw", reason=reason, available=True)
+            return
+
+
+def _final_delivery_effects(packet: dict, effects: dict, plan: dict) -> None:
+    delivered = packet.get("candidates") or []
+    ids = {c.get("memory_ref") for c in delivered}
+    effects["receipts"] = [r for r in effects["receipts"] if r["receipt_id"] in ids]
+    facts = effects["first_round_facts"]
+    facts["delivered_count"] = len({c["resource_ref"] for c in delivered})
+    facts["requirement_met"] = evidence_mod.meets_requirement(
+        [ev for c in delivered for ev in c.get("evidence") or []],
+        plan.get("evidence_requirement", "any"))
+    if packet.get("pagination"):
+        packet["pagination"]["returned_count"] = len(delivered)
+    if packet.get("budget_truncated"):
+        effects["mark_round1_complete"] = False
+        effects["session_status"] = "DEGRADED"
+        effects["search_status"] = "DEGRADED"
+        packet["status"] = packet["search_status"] = "DEGRADED"
 
 
 def _expand_full_text(card: dict) -> None:
@@ -604,20 +611,8 @@ def _expand_full_text(card: dict) -> None:
     """
     if card.get("channel") != "event":
         return
-    # 当前 revision 的 version_body 正本（memory.service.version_body
-    # 唯一解析入口：full=event_text 优先/旧数据回退 hold_text；
-    # forgotten_summary=compressed_summary——本函数下方对 forgotten
-    # 保持缺口语义，故这里只取 full 表示）
-    body = None
-    mid = card.get("memory_id")
-    if mid and card.get("content_version") is not None:
-        with db.formal() as conn:
-            vrow = conn.execute(
-                "SELECT event_text, hold_text FROM memory_versions"
-                " WHERE memory_id=? AND version_no=?",
-                (mid, int(card["content_version"]))).fetchone()
-        if vrow is not None:
-            body = vrow["event_text"] or vrow["hold_text"]
+    # attach_event_evidence already resolved the exact card revision.
+    body = (card.get("_row") or {}).get("event_text")
     if not body or card.get("representation") == "forgotten_summary":
         return
     for ev in card.get("evidence") or []:
@@ -790,16 +785,13 @@ def start(principal, a: dict, op_ctx: dict | None = None) -> dict:
     #（旧 600/4000/pop 路径会把全集候选直接丢掉）
     if packet.get("judge_mode") != "off":
         packet = _enforce_output_budget(packet)
+    _final_delivery_effects(packet, effects, plan)
     with db.recall_runtime() as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             if effects.get("page_set"):
                 _paging_persist(conn, packet, effects, draft,
                                         plan)
-            if op_ctx:
-                store.record_operation_row(
-                    conn, op_ctx["principal_id"], op_ctx["operation_key"],
-                    op_ctx["payload_hash"], packet)
             store.insert_session(conn, draft)
             budget.ensure_round_available_conn(conn, sid, draft)
             # S17：logical kind——纯 words 专项轮记 words
@@ -811,6 +803,11 @@ def start(principal, a: dict, op_ctx: dict | None = None) -> dict:
             _commit_round_effects(conn, sid, 1, effects, plan=plan,
                                   scope=draft["conversation_scope"],
                                   kind=r1_kind, cref=_cref)
+            _apply_round2_advice(conn, draft, packet)
+            if op_ctx:
+                store.record_operation_row(
+                    conn, op_ctx["principal_id"], op_ctx["operation_key"],
+                    op_ctx["payload_hash"], packet)
             store.record_attempt(conn, sid, op_key or _op_id("round"), 1, 1,
                                  "retrieve", "completed")
             conn.execute("COMMIT")
@@ -868,6 +865,9 @@ def refine(principal, a: dict, op_ctx: dict | None = None) -> dict:
         packet["continuation"] = {**_prev_cont,
                                   "continue_request_ref": _cref,
                                   "for_revision": expected_revision + 1}
+        if packet.get("judge_mode") != "off":
+            packet = _enforce_output_budget(packet)
+        _final_delivery_effects(packet, effects, plan)
         with db.recall_runtime() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -883,10 +883,6 @@ def refine(principal, a: dict, op_ctx: dict | None = None) -> dict:
                 if effects.get("page_set"):
                     _paging_persist(conn, packet, effects,
                                             vsession, plan)
-                if op_ctx:
-                    store.record_operation_row(
-                        conn, op_ctx["principal_id"], op_ctx["operation_key"],
-                        op_ctx["payload_hash"], packet)
                 store.advance_revision(
                     conn, sid, expected_revision, query_plan=plan,
                     request_ref=plan.get("request_ref"),
@@ -899,6 +895,11 @@ def refine(principal, a: dict, op_ctx: dict | None = None) -> dict:
                     conn, sid, expected_revision + 1, effects, plan=plan,
                     scope=session["conversation_scope"], kind="memory",
                     cref=_cref)
+                _apply_round2_advice(conn, vsession, packet)
+                if op_ctx:
+                    store.record_operation_row(
+                        conn, op_ctx["principal_id"], op_ctx["operation_key"],
+                        op_ctx["payload_hash"], packet)
                 store.record_attempt(conn, sid, op_key or _op_id("round"),
                                      expected_revision + 1, burst_no,
                                      "retrieve", "completed")

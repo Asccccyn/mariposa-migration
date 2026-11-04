@@ -1841,6 +1841,7 @@ INSERT INTO surface_detail_snapshots SELECT * FROM surface_detail_snapshots_v17;
 DROP TABLE surface_detail_snapshots_v17;
 CREATE INDEX idx_surface_detail_ref ON surface_detail_snapshots(detail_ref);
 """),
+    (19, "ALTER TABLE recall_receipts ADD COLUMN detail_json TEXT;"),
 ]
 
 

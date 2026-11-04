@@ -307,19 +307,29 @@ def read_page(principal, a: dict) -> dict:
             vector["_detail_section"] = fingerprint(conn, memory_id, section)
         return vector
 
-    item = _find_surfaced_item(detail_ref)
+    item = _find_surfaced_item(detail_ref) or _find_recalled_item(principal, a)
     if item is None:
         raise SurfaceBlocked("DETAIL_REF_NOT_SEEN")
     memory_id = item["memory_id"]
+    if item.get("kind") == "word":
+        return _read_word_snapshot(principal, item, a)
 
     # F4d（审计 2026-10-31）：source-only 证据没有记忆桶（memory_id=None），
     # 沿既有 reader 承接：按来源消息分页读原文（前后文窗口一并给出）。
     # 来源层文本出站与补查同门（judge 层 source_excerpt 许可）；无许可时
     # 如实阻断，不退回伪造桶。
     if item.get("kind") == "source" or not memory_id:
+        if item.get("recall_session_id"):
+            from ..retrieval import raw_access
+            from ..recall import judge_policy
+            if not raw_access.raw_search_authorized() or not raw_access.judge_outbound_authorization(judge_policy.effective())[0]:
+                raise SurfaceBlocked("DETAIL_SOURCE_NOT_AUTHORIZED")
         return _read_source_snapshot(principal, item, a)
 
     with db.formal() as conn:
+        active = conn.execute("SELECT visibility FROM memories WHERE memory_id=?", (memory_id,)).fetchone()
+        if active is None or active["visibility"] != "active":
+            raise SurfaceBlocked("DETAIL_NOT_FOUND")
         try:
             current_version = read_version(conn, memory_id)
         except NotFound:
@@ -408,6 +418,78 @@ def _page_view(snap: dict, index: int):
         "section_status": page_status,
         "changed_since_surface": bool(snap.get("changed_since_surface")),
     }
+
+
+def _find_recalled_item(principal, a: dict) -> dict | None:
+    from ..recall import store as recall_store
+    from ..recall.shared import require_owned_session
+    now = _now_iso()
+    with db.recall_runtime() as conn:
+        receipt = conn.execute(
+            "SELECT r.* FROM recall_receipts r JOIN recall_sessions s"
+            " ON s.session_id=r.session_id WHERE r.receipt_id=?"
+            " AND s.expires_at>=? AND (r.expires_at IS NULL OR r.expires_at>=?)",
+            (a["detail_ref"], now, now)).fetchone()
+    if receipt is None or not receipt["detail_json"]:
+        return None
+    session = recall_store.require_session(receipt["session_id"])
+    require_owned_session(principal, session, a)
+    detail = json.loads(receipt["detail_json"])
+    detail["conversation_scope"] = session["conversation_scope"]
+    detail["recall_session_id"] = session["session_id"]
+    return detail
+
+
+def _read_word_snapshot(principal, item: dict, a: dict) -> dict:
+    """A delivered word grants its own text, never arbitrary parent contents."""
+    with db.formal() as conn:
+        row = conn.execute(
+            "SELECT w.*, m.visibility, m.current_version_no FROM memory_our_words w"
+            " JOIN memories m ON m.memory_id=w.memory_id WHERE w.word_id=?",
+            (item["word_id"],)).fetchone()
+    if row is None or row["visibility"] != "active" or not config.RECALL_WORDS_ENABLED:
+        raise SurfaceBlocked("DETAIL_NOT_FOUND")
+    if (row["source_ref"] != item.get("source_ref") or
+            row["source_binding_version"] != item.get("source_binding_version")):
+        raise SurfaceBlocked("DETAIL_SNAPSHOT_STALE")
+    if a.get("section") == "relations":
+        raise SurfaceBlocked("DETAIL_SECTION_NOT_AUTHORIZED")
+    if a.get("section") == "source":
+        from ..retrieval import raw_access
+        from ..recall import judge_policy
+        if not row["source_ref"] or not raw_access.raw_search_authorized() or not raw_access.judge_outbound_authorization(judge_policy.effective())[0]:
+            raise SurfaceBlocked("DETAIL_SOURCE_NOT_AUTHORIZED")
+        source_id = row["source_ref"].removeprefix("source_msg:")
+        current = src_query.current_context(source_id)
+        return _read_source_snapshot(principal, {**item, "kind": "source", "source_id": source_id,
+                                     "source_context_version": current["context_version"]}, a)
+    key = snapshot_key(a["detail_ref"], "word")
+    version = str(row["current_version_no"])
+    vector = {"word": mem_service.canonical_hash(dict(row))}
+    snap = surface_store.load_detail_snapshot_by_ref(key)
+    cursor = a.get("cursor")
+    if cursor:
+        if snap is None or snap["domain_versions"] != vector:
+            raise SurfaceBlocked("DETAIL_SNAPSHOT_STALE")
+        try:
+            prefix, page = str(cursor).split(":p")
+            index = int(page)
+            if prefix != "word" or not 0 <= index < len(snap["pages"]):
+                raise ValueError()
+        except ValueError:
+            raise SurfaceBlocked("DETAIL_REF_NOT_SEEN", detail="bad_cursor") from None
+    else:
+        index = 0
+        sections = {"our_words": [{k: row[k] for k in
+                    ("word_id", "speaker", "text", "source_ref", "source_binding_version")}]}
+        status = {"our_words": "complete"}
+        pages = _paginate(sections, status, config.SURFACE_DETAIL_PAGE_BYTES)
+        surface_store.save_detail_snapshot(key, None, version, vector,
+            item["conversation_scope"], principal.principal_id, item["memory_version"],
+            version != item["memory_version"], pages, status, len(pages) == 1)
+        snap = surface_store.load_detail_snapshot_by_ref(key)
+    snap["_section"] = "word"
+    return {**_page_view(snap, index), "kind": "word"}
 
 
 def _find_surfaced_item(detail_ref: str) -> dict | None:

@@ -513,6 +513,11 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
     sel = selection.select(judge_candidates, plan,
                            store.rejected_resource_refs(sid),
                            judge_required=policy["judge_required"])
+    pending_receipts = store.prepare_delivery_receipts(sel["delivered"])
+    raw_continuation = ({"available": True, "action": "round2_raw_continue",
+                         "query": plan["original_request"], "reason": a.get("reason"),
+                         "offset": raw_out["next_offset"], "continuation_token": "0" * 32}
+                        if raw_has_more else None)
     if policy["mode"] == "off":
         # RRA-010（D-2 落实）：off 模式 raw 卡换获授权 Source 修订全文
         #（此前只有命中窗口 excerpt 且假标 truncated=false——关闭=按
@@ -543,7 +548,7 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
             "conflicts": sel["conflicts"],
             "degraded_reasons": sorted(set(degraded)),
             "query_fingerprint": _query_fp(plan),
-            "continuation": None,  # 事务内签发（三轮复审#2）
+            "continuation": raw_continuation,  # 游标等长占位，正文计入装页预算
             "budget": budget.snapshot(
                 _with_round_preview(session) if not cont_token
                 else session),
@@ -578,7 +583,7 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
             "conflicts": sel["conflicts"],
             "degraded_reasons": sorted(set(degraded)),
             "query_fingerprint": _query_fp(plan),
-            "continuation": None,  # 事务内签发（三轮复审#2：服务端游标）
+            "continuation": raw_continuation,  # 游标等长占位
             # 全量审计 P2-03：首页按"本轮已成功"预览（与 Round1 同口径，
             # 不再少算一轮）；翻页不消耗轮次，用当前快照
             "budget": budget.snapshot(
@@ -627,17 +632,6 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
                 if owned is None or owned["lease_token"] != lease_token:
                     raise _F("Raw 租约已被接管；本执行者拒绝提交",
                              code="RAW_LEASE_LOST", session_id=sid)
-            # 关闭模式（§4.4/R05）：本批结果集冻结落库+首页续页游标
-            # ——先于 operation 行（保存结果包含最终 result_set_id 与
-            # next_cursor，同 op 重放回同一首页）
-            if frozen_cards is not None:
-                from .paging import _persist_page_set_in_tx
-                _persist_page_set_in_tx(
-                    conn, packet,
-                    {"page_set": {"cards": frozen_cards,
-                                  "policy": policy},
-                     "coverage": coverage},
-                    session, plan)
             # 游标先行：翻尽清除、未翻尽签发/重签（单活跃），packet 的
             # continuation 在 operation 行落库前定型。自审（2026-10-01）：
             # 翻页签发走 CAS——校验与最终事务之间无锁，并发双花恰一
@@ -659,10 +653,7 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
                         revision=session["current_revision"],
                         burst_no=session["current_burst"],
                         next_offset=raw_out["next_offset"])
-                packet["continuation"] = {
-                    "available": True, "action": "round2_raw_continue",
-                    "offset": raw_out["next_offset"],
-                    "continuation_token": token}
+                packet["continuation"]["continuation_token"] = token
             elif cont_token and not store.clear_raw_continuation_if(
                     conn, session_id=sid,
                     revision=session["current_revision"],
@@ -670,6 +661,19 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
                     expect_token=cont_token):
                 raise _F("continuation 已被并发翻页消费",
                          code="CONTINUATION_INVALID")
+            # 关闭模式（§4.4/R05）：本批结果集冻结落库+首页续页游标
+            # ——先于 operation 行（保存结果包含最终 result_set_id 与
+            # next_cursor，同 op 重放回同一首页）
+            if frozen_cards is not None:
+                from .paging import _persist_page_set_in_tx
+                _persist_page_set_in_tx(
+                    conn, packet,
+                    {"page_set": {"cards": frozen_cards,
+                                  "policy": policy},
+                     "coverage": {**coverage, "_raw_continuation": packet.get("continuation")}},
+                    session, plan)
+            if packet.get("judge_mode") != "off":
+                packet = _enforce_output_budget(packet)
             if op_ctx:
                 store.record_operation_row(
                     conn, op_ctx["principal_id"], op_ctx["operation_key"],
@@ -703,15 +707,9 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
             # RECALL-04（2026-10-04 二批）：Round2 首页与续页的实际
             # 出站卡同事务保存带 revision 的交付回执——后续
             # EXPLICIT_REJECT_AFTER_DELIVERY 等拒绝理由才有出站事实
-            import uuid as _u
-            store.add_receipts(
-                conn, sid,
-                [{"receipt_id": f"rr_{_u.uuid4().hex[:14]}",
-                  "resource_ref": c["resource_ref"],
-                  "content_version": c.get("content_version"),
-                  "representation_version": c.get(
-                      "representation_version")}
-                 for c in packet.get("candidates", [])],
+            delivered_ids = {c.get("memory_ref") for c in packet.get("candidates", [])}
+            store.add_receipts(conn, sid,
+                [r for r in pending_receipts if r["receipt_id"] in delivered_ids],
                 revision=session["current_revision"])
             if not cont_token:
                 store.record_attempt(conn, sid, op_key or _op_id("round2"),
@@ -728,5 +726,5 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
     # 裁剪器（不得 pop 本批候选）
     if packet.get("judge_mode") == "off":
         return packet
-    return _enforce_output_budget(packet)
+    return packet
 

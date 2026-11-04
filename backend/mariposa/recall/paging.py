@@ -35,7 +35,7 @@ _FRAGMENT_CHARS_START = 4000
 #: 不含 _row/judge 分值（关闭模式不伪造判分）等内部字段。
 #: 2026-10-19 她裁定（JSON 瘦身）：与 _finalize_cards 同步收窄——
 #: 单 ref、单版本字段、无 rrf_score/_matched。
-_CARD_FIELDS = ("resource_ref", "channel",
+_CARD_FIELDS = ("resource_ref", "memory_ref", "channel",
                 "content_version",
                 "memory_id", "word_id", "ordinal",
                 "speaker", "source_ref", "source_binding_version",
@@ -480,7 +480,9 @@ def serve_page(principal, a: dict) -> dict:
     flags, invalidated = revalidate_page_cards(
         pset["candidates"], session_id=pset["session_id"],
         intent=current_plan.get("intent"))
+    raw_continuation = pset["coverage"].pop("_raw_continuation", None)
     extra = {
+        **({"continuation": raw_continuation} if raw_continuation else {}),
         "recall_session_id": pset["session_id"],
         "revision": int(pset["revision"]),
         "result_set_id": rsid,
@@ -548,18 +550,7 @@ def serve_page(principal, a: dict) -> dict:
         pagination.pop("next_position", None)
     # 本页真实出站的候选记交付回执（幂等 upsert；拒绝语义需要"在哪一轮
     # 真实出站"的证据，翻页交付同样是出站）
-    delivered_refs = []
-    seen_refs: set[str] = set()
-    for c in page["candidates"]:
-        ref = c.get("resource_ref")
-        if ref and ref not in seen_refs:
-            seen_refs.add(ref)
-            delivered_refs.append({
-                "receipt_id": f"rc_{uuid.uuid4().hex[:10]}",
-                "resource_ref": ref,
-                "content_version": c.get("content_version"),
-                "representation_version": c.get("representation_version"),
-                "permission_version": "owner_binding_v1"})
+    delivered_refs = store.prepare_delivery_receipts(page["candidates"], attach_refs=False)
     if delivered_refs:
         with db.recall_runtime() as conn:
             conn.execute("BEGIN IMMEDIATE")

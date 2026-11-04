@@ -203,7 +203,7 @@ def _finalize_cards(cards: list[dict]) -> list[dict]:
         # candidate_ref/resource_ref 二选一；三版本字段只留 content_version；
         # rrf_score/_matched 是排序与判断器内部量，不出站。
         card = {k: v for k, v in c.items()
-                if k in ("resource_ref", "channel",
+                if k in ("resource_ref", "memory_ref", "channel",
                          "content_version",
                          "memory_id", "word_id", "ordinal", "speaker",
                          "source_ref", "source_binding_version",

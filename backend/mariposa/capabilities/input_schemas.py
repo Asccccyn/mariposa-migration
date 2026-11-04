@@ -1479,6 +1479,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "type": "object", "required": ["detail_ref"],
         "additionalProperties": False,
         "properties": {
+            "conversation_scope": {"type": "string"},
             "view": {"enum": ["full", "model"]},
             "section": {"enum": ["memory", "relations", "source"]},
             "detail_ref": {"type": "string", "minLength": 1},

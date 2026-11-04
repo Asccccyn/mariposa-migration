@@ -201,24 +201,40 @@ def dense_tail(conn, plan, terms, phrases, base_where, base_params,
     return filter_excluded_derived(conn, dense_hits, plan)
 
 
-def attach_event_evidence(conn, candidates: list[dict]) -> None:
+def attach_event_evidence(conn, candidates: list[dict],
+                          plan: dict | None = None) -> None:
     """event 候选证据：authored_event / approved_summary + structured_fact。
 
     authored_event 证明正式记录，不冒充 raw 原话（EVID-01）；遗忘桶只给
     approved_summary（§7.1）。
     """
+    from ..memory.representation import version_body
+    terms, phrases = qp.plan_token_groups(plan or {})
+    anchors = [" ".join(group) for group in phrases + terms]
     for c in candidates:
-        if c.get("channel") != "event" or c.get("evidence"):
+        if c.get("channel") != "event":
             continue
-        # r2 S09：_row 保留在卡上（Jev 投影需要 title/event 主体）；
-        # 出站前由 _finalize_cards 白名单剔除，不进最终 packet
-        row = c.get("_row")
         mid = c["memory_id"]
-        if row is None:
-            row = {"whitelist_body": None,
-                   "compression_state": "full"}
-        body = row.get("whitelist_body") or ""
-        snippet, truncated = evidence_mod.excerpt(body)
+        version = conn.execute(
+            "SELECT representation, event_text, hold_text, compressed_summary, original_title"
+            " FROM memory_versions WHERE memory_id=? AND version_no=?",
+            (mid, c.get("content_version"))).fetchone()
+        body = version_body(version) if version is not None else ""
+        # Search projections stay in the index. Both JEV inputs use the exact
+        # card revision's authored body, including when dense won the fusion.
+        row = dict(c.get("_row") or {})
+        row.pop("whitelist_body", None)
+        row["event_text"] = body or ""
+        if version is not None:
+            row["original_title"] = version["original_title"]
+        c["_row"] = row
+        matched = c.get("_matched") or {}
+        snippet, truncated = evidence_mod.excerpt(
+            body or "", anchors=anchors or [matched.get("event_text", "")])
+        if "event_text" in matched:
+            matched["event_text"] = snippet
+        if "original_title" in matched:
+            matched["original_title"] = row.get("original_title") or ""
         if c["representation"] == "forgotten_summary":
             # v1.7：无压缩。遗留 forgotten_summary 表示（离线迁移前）不再
             # 从已退役的摘要表取数；标证据缺口，不冒充事件正文。

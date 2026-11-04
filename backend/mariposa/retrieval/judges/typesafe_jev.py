@@ -434,7 +434,7 @@ class TypeSafeJevJudge(base.JudgeProvider):
         matched_map = candidate.get("_matched") or {}
         is_word_channel = channel in ("words", "word")
         is_word_target = is_word_channel or "our_words" in fields
-        event_body = row.get("whitelist_body") or ""
+        event_body = row.get("event_text") or ""
         title = row.get("original_title") or ""
         match_snippet, match_trunc = self._candidate_excerpt(candidate)
 

@@ -523,6 +523,46 @@ def record_attempt(conn, session_id: str, operation_id: str, revision: int,
          error, now, now))
 
 
+def prepare_delivery_receipts(cards: list[dict], *, attach_refs: bool = True) -> list[dict]:
+    """Mint references before byte budgeting; only final delivered receipts commit.
+
+    Existing receipt identity binds the narrow resource, never its parent bucket
+    implicitly. The detail binding contains versions, not another copy of text.
+    """
+    from ..surfacing.candidates import domain_version_vector
+    from ..source import query as source_query
+    receipts = {}
+    with db.formal() as conn:
+        for card in cards:
+            ref = card["resource_ref"]
+            rid = card.get("memory_ref") or card.get("version_receipt") or f"rc_{uuid.uuid4().hex[:24]}"
+            if attach_refs:
+                card["memory_ref"] = card["version_receipt"] = rid
+            detail = None
+            if ref.startswith("memory:"):
+                mid = ref[len("memory:"):]
+                detail = {"kind": "memory", "memory_id": mid,
+                          "memory_version": str(card.get("content_version") or ""),
+                          "domain_versions": domain_version_vector(conn, mid)}
+            elif ref.startswith("our_word:"):
+                detail = {"kind": "word", "memory_id": None,
+                          "word_id": ref[len("our_word:"):],
+                          "memory_version": str(card.get("content_version") or ""),
+                          "source_ref": card.get("source_ref"),
+                          "source_binding_version": card.get("source_binding_version")}
+            elif ref.startswith("source_msg:"):
+                source_id = ref[len("source_msg:"):]
+                current = source_query.current_context(source_id)
+                detail = {"kind": "source", "memory_id": None,
+                          "source_id": source_id,
+                          "source_context_version": current["context_version"]}
+            receipts[rid] = {"receipt_id": rid, "resource_ref": ref,
+                             "content_version": card.get("content_version"),
+                             "representation_version": card.get("representation_version"),
+                             "permission_version": "owner_binding_v1", "detail": detail}
+    return list(receipts.values())
+
+
 def add_receipts(conn, session_id: str, receipts: list[dict],
                  revision: int | None = None) -> None:
     """交付回执写入；在调用方事务内执行。
@@ -536,8 +576,8 @@ def add_receipts(conn, session_id: str, receipts: list[dict],
             "INSERT INTO recall_receipts(session_id, receipt_id,"
             " resource_ref, content_version, representation_version,"
             " permission_version, valid_at, expires_at, created_at,"
-            " revision)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)"
+            " revision, detail_json)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(receipt_id) DO UPDATE SET"
             " content_version=excluded.content_version,"
             " representation_version=excluded.representation_version,"
@@ -545,7 +585,8 @@ def add_receipts(conn, session_id: str, receipts: list[dict],
             " revision=excluded.revision",
             (session_id, r["receipt_id"], r["resource_ref"],
              r.get("content_version"), r.get("representation_version"),
-             r.get("permission_version"), now, None, now, revision))
+             r.get("permission_version"), now, None, now, revision,
+             json.dumps(r["detail"], ensure_ascii=False) if r.get("detail") else None))
 
 
 def list_receipts(session_id: str) -> list[dict]:

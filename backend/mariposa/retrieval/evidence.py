@@ -71,20 +71,26 @@ def excerpt(text: str, limit: int | None = None,
     if len(text) <= limit:
         return text, False
     start = 0
+    matched_end = 0
     if anchors:
-        compact = text.replace(" ", "")
-        for a in anchors:
-            if not a:
+        from .projection import token_spans, tokenize
+        spans = token_spans(text)
+        tokens = [token.lower() for token, _, _ in spans]
+        for anchor in anchors:
+            wanted = [token.lower() for token in tokenize(anchor)]
+            if not wanted:
                 continue
-            pos = compact.find(a.replace(" ", ""))
-            if pos >= 0:
-                # 粗略映射回原文位置（空格偏移在窗口余量内可忽略）
+            hit = next((i for i in range(len(tokens) - len(wanted) + 1)
+                        if tokens[i:i + len(wanted)] == wanted), None)
+            if hit is not None:
+                pos = spans[hit][1]
                 start = max(0, min(pos - limit // 3, len(text) - limit))
+                matched_end = min(limit, spans[hit + len(wanted) - 1][2] - start)
                 break
     window = text[start:start + limit]
     for sep in ("。", "！", "？", "；", ". ", "！", "\n"):
         idx = window.rfind(sep)
-        if idx > limit // 2:
+        if idx > limit // 2 and idx + len(sep) >= matched_end:
             return window[:idx + len(sep)], True
     return window, True
 

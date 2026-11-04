@@ -19,25 +19,30 @@ def _is_cjk(ch: str) -> bool:
     return "\u3400" <= ch <= "\u4dbf" or "\u4e00" <= ch <= "\u9fff" or "\uf900" <= ch <= "\ufaff"
 
 
+def token_spans(text: str) -> list[tuple[str, int, int]]:
+    """既有分词的原文码点位置；索引用 token，片段只切原文。"""
+    tokens: list[tuple[str, int, int]] = []
+    start = None
+    for index, ch in enumerate(text):
+        if _is_cjk(ch):
+            if start is not None:
+                tokens.append((text[start:index], start, index))
+                start = None
+            tokens.append((ch, index, index + 1))
+        elif ch.isalnum():
+            if start is None:
+                start = index
+        elif start is not None:
+            tokens.append((text[start:index], start, index))
+            start = None
+    if start is not None:
+        tokens.append((text[start:], start, len(text)))
+    return tokens
+
+
 def tokenize(text: str) -> list[str]:
     """中文按单字、拉丁按连续词切分；输出即 FTS token 序列。"""
-    tokens: list[str] = []
-    buf: list[str] = []
-    for ch in text:
-        if _is_cjk(ch):
-            if buf:
-                tokens.append("".join(buf))
-                buf = []
-            tokens.append(ch)
-        elif ch.isalnum():
-            buf.append(ch)
-        else:
-            if buf:
-                tokens.append("".join(buf))
-                buf = []
-    if buf:
-        tokens.append("".join(buf))
-    return tokens
+    return [token for token, _, _ in token_spans(text)]
 
 
 def normalize_search_text(text: str) -> str:
