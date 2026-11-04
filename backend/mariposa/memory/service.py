@@ -80,6 +80,11 @@ MOOD_CATEGORIES: tuple[str, ...] = (
 #: 心情标签上限（V2-REC：不硬选唯一，也不堆砌）——服务端校验与
 #: memory.mood.vocab 的 max_tags 必须同源，不得各写一个 3
 MOOD_TAGS_MAX = 3
+MOOD_CREATION_MODE = "contemporaneous"
+HOLD_TITLE_MAX = 30
+CREATION_MODES = ("contemporaneous", "retrospective")
+DATE_CONFIDENCES = ("exact", "inferred", "unknown")
+DEFAULT_DATE_CONFIDENCE = "unknown"
 
 
 def _validate_mood(principal, mood: dict, creation_mode: str) -> dict:
@@ -95,7 +100,7 @@ def _validate_mood(principal, mood: dict, creation_mode: str) -> dict:
             "当时心情只能由char（jiaming）在原事件窗口内写下；"
             "宿主用户/worker 不可代写（V2-REC-09）",
             code="MOOD_AUTHOR_REQUIRED")
-    if creation_mode != "contemporaneous":
+    if creation_mode != MOOD_CREATION_MODE:
         raise Forbidden(
             "跨窗口补记不能补造当时心情（V2-REC-04）；仍可保存事件本身",
             code="MOOD_WINDOW_REQUIRED")
@@ -225,7 +230,7 @@ def hold(
     principal,
     text: str,
     memory_date: str | None = None,
-    date_confidence: str = "unknown",
+    date_confidence: str = DEFAULT_DATE_CONFIDENCE,
     entry_source: str | None = None,
     raw_refs: list[dict] | None = None,
     raw_pending: bool = True,
@@ -265,7 +270,7 @@ def hold_in_tx(
     principal,
     text: str,
     memory_date: str | None = None,
-    date_confidence: str = "unknown",
+    date_confidence: str = DEFAULT_DATE_CONFIDENCE,
     entry_source: str | None = None,
     raw_refs: list[dict] | None = None,
     original_title: str | None = None,
@@ -311,8 +316,8 @@ def hold_in_tx(
     if not title:
         raise _F("ORIGINAL_TITLE_REQUIRED：标题必填（≤30 字符的精简提要）",
                  code="ORIGINAL_TITLE_REQUIRED")
-    if len(title) > 30:
-        raise _F(f"标题超长（{len(title)} > 30 字符）：标题是提要不是正文",
+    if len(title) > HOLD_TITLE_MAX:
+        raise _F(f"标题超长（{len(title)} > {HOLD_TITLE_MAX} 字符）：标题是提要不是正文",
                  code="ORIGINAL_TITLE_TOO_LONG", length=len(title))
     original_title = title
     # 全量审计 P1-08：plan 分类必须显式绑定 plan 资源——无绑定的
@@ -329,7 +334,7 @@ def hold_in_tx(
     # 层即被拒（SCHEMA_VIOLATION），estómago 侧本地预拒同语义——补记漏传
     # 模式又漏日期被写成"当天+当天"的洞就此封死。
     mode = creation_mode or "contemporaneous"
-    if mode is not None and mode not in ("contemporaneous", "retrospective"):
+    if mode is not None and mode not in CREATION_MODES:
         raise Forbidden("creation_mode must be contemporaneous/retrospective",
                         code="INVALID_ARGUMENT")
     mood_data = None

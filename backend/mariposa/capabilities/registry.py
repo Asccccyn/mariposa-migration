@@ -1360,7 +1360,7 @@ def _rel_list(principal: Principal, a: dict) -> dict:
 
 def _rel_trace(principal: Principal, a: dict) -> dict:
     return relations.trace(str(a.get("memory_id", "")),
-                           a.get("max_depth", 5))
+                           a.get("max_depth", relations.TRACE_DEFAULT_DEPTH))
 
 
 
@@ -1693,7 +1693,8 @@ def _emotion_context(principal: Principal, a: dict) -> dict:
         mood_text_n = conn.execute(
             "SELECT COUNT(*) n FROM memory_moods m2"
             " JOIN memories m ON m.memory_id=m2.memory_id"
-            " WHERE m.visibility='active'").fetchone()["n"]
+            " WHERE m.visibility='active' AND m2.mood_text IS NOT NULL"
+            " AND m2.mood_text != ''").fetchone()["n"]
     return {
         "vocabulary": list(MOOD_CATEGORIES),
         "mood_tag_counts": {c: counts.get(c, 0) for c in MOOD_CATEGORIES},

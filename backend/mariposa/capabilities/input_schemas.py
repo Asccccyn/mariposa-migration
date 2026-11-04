@@ -16,8 +16,12 @@ _TYPES = {"string": str, "integer": int, "number": (int, float),
 # 心情词表单一事实源（审计 1005B）：schema 枚举运行时从 MOOD_CATEGORIES
 # 构建——词表调整一处生效，不再维护第二份硬编码副本（7/8 漂移已实际发生）
 from ..memory.service import (MOOD_CATEGORIES as _MOOD_CATEGORIES,
-                              MOOD_TAGS_MAX as _MOOD_TAGS_MAX)
+                              MOOD_TAGS_MAX as _MOOD_TAGS_MAX, HOLD_TITLE_MAX, CREATION_MODES, DATE_CONFIDENCES, MOOD_CREATION_MODE, DEFAULT_DATE_CONFIDENCE)
 _MOOD_ENUM = list(_MOOD_CATEGORIES)
+from ..memory.relations import TRACE_DEFAULT_DEPTH, TRACE_PUBLIC_MAX_DEPTH, RELATION_TYPES
+from ..memory.categories import CATEGORIES, EXCLUSIVE, DESCRIPTIONS
+from ..recall.models import query_plan_schema
+from ..recall.round2 import _ROUND2_REASONS
 
 
 def _resolve(spec: dict, root: dict) -> dict:
@@ -37,8 +41,18 @@ def _matches(spec: dict, value, root: dict) -> bool:
     数值 minimum/maximum 与字符串长度同等生效。
     """
     spec = _resolve(spec, root)
-    if "anyOf" in spec:
-        return any(_matches(sub, value, root) for sub in spec["anyOf"])
+    if "anyOf" in spec and not any(_matches(sub, value, root) for sub in spec["anyOf"]):
+        return False
+    if "allOf" in spec and not all(_matches(sub, value, root) for sub in spec["allOf"]):
+        return False
+    if "not" in spec and _matches(spec["not"], value, root):
+        return False
+    if "if" in spec:
+        branch = "then" if _matches(spec["if"], value, root) else "else"
+        if branch in spec and not _matches(spec[branch], value, root):
+            return False
+    if "const" in spec and value != spec["const"]:
+        return False
     t = spec.get("type")
     if t:
         py = _TYPES.get(t)
@@ -72,7 +86,7 @@ def _matches(spec: dict, value, root: dict) -> bool:
         if "items" in spec and not all(
                 _matches(spec["items"], item, root) for item in value):
             return False
-    if isinstance(value, dict) and "properties" in spec:
+    if isinstance(value, dict):
         sub_props = spec.get("properties", {})
         if "minProperties" in spec and len(value) < spec["minProperties"]:
             return False
@@ -204,7 +218,8 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                 "additionalProperties": False,
                                 "properties": {"memory_id": {"type": "string",
                                                               "minLength": 1},
-                                                "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5}}},
+                                                "max_depth": {"type": "integer", "minimum": 1, "maximum": TRACE_PUBLIC_MAX_DEPTH, "default": TRACE_DEFAULT_DEPTH,
+                                                              "description": f"continuation_of 延续链深度，默认 {TRACE_DEFAULT_DEPTH}，整数 1–{TRACE_PUBLIC_MAX_DEPTH}"}}},
     "plan.list": {"type": "object", "additionalProperties": False,
                    "properties": {"states": {"type": "array",
                                               "items": {"type": "string"}}}},
@@ -431,7 +446,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "expected_version": {"type": "integer", "minimum": 1},
             "text": {"type": "string", "minLength": 1},
             "original_title": {"type": "string", "minLength": 1,
-                               "maxLength": 30},
+                               "maxLength": HOLD_TITLE_MAX},
             "categories": {"type": "array", "minItems": 1,
                            "items": {"type": "string"}},
             "operation_id": {"type": "string"},
@@ -511,8 +526,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "from_memory": {"type": "string", "minLength": 1},
             "to_memory": {"type": "string", "minLength": 1},
             "relation_type": {"type": "string",
-                              "enum": ["continuation_of", "related_to",
-                                       "contradicts", "custom"]},
+                              "enum": list(RELATION_TYPES)},
             "custom_label": {"type": "string"},
             "reverse_label": {"type": "string"}},
     },
@@ -854,15 +868,13 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "text": {"type": "string", "minLength": 1},
             "memory_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "date_confidence": {"type": "string",
-                                 "enum": ["exact", "inferred", "unknown"]},
+                                 "enum": list(DATE_CONFIDENCES)},
             "occurred_start": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "occurred_end": {"anyOf": [{"type": "string"}, {"type": "null"}]},
                         "raw_pending": {"type": "boolean"},
             "original_title": {"type": "string", "minLength": 1,
-                               "maxLength": 30},
-            "categories": {"type": "array", "items": {"type": "string", "enum": [
-                "daily", "milestone", "sad", "sweet", "date", "plan", "sex",
-                "anniversary", "reloplay", "diary"]}},
+                               "maxLength": HOLD_TITLE_MAX},
+            "categories": {"type": "array", "items": {"type": "string", "enum": list(CATEGORIES)}},
             "plan_ids": {"type": "array",
                          "items": {"type": "string", "minLength": 1}},
             "mood": {"type": "object", "additionalProperties": False,
@@ -879,7 +891,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                     "text": {"type": "string", "minLength": 1},
                     "source_ref": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}},
             "creation_mode": {"type": "string",
-                               "enum": ["contemporaneous", "retrospective"]},
+                               "enum": list(CREATION_MODES)},
             # WP2（迁移 31）：宿主自动化路径——operation_id+可选钉住成员
             # 的来源片段（带 selections 必带 op；旧调用不带两字段不变）
             "operation_id": {"type": "string", "minLength": 1,
@@ -1139,7 +1151,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "required_oneof": [["operation_id", "request_ref"]],
         "additionalProperties": False,
         "properties": {
-            "query_plan": {"type": "object"},
+            "query_plan": query_plan_schema(),
             "conversation_scope": {"type": "string"},
             "operation_id": {"type": "string", "minLength": 1},
             "request_ref": {"type": "string", "minLength": 1}},
@@ -1196,7 +1208,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "additionalProperties": False,
         "properties": {
             "session_id": {"type": "string", "minLength": 1},
-            "query_plan": {"type": "object"},
+            "query_plan": query_plan_schema(),
             "expected_revision": {"type": "integer"},
             "continue_request_ref": {"type": "string", "minLength": 1},
             "conversation_scope": {"type": "string"},
@@ -1275,7 +1287,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "properties": {
             "query": {"type": "string"},
             "original_request": {"type": "string"},
-            "query_plan": {"type": "object"},
+            "query_plan": query_plan_schema(require_original=False),
             "semantic_query": {"type": "string", "minLength": 1},
             "lexical_terms": {"type": "array",
                                "items": {"type": "string", "minLength": 1}},
@@ -1491,6 +1503,23 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
 }
 
 
+_hold = V2_INPUT_SCHEMAS["memory.hold"]
+_hold["allOf"] = [{"if": {"properties": {"creation_mode": {"const": "retrospective"}}, "required": ["creation_mode"]},
+                   "then": {"required": ["memory_date"]}}]
+_hold["properties"]["categories"]["description"] = (
+    "普通分类可并列多选；" + "、".join(sorted(EXCLUSIVE)) + " 各自单分类隔离。" +
+    "；".join(f"{name}={DESCRIPTIONS[name]}" for name in CATEGORIES))
+_hold["properties"]["categories"]["x-exclusive"] = sorted(EXCLUSIVE)
+_hold["properties"]["date_confidence"]["default"] = DEFAULT_DATE_CONFIDENCE
+_hold["properties"]["creation_mode"]["description"] = "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。"
+_hold["properties"]["memory_date"]["description"] = "事件发生日期（ISO 日期），补记必填；不以记录时间代替过去的事件日期。"
+_hold["properties"]["mood"]["x-creation-mode"] = MOOD_CREATION_MODE
+_hold["properties"]["mood"]["description"] = "仅 contemporaneous 可写当下心情；tags 或 text 任一出现都是写心情，两者都省略才是不写。"
+_hold["properties"]["text"]["description"] = "自主选择保存，一条一事；正文可叙述经历和感受，逐字引语须有原文依据。"
+# Round2 reasons are the gate's own closed set, not a copied host enumeration.
+V2_INPUT_SCHEMAS["memory.recall.round2"]["properties"]["reason"]["enum"] = sorted(_ROUND2_REASONS)
+
+
 def schema_for(capability: str) -> dict | None:
     # 裁定（2026-10-06 她/林石见批准）：V2_INPUT_SCHEMAS 是公开输入校验的
     # **唯一运行时正本**——不再回退历史 execution_pack v1.1 schema（历史合同
@@ -1532,6 +1561,9 @@ def validate(capability: str, arguments: dict) -> None:
                 raise Forbidden(f"unexpected field: {k}",
                                 code="SCHEMA_VIOLATION", capability=capability,
                                 field=k)
+    combinations = {k: sch[k] for k in ("allOf", "anyOf", "not", "if", "then", "else") if k in sch}
+    if combinations and not _matches(combinations, arguments, sch):
+        raise Forbidden("argument combination does not match schema", code="SCHEMA_VIOLATION", capability=capability)
     for k, v in arguments.items():
         spec = props.get(k)
         if spec is None:

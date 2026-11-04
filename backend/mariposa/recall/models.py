@@ -6,7 +6,8 @@ resolved_references 保留来源与作用域；unknowns 不被自动填成事实
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
+from typing import get_args, get_origin, get_type_hints
 
 from ..errors import Forbidden
 from .. import config
@@ -36,13 +37,16 @@ NEGATIVE_FIELDS_BY_CHANNEL = {
 }
 
 SPEAKERS = ("jiaming", "qiaosheng")
+EXCLUDED_SOURCE_LIMIT = 64
+DATE_RANGE_KEYS = ("from", "to")
+CHANNEL_INTENTS = {"event": "recall_event", "words": "find_words", "mixed": "mixed"}
 
 
 @dataclass
 class QueryPlan:
     request_ref: str | None
     original_request: str
-    intent: str = "recall_event"
+    intent: str = CHANNEL_INTENTS["event"]
     channels: list[str] = field(default_factory=lambda: ["event"])
     semantic_query: str = ""
     lexical_terms: list[str] = field(default_factory=list)
@@ -86,12 +90,71 @@ class QueryPlan:
         }
 
 
+def query_plan_schema(*, require_original: bool = True) -> dict:
+    """公开字段来自 QueryPlan 的类型/默认与同模块的实际校验常量。
+
+    结构化条件仍经 _validate_constraints 执行通道资格与冲突检查；
+    导出同时给出该正本白名单，宿主不复制另一份领域列表。
+    """
+    def shape(annotation):
+        origin, args = get_origin(annotation), get_args(annotation)
+        if origin is list:
+            return {"type": "array", "items": shape(args[0])}
+        if origin is not None and type(None) in args:
+            return {"anyOf": [shape(t) for t in args]}
+        return {"type": {str: "string", int: "integer", dict: "object", type(None): "null"}.get(annotation, "object")}
+
+    hints = get_type_hints(QueryPlan)
+    props = {}
+    for f in fields(QueryPlan):
+        prop = shape(hints[f.name])
+        if f.default is not MISSING:
+            prop["default"] = f.default
+        elif f.default_factory is not MISSING:
+            prop["default"] = f.default_factory()
+        props[f.name] = prop
+    for name, values in (("intent", INTENTS), ("temporal_axis", TEMPORAL_AXES),
+                         ("evidence_requirement", EVIDENCE_REQUIREMENTS),
+                         ("raw_fallback", RAW_FALLBACK_MODES)):
+        props[name]["enum"] = list(values)
+    props["original_request"].update(minLength=1, pattern=r"[\s\S]*\S")
+    props["channels"]["items"]["enum"] = list(CHANNELS)
+    props["alternate_queries"]["maxItems"] = config.RECALL_ALTERNATE_PER_BURST
+    props["excluded_source_ids"]["x-limit-before-normalization"] = EXCLUDED_SOURCE_LIMIT
+    props["delivery_limit"]["x-clamp"] = [0, config.RECALL_DELIVERY_LIMIT]
+    props["explicit_constraints"]["x-fields-by-channel"] = {k: sorted(v) for k, v in CONSTRAINT_FIELDS_BY_CHANNEL.items()}
+    props["explicit_negative_constraints"]["x-fields-by-channel"] = {k: sorted(v) for k, v in NEGATIVE_FIELDS_BY_CHANNEL.items()}
+    from ..retrieval.query_plan import LEXICAL_TERMS_DESCRIPTION
+    props["lexical_terms"]["description"] = LEXICAL_TERMS_DESCRIPTION
+    props["intent"]["x-default-by-channels"] = dict(CHANNEL_INTENTS)
+    date_range = {"type": "object", "additionalProperties": False,
+                  "properties": {key: {"type": "string"} for key in DATE_RANGE_KEYS}}
+    values = {
+        "event_date": date_range, "source_date": date_range,
+        "event_date_excluded": {"type": "array", "items": {**date_range, "required": ["from"]}},
+        "source_date_excluded": {"type": "array", "items": {**date_range, "required": ["from"]}},
+        "speaker": {"type": "string", "enum": list(SPEAKERS)},
+        "speaker_excluded": {"type": "array", "items": {"type": "string", "enum": list(SPEAKERS)}},
+        "categories": {"type": "array", "items": {"type": "string"}},
+        "categories_excluded": {"type": "array", "items": {"type": "string"}},
+        "mood_tags": {"type": "array", "items": {"type": "string"}},
+        "category_match": {"type": "string", "enum": ["any", "all"], "default": "any"},
+        "mood_match": {"type": "string", "enum": ["any", "all"], "default": "any"},
+    }
+    for name, allowed in (("explicit_constraints", CONSTRAINT_FIELDS_BY_CHANNEL),
+                          ("explicit_negative_constraints", NEGATIVE_FIELDS_BY_CHANNEL)):
+        props[name].update(additionalProperties=False,
+                           properties={key: values[key] for key in sorted(set().union(*allowed.values()))})
+    props["channels"]["description"] = "event 查事件，words 查已保存话语；raw 仅由已有会话的授权第二轮进入。"
+    return {"type": "object", "required": ["original_request"] if require_original else [], "properties": props}
+
+
 def _check_date_range(v, field_name: str) -> None:
     if not isinstance(v, dict):
         raise Forbidden(f"{field_name} 必须是 {{from,to}} 日期范围对象",
                         code="INVALID_ARGUMENT")
     for k in v:
-        if k not in ("from", "to"):
+        if k not in DATE_RANGE_KEYS:
             raise Forbidden(f"{field_name} 不认识字段 {k}",
                             code="INVALID_ARGUMENT")
 
@@ -178,9 +241,8 @@ def validate_query_plan(plan: dict, *, inherit_excluded_from: dict | None = None
     if "raw" in (plan.get("channels") or []):
         raise Forbidden("raw 不是直接检索通道；只能作为 words 证据不足时的"
                         "授权专项补查（raw_fallback）", code="INVALID_ARGUMENT")
-    intent = plan.get("intent") or ("find_words" if channels == ["words"]
-                                    else "mixed" if "words" in channels
-                                    else "recall_event")
+    intent = plan.get("intent") or CHANNEL_INTENTS[
+        "words" if channels == ["words"] else "mixed" if "words" in channels else "event"]
     if intent not in INTENTS:
         raise Forbidden(f"intent 必须是 {list(INTENTS)}", code="INVALID_ARGUMENT")
     axis = plan.get("temporal_axis", "event_time")
@@ -276,7 +338,7 @@ def _validated_excluded_ids(value) -> list[str]:
     out: list[str] = []
     if not isinstance(value, list):
         return out
-    for x in value[:64]:
+    for x in value[:EXCLUDED_SOURCE_LIMIT]:
         if not isinstance(x, str) or not x:
             continue
         sid = x.split(":", 1)[1] if x.startswith("source_msg:") else x

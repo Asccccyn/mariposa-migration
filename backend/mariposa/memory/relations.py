@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from .. import db
 from ..errors import Forbidden, NotFound
 
-_RELATION_TYPES = {"continuation_of", "related_to", "contradicts", "custom"}
+RELATION_TYPES = ("continuation_of", "related_to", "contradicts", "custom")
 
 
 def _now() -> str:
@@ -29,8 +29,8 @@ def link(principal_id: str, from_memory: str, to_memory: str,
          reverse_label: str | None = None,
          conn=None) -> dict:
     """建立有效边；同端点同类型幂等（返回既有实例，不生成重复边）。"""
-    if relation_type not in _RELATION_TYPES:
-        raise Forbidden(f"relation_type must be one of {sorted(_RELATION_TYPES)}")
+    if relation_type not in RELATION_TYPES:
+        raise Forbidden(f"relation_type must be one of {sorted(RELATION_TYPES)}")
     if relation_type != "custom" and (custom_label or reverse_label):
         raise Forbidden("custom_label only for relation_type=custom")
 
@@ -181,7 +181,12 @@ def _continuation_rows(conn, memory_id: str):
         (memory_id, memory_id)).fetchall()
 
 
-def trace(memory_id: str, max_depth: int = 5) -> dict:
+TRACE_DEFAULT_DEPTH = 5
+TRACE_PUBLIC_MAX_DEPTH = 10
+TRACE_INTERNAL_MAX_DEPTH = 20
+
+
+def trace(memory_id: str, max_depth: int = TRACE_DEFAULT_DEPTH) -> dict:
     """沿 continuation_of 追事件链（§6.3）：全分支覆盖、双向可达、
     有环有界并披露截断（earlier=本桶指向的更早事件；later=指向本桶
     的更晚事件——方向文字不颠倒，§Q04）。
@@ -200,7 +205,7 @@ def trace(memory_id: str, max_depth: int = 5) -> dict:
             seen = {memory_id}
             frontier = [memory_id]
             depth = 0
-            while frontier and depth < max(1, min(int(max_depth), 20)):
+            while frontier and depth < max(1, min(int(max_depth), TRACE_INTERNAL_MAX_DEPTH)):
                 depth += 1
                 nxt: list[str] = []
                 for cur in frontier:
@@ -234,4 +239,4 @@ def trace(memory_id: str, max_depth: int = 5) -> dict:
     visited = 1 + len(earlier) + len(later)
     return {"memory_id": memory_id, "earlier": earlier, "later": later,
             "visited": visited, "truncated": truncated,
-            "max_depth": max(1, min(int(max_depth), 20))}
+            "max_depth": max(1, min(int(max_depth), TRACE_INTERNAL_MAX_DEPTH))}

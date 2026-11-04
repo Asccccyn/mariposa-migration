@@ -176,3 +176,25 @@ def test_actual_round2_advice_and_raw_continuation_survive_frozen_pages(actors, 
     assert len(more['candidates']) == 5
     assert len({c['resource_ref'] for c in deep['candidates'] + page['candidates'] + more['candidates']}) == 25
     assert detail(actor, more['candidates'][0]['memory_ref'])['kind'] == 'source'
+
+
+def test_rank_only_delivers_valid_negative_scores_without_deep_upgrade(actors, monkeypatch):
+    from mariposa.retrieval.judges import base, factory
+    class Judge(base.JudgeProvider):
+        name = 'synthetic_rank_only'
+        def outbound_grants(self): return frozenset({'event_excerpt','word_excerpt','source_excerpt'})
+        def judge(self, plan, candidates, context):
+            return base.JudgeBatchResult(items=[base.JudgeItem(
+                candidate_ref=c['candidate_ref'], candidate_version=str(c['content_version']),
+                relevance_signal=-0.8 if i==0 else 0.001, evaluation_status='evaluated',
+                confidence_kind='not_applicable', model_id=self.name,
+                input_projection_version=c.get('projection_version','')) for i,c in enumerate(candidates)],
+                provider_status='evaluated',degraded_reason=None,cache_hits=0,cache_misses=len(candidates),request_count=1)
+    factory.register_for_tests('synthetic_rank_only',Judge())
+    monkeypatch.setattr(config,'RECALL_JUDGE_PROVIDER','synthetic_rank_only')
+    for i in range(2): hold(actors['jiaming'],f'低分锚点 合成{i}')
+    result=start(actors['jiaming'],'低分锚点')
+    assert len(result['candidates'])==2
+    assert result['judgement_status']=='evaluated'
+    assert result['judged_count']==2
+    assert result['continuation'].get('action')!='round2_raw'

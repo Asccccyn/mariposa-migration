@@ -10,6 +10,8 @@ from __future__ import annotations
 from ..errors import Forbidden
 from . import projection
 
+LEXICAL_TERMS_DESCRIPTION = "补充词法关键词；省略按既有查询计划检索，不等于只走语义。无词项、无明确条件时仍会以原始请求作词面匹配。"
+
 
 def compile_terms(terms: list[str]) -> str:
     """多词 terms → OR 组合的安全 FTS5 表达式（任一词命中即可）。"""
