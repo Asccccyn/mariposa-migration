@@ -196,10 +196,10 @@ def update(principal_id: str, plan_id: str, expected_version: int, **changes) ->
     return {"plan_id": plan_id, "version": new_version, "state": merged["state"]}
 
 
-def get(conn, plan_id: str) -> dict:
+def get(conn, plan_id: str, *, include_links: bool = False) -> dict:
     """读取计划详情：纯只读，不写任何终结字段（plan 阅读永不续期）。"""
     row, v = _current(conn, plan_id)
-    return {"plan_id": plan_id, "version": row["current_version_no"],
+    out = {"plan_id": plan_id, "version": row["current_version_no"],
             "title": v["title"], "content": v["content"], "state": v["state"],
             "starts_at": v["starts_at"], "due_at": v["due_at"],
             "date_start": v["date_start"], "date_end": v["date_end"],
@@ -210,6 +210,11 @@ def get(conn, plan_id: str) -> dict:
             "due_date": row["due_date"],
             "terminal_revision": row["terminal_revision"],
             "forgetting_note": "v1.7：完成/放弃当天即进入 CORE；查看不续期"}
+    if include_links:
+        out["links"] = [dict(r) for r in conn.execute(
+            "SELECT link_id, plan_id, memory_id FROM plan_memory_links"
+            " WHERE plan_id=? ORDER BY link_id", (plan_id,))]
+    return out
 
 
 def list_plans(states: list[str] | None = None, conn=None) -> list[dict]:

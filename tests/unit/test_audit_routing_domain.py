@@ -187,6 +187,14 @@ def _word_of(memory_id: str) -> str:
 
 class TestTraceSemantics:
 
+    @pytest.mark.parametrize("depth", [0, 11, 1.5, "10", True])
+    def test_public_memory_trace_rejects_out_of_contract_depth(self, actors, depth):
+        mid = _hold(actors, "合成公开深度")["memory_id"]
+        with pytest.raises(Forbidden) as error:
+            registry.invoke(actors["jiaming"], "memory.relations.trace",
+                            {"memory_id": mid, "max_depth": depth}, None)
+        assert error.value.code == "SCHEMA_VIOLATION"
+
     def test_sibling_not_classified_as_ancestor(self, actors):
         """审计反例：B continuation_of A 且 B continuation_of C——
         从 A trace 曾把 C 归进 earlier（C 与 A 是同辈合流）。"""

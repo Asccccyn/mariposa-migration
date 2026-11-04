@@ -1153,7 +1153,8 @@ def _plan_list(principal: Principal, a: dict) -> dict:
 
 def _plan_get(principal: Principal, a: dict) -> dict:
     with db.formal() as conn:
-        return plans.get(conn, str(a.get("plan_id", "")))
+        return plans.get(conn, str(a.get("plan_id", "")),
+                         include_links=a.get("include_links", False))
 
 
 def _plan_set_done(principal: Principal, a: dict) -> dict:
@@ -1359,7 +1360,7 @@ def _rel_list(principal: Principal, a: dict) -> dict:
 
 def _rel_trace(principal: Principal, a: dict) -> dict:
     return relations.trace(str(a.get("memory_id", "")),
-                           _int_arg(a, "max_depth", 5, 0, 10))
+                           a.get("max_depth", 5))
 
 
 

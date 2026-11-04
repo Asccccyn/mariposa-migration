@@ -66,6 +66,9 @@ class TestWritePathsEnforced:
                         categories=["reloplay", "sweet"],
                         creation_mode="contemporaneous")
         assert exc.value.code == "EXCLUSIVE_CATEGORY"
+        with db.formal() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM memory_source_bindings").fetchone()[0] == 0
 
     def test_replace_rejects_exclusive_combo(self, actors):
         mid = memory.hold(actors["jiaming"], text="替换分类组合应被拒",

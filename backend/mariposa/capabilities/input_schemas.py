@@ -204,7 +204,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                 "additionalProperties": False,
                                 "properties": {"memory_id": {"type": "string",
                                                               "minLength": 1},
-                                                "max_depth": {}}},
+                                                "max_depth": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5}}},
     "plan.list": {"type": "object", "additionalProperties": False,
                    "properties": {"states": {"type": "array",
                                               "items": {"type": "string"}}}},
@@ -213,7 +213,8 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
     "plan.get": {
         "type": "object", "required": ["plan_id"],
         "additionalProperties": False,
-        "properties": {"plan_id": {"type": "string", "minLength": 1}},
+        "properties": {"plan_id": {"type": "string", "minLength": 1},
+                       "include_links": {"type": "boolean"}},
     },
     "presence.status": {"type": "object", "additionalProperties": False,
                          "properties": {}},
