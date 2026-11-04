@@ -1,7 +1,7 @@
 # Mariposa 记忆运行时·当前语义（CURRENT）
 
 **性质：仓库内唯一现行语义正本入口（v1.7 §0：不保留多套并列有效语义）**
-生效：2026-10-04｜现行修订：2026-10-15（运行时及退役合同维护；包含判断总开关与合法心情编辑特例）｜基线 commit：`f734a81`（2026-10-04 裁定批）｜
+生效：2026-10-04｜现行修订：2026-11-04（共享合同、正文证据与主动召回详情）｜已部署基线：`db3669f`（领域规则源 `c52739d`）｜初始裁定批：`f734a81`（2026-10-04 历史基线）｜
 历史版本（v1.3/v1.4/v2.0.1 及一切旧报告）只作代码定位与证据，
 **凡与本文件及"域→现行正本清单"所列文件冲突的旧句一律作废**。
 2026-10-08 修订直接改写 §1/§4/§7/§11 相关条款并新增 §4.1；修订所涉新结构（recall_judge_policy 政策表、结果集快照、memory.recall.page、codex_sdk provider）由本轮施工落地，落地前不得宣称已实现。
@@ -22,9 +22,20 @@
   requirement → 当前 nodeid → 状态；`NOT_RUN_REAL_MODEL` 如实标注）。
   v1.4 历史证据在 `ACCEPTANCE_v1.4_history.json`，不参与当前验收。
 
+### 0.1 2026-11-04 已实施合同与证据范围
+
+本轮依据《GLM 执行稿：记忆接口修复与自主工具开窗包》及同轮明确裁定，已部署 M `db3669f`，配套 E `8bbb246`；M runtime 迁移 19 增加 `recall_receipts.detail_json`。未重写正式正文、检索索引或历史窗口；实际模型可读性尚未实测。
+
+- 共用输入规则沿现有 `input_schemas.schema_for()`、领域枚举/校验和 `recall/models.py` / `retrieval/query_plan.py` 导出，生成制品为 `contracts/capabilities.v1.json`；`scripts/export_contracts.py --check` 核对来源提交与文件指纹。E 消费固定制品并保留自己的来源引用、身份、quotes/mood 和阶段适配；不能把 compact MCP、legacy HTTP 与 E 模型回包混为一份 DTO。
+- 搜索归一化字段只参与检索。普通候选与 JEV 的事件正文都经 `memory/representation.py::version_body()` 按候选内容版本取得；完整原文及原生空格、标点、换行、大小写保留。命中位置映射回原文，证据身份进入既有判断缓存身份；不追加第二份永久原文存储。
+- 主动召回仅为最终预算处理后实际交付页提交可读详情回执，`resource_ref` 仍供 reject，`memory_ref` 供原有 detail reader。E 还须验证引用进入相应房间/窗口的已发送请求。普通详情不等于明确打开、不回温、不重跑 recall/JEV；首次读当前版并标变化，续页变版返回 `DETAIL_SNAPSHOT_STALE`。words/source 的窄来源资格保留。
+- 主动 recall 保持 `rank_only`，合法 evaluated 的低分/负分不作判断失败或另加拒绝阈值。续查/翻页/原文第二轮建议由最终交付事实和既有 gate 生成；不自动换通道、新开会话或放宽来源/权限/预算门。
+- `memory.relations.trace` 仅遍历 continuation_of 前后链，公开深度默认 5、整数 1–10，越界拒绝。`plan.get(include_links=true)` 返回真实链接定位信息；I 修订关系仍从 `i.item.history` 读取，纠错与读取共用既有业务服务。
+- 合同和交付链证据：`tests/unit/test_memory_delivery_20261104.py`、`tests/unit/test_shared_tool_contract_20261104.py` 及 E 的跨仓临时 HTTP / frozen schema / ModelToolBridge / toModel 验收。详细执行日志和 A01–A23 索引见 E `docs/reports/MEMORY_AUTONOMOUS_TOOLS_20261104.md`，不以历史全库测试数替代本轮证据。
+
 ## 1. 一句话
 
-不遗忘、不压缩、不生成摘要；记忆按九分类整数周期在 WIDE→MID→CORE
+不遗忘、不压缩、不生成摘要；记忆按分类配置的整数周期在 WIDE→MID→CORE
 间**现算**淡出（可检索字段逐层收窄，不是删除）；找话是全量 our_words
 专项（scope 内 BM25 评分）；原文（Source 层）是二轮深搜与证据展开层，
 永不进第一轮普通召回；**判断层由人工总开关政策（§4.1）管辖：开启＝
@@ -47,9 +58,7 @@
 
 ## 3. 阶段策略（`recall/phase_policy.py`，每次查询现算、永不持久化）
 
-- 九分类必填：daily=20 / sex=20 / sad=30 / sweet=30 / date=60 /
-  **reloplay=7（工程初值）** 天；milestone/anniversary 永久；plan 由
-  计划资源状态自管。多选取最大 H，不累加；k=100（改 k 需两位主体同意）。
+- 分类必填，名称及隔离规则以 `memory/categories.py` 为源；普通分类允许并列多选，diary 与 reloplay 各自单分类隔离。阶段参数以 `recall/phase_policy.py` 的 `BASE_DAYS` / `PERMANENT_CATEGORIES` 为准；diary 是现行合法永久类别，plan 由计划状态自管。多选取最大 H、不累加；k=100（改 k 需两位主体同意）。
 - 分支顺序：作者 keep > 永久类别 > plan（未终态 WIDE / done|cancelled
   即时 CORE）> 整数年龄（basis = max(首次 hold 上海日, 最近有效明开
   上海日)；D<H→WIDE，H≤D<2H→MID，D≥2H→CORE）。
@@ -329,7 +338,7 @@ Raw Archive 只读母本（`runtime/source/raw/`，chmod 0444）→ 严格 JSON
   `memory_date` 的 hold，服务端在同一次正式提交事务内用 held_at 的
   上海业务日填充 `memory_date`（bootstrap 三日窗与 by_date 因此可见
   当天随手记）。显式日期不被覆盖；**手填日期属于补写**
-  （retrospective）——补写未给日期的保持 NULL，不猜；date_confidence
+  （retrospective）——现行公开 hold 必须给 memory_date，缺省拒绝；历史内部导入路径的 NULL 不被反向补造。date_confidence
   不因此改写（调用方主张什么就是什么）。同 op 幂等重放返回原事务的
   原日期（不跨午夜重算——原子写回执不变）。
 
@@ -353,7 +362,7 @@ Raw Archive 只读母本（`runtime/source/raw/`，chmod 0444）→ 严格 JSON
   同名续页 section 已退役；不保留活跃读取或空占位。升级迁移将可能
   存量封存为只读 `legacy_anniversary_definitions/occurrences`，不直接
   销毁历史行，运行时不读这些存档；已发布迁移历史保留以支持升级。
-  `anniversary` 九分类及永久 WIDE、记忆真实发生日期完全保留。没有把
+  `anniversary` 分类及永久 WIDE、记忆真实发生日期完全保留。没有把
   旧数据自动迁往 Superposition，也未新增年度生成器或日历同步。
 
 ## 9. 删除与破坏性幂等（2026-10-04 裁定）
@@ -372,6 +381,7 @@ Raw Archive 只读母本（`runtime/source/raw/`，chmod 0444）→ 严格 JSON
 | 域 | 现行正本 |
 | - | - |
 | 记忆运行时总纲 | 本文件 |
+| 2026-11-04 共享输入与详情交付 | 本文件 §0.1；`capabilities/input_schemas.py`、`contracts/capabilities.v1.json`（生成）、`recall/store.py`、`memory/detail.py` |
 | Relation/Deletion（v2.0 封板） | 根目录 `RELATION_DELETION_ACCEPTANCE.md`（2026-10-01 封板） |
 | I 修订模型 | 本文件 §8；实现与并发/历史合同定位：`backend/mariposa/identity_i/service.py`、`tests/unit/test_i_item_history.py` |
 | Source 层 | 本文件 §6；实现定位：`backend/mariposa/source/`；合同回归：`tests/unit/test_source_layer.py` |
@@ -406,6 +416,8 @@ relation_reference` + 遗留 `approved_summary`）、安全包装、幂等/审�
 批；v1.7 及更早的 recall 政策版本为历史）。
 
 ## 12. 变更记录
+
+- 2026-11-04：已部署共享输入制品、正式正文证据、最终召回回执与详情授权；修正旧九分类/缺省补记日期文案，补齐本轮基线及证据入口，见 §0.1。
 
 - 2026-10-15：修复现行正本断链与空库历史快照误用；登记合法心情
   编辑特例。10/13 已退役 handoff、pin/protect/anchor、旧 tags、
