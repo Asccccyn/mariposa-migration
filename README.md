@@ -1,5 +1,7 @@
 # mariposa
 
+- 2026-11-04（已部署 `db3669f`，发布目录 `~/Projects/mariposa-releases/memory-autonomy-20261104-db3669f`）：P1 `223e087` 修公开 trace 深度与计划链接读取；P2 `0d684d0` 修正式原文证据、JEV 缓存身份、最终交付回执与详情读取（runtime 19）；P4 `c52739d` 扩展既有共享合同导出及可操作结果，生成制品 `db3669f`。两仓隔离 HTTP 与针对性验证通过；16 个正式记忆相关表与发布前恢复点一致，未做真实模型试验。配套 E `8bbb246` 已发布；完整证据在本轮 E 的 `docs/reports/MEMORY_AUTONOMOUS_TOOLS_20261104.md`。
+
 - 2026-10-27（**已部署并重启**，代码 `7d0e002`，发布目录 `~/Projects/mariposa-releases/voice-backend-20261027`）：幂等附件补同步及精确消息读取附属信息已上线；正式库迁移到 v42，health 为 200。原归档 worker 保持角色/stream 范围不变，仅在 `source.ingest`、`source.ingest.status` 之外增加 `source.attachments.sync`；沿用原令牌。隔离写后读和四仓联合验证通过，本次上线只核对健康/版本/权限，未触发真实 JEV。回退资料：`~/Backups/pre-voice-backend-20261027-160943`。
 
 - 2026-10-23（隔离审计，代码 `aaf4cfe`，**她批已切生产**：发布目录 `surfacing-audit-20261023`，runtime 迁移 17（surface_judge_ledger 扩展）离线验证后于生产生效、账本零行无损；pytest 221 复跑全绿）：同轮总期限/修订绑定、逐 HTTP JEV 次数与金额预占、上海日界、当前许可复核及原文错误语义；221 项定向测试通过，4 事件真实组件 HTTP 与 2 次真实 JEV 样本另列。[合同、费用依据与边界](docs/reports/SURFACING_AUDIT_20261023.md)。
