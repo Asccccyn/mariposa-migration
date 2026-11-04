@@ -1,6 +1,19 @@
 {
-  "contract_version": "1.0",
+  "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
+  "source_commit": "c52739df9a1976236ac310e59aba9a2266ba64a3",
+  "source_files": {
+    "backend/mariposa/capabilities/registry.py": "d4d39197471f6a09f65e4b6b49cc8d00fffee084d402696a690d6b5ea6d5767f",
+    "backend/mariposa/capabilities/input_schemas.py": "0942907715c075ceb86257909dc55552348b73c0ae1ab6b8f76132b0dbdaeef4",
+    "backend/mariposa/memory/categories.py": "cbc96a59341f6c58ed2ac452457ae40bab87cffec1e05965cd5010e03215a88d",
+    "backend/mariposa/memory/service.py": "7df8ba21c80704bfac203a2d97dc958cdccb655f3d053d1073d23da4360395c5",
+    "backend/mariposa/memory/relations.py": "437a58ae6603f572e2519db6db6c828aa42eda7746bb6a7cfe5e39aebdfdd527",
+    "backend/mariposa/recall/models.py": "fd3a0a88db062f5e7634a41ee124029e4a263dbf4fe3ae72cd6bc9b23686f43a",
+    "backend/mariposa/retrieval/query_plan.py": "aeeb426055278665f23dcf74a02f38f8ba7f3d86ec1038c9045d8e7fd8d0d8e8",
+    "backend/mariposa/recall/round2.py": "629757144b76e510e4481be40194fefcb3e769ade4c05df846b0fb5d0ade507e",
+    "backend/mariposa/config.py": "ececab4aba1c1400b71a416c987071abca561761eb355c9d6f036cf96c5b8e80",
+    "scripts/export_contracts.py": "6784afdd659d7eed9447625547b3170c85b97c08f97dc55a11cf63d1b7d16099"
+  },
   "capabilities": [
     {
       "canonical_name": "activity.list",
@@ -13,7 +26,17 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "[规格别名] 审计查询（管理接口，不参与召回）"
+      "description": "[规格别名] 审计查询（管理接口，不参与召回）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "event_type": {
+            "type": "string"
+          },
+          "limit": {}
+        }
+      }
     },
     {
       "canonical_name": "bootstrap.get",
@@ -24,7 +47,33 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "两入口开窗（entry_source 校验 profile；worker 拒绝）"
+      "description": "两入口开窗（entry_source 校验 profile；worker 拒绝）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "profile"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "type": "string",
+            "enum": [
+              "claude_chat",
+              "cc",
+              "estomago"
+            ]
+          },
+          "known_snapshot_id": {
+            "type": "string"
+          },
+          "loaded_snapshot_id": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "object"
+          }
+        }
+      }
     },
     {
       "canonical_name": "bootstrap.next",
@@ -35,7 +84,35 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "续取开窗分页（snapshot 变化返回 SNAPSHOT_STALE）"
+      "description": "续取开窗分页（snapshot 变化返回 SNAPSHOT_STALE）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "snapshot_id",
+          "cursor",
+          "section"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "snapshot_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cursor": {
+            "type": "object"
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "memory_days",
+              "plans",
+              "i",
+              "plan_content",
+              "memory_item"
+            ]
+          }
+        }
+      }
     },
     {
       "canonical_name": "capabilities.list",
@@ -47,7 +124,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "当前能力清单"
+      "description": "当前能力清单",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "capabilities.status",
@@ -59,7 +141,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "当前能力可用状态统计"
+      "description": "当前能力可用状态统计",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "emotion.context.get",
@@ -71,7 +158,12 @@
       "write": false,
       "status": "reserved",
       "idempotent": false,
-      "description": "情绪补充召回（默认禁用）"
+      "description": "情绪补充召回（默认禁用）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "episode.apply",
@@ -83,7 +175,89 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "语义事件动作（start/continue/pause/close/correct）"
+      "description": "语义事件动作（start/continue/pause/close/correct）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "action",
+          "scope_id",
+          "reason_code"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "start",
+              "continue",
+              "pause",
+              "close",
+              "correct"
+            ]
+          },
+          "scope_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "episode_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "source_selections": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "terminal_source_ref": {
+            "type": "object"
+          },
+          "decision_source_refs": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "reason_code": {
+            "type": "string",
+            "enum": [
+              "tracking_requested",
+              "same_episode",
+              "waiting",
+              "explicit_completion",
+              "goal_resolved",
+              "episode_concluded",
+              "boundary_error"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "corrected_state": {
+            "type": "string",
+            "enum": [
+              "OPEN",
+              "QUIESCENT",
+              "CLOSED"
+            ]
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      }
     },
     {
       "canonical_name": "episode.get",
@@ -95,7 +269,21 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按 ID 读取事件当前状态与证据引用"
+      "description": "按 ID 读取事件当前状态与证据引用",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "episode_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "episode_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        }
+      }
     },
     {
       "canonical_name": "episode.list",
@@ -107,7 +295,36 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "scope 内分页读取事件状态（不给全库）"
+      "description": "scope 内分页读取事件状态（不给全库）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "scope_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "scope_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "OPEN",
+                "QUIESCENT",
+                "CLOSED"
+              ]
+            }
+          },
+          "limit": {},
+          "cursor": {
+            "type": "object"
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.get",
@@ -119,7 +336,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "I 正本当前版（char写）"
+      "description": "I 正本当前版（char写）",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
     },
     {
       "canonical_name": "i.item.create",
@@ -130,7 +352,50 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "新增一条 I"
+      "description": "新增一条 I",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string",
+            "minLength": 1
+          },
+          "change_reason": {
+            "type": "string"
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "memory_id",
+                "relation_type"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "memory_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "relation_type": {
+                  "type": "string",
+                  "enum": [
+                    "changed_because_of",
+                    "clarified_by",
+                    "informed_by",
+                    "related_to",
+                    "related"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.item.get",
@@ -142,7 +407,20 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "读取单条当前 I"
+      "description": "读取单条当前 I",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "item_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.item.history",
@@ -154,7 +432,20 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "显式读取某条 I 的历史、理由和记忆关联"
+      "description": "显式读取某条 I 的历史、理由和记忆关联",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "item_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.item.relations.correct",
@@ -166,7 +457,39 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "纠错 I 修订与桶的错误关系（不改 I 正文）"
+      "description": "纠错 I 修订与桶的错误关系（不改 I 正文）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "relation_id",
+          "correction_action",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "relation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "correction_action": {
+            "type": "string",
+            "enum": [
+              "remove_wrong_binding",
+              "replace_wrong_binding"
+            ]
+          },
+          "replacement": {
+            "type": "object"
+          },
+          "note": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.item.restore",
@@ -177,7 +500,60 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "恢复旧 I：复制旧版形成新 revision"
+      "description": "恢复旧 I：复制旧版形成新 revision",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "restore_revision",
+          "expected_revision"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "restore_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "change_reason": {
+            "type": "string"
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "memory_id",
+                "relation_type"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "memory_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "relation_type": {
+                  "type": "string",
+                  "enum": [
+                    "changed_because_of",
+                    "clarified_by",
+                    "informed_by",
+                    "related_to",
+                    "related"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.item.revise",
@@ -188,7 +564,64 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "修改 I：追加 revision，可记录理由和旧版启发"
+      "description": "修改 I：追加 revision，可记录理由和旧版启发",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "item_id",
+          "content",
+          "expected_revision"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "change_reason": {
+            "type": "string"
+          },
+          "informed_by_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "memory_id",
+                "relation_type"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "memory_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "relation_type": {
+                  "type": "string",
+                  "enum": [
+                    "changed_because_of",
+                    "clarified_by",
+                    "informed_by",
+                    "related_to",
+                    "related"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.items.list",
@@ -200,7 +633,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "I 当前生效条目；旧版需显式读取"
+      "description": "I 当前生效条目；旧版需显式读取",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
     },
     {
       "canonical_name": "i.suggest",
@@ -211,7 +649,20 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "宿主用户提建议（待提议材料，不改正本）"
+      "description": "宿主用户提建议（待提议材料，不改正本）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.suggestions.list",
@@ -223,7 +674,21 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "I 建议列表"
+      "description": "I 建议列表",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "accepted",
+              "dismissed"
+            ]
+          }
+        }
+      }
     },
     {
       "canonical_name": "i.versions.read",
@@ -235,7 +700,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "兼容整篇 I 快照历史；条目历史优先用 i.item.history"
+      "description": "兼容整篇 I 快照历史；条目历史优先用 i.item.history",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
     },
     {
       "canonical_name": "i.write",
@@ -246,7 +716,23 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "兼容单条 i_main 写入；进入多条目模式后拒绝整篇覆盖"
+      "description": "兼容单条 i_main 写入；进入多条目模式后拒绝整篇覆盖",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_version": {
+            "type": "integer"
+          }
+        }
+      }
     },
     {
       "canonical_name": "identity.bindings.revoke",
@@ -257,7 +743,20 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "撤销客户端绑定（旧 token 立即失效）"
+      "description": "撤销客户端绑定（旧 token 立即失效）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "binding_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "jobs.status",
@@ -270,7 +769,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "[规格别名] 维护任务状态总览"
+      "description": "[规格别名] 维护任务状态总览",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "maintenance.activity.list",
@@ -283,7 +787,17 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "审计查询（管理接口，不参与召回）"
+      "description": "审计查询（管理接口，不参与召回）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "event_type": {
+            "type": "string"
+          },
+          "limit": {}
+        }
+      }
     },
     {
       "canonical_name": "maintenance.idempotency.reconcile",
@@ -295,7 +809,32 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "崩溃窗口对账：核实业务结果后清除 running 幂等占位"
+      "description": "崩溃窗口对账：核实业务结果后清除 running 幂等占位",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "capability",
+          "idempotency_key"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "capability": {
+            "type": "string",
+            "minLength": 1
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "record_principal": {
+            "type": "string"
+          },
+          "stale_seconds": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "maintenance.jobs.status",
@@ -308,7 +847,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "维护任务状态总览"
+      "description": "维护任务状态总览",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "maintenance.outbox.drain",
@@ -320,7 +864,14 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "读取已停写 outbox 的历史状态（无消费者，不执行投递）"
+      "description": "读取已停写 outbox 的历史状态（无消费者，不执行投递）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {}
+        }
+      }
     },
     {
       "canonical_name": "maintenance.outbox.status",
@@ -333,7 +884,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "outbox 待处理统计"
+      "description": "outbox 待处理统计",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "maintenance.rebuild_index",
@@ -345,7 +901,16 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "按当前版本重建全部派生索引（旧投影+分字段+words+source）"
+      "description": "按当前版本重建全部派生索引（旧投影+分字段+words+source）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "canonical_name": "maintenance.recall_policy.get",
@@ -357,7 +922,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "召回判断政策只读（模式/provider/model/revision/就绪探针；零模型调用——刷新不触发推理）"
+      "description": "召回判断政策只读（模式/provider/model/revision/就绪探针；零模型调用——刷新不触发推理）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "maintenance.recall_policy.update",
@@ -368,7 +938,53 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "召回判断政策写入（expected_revision CAS + 幂等键；开启=所选 provider 判断，关闭=零判断调用+候选全集分页；仅 qiaosheng，且仅网页登录会话可写——OAuth 绑定/模型通道调用即拒 POLICY_WRITE_WEB_ONLY）"
+      "description": "召回判断政策写入（expected_revision CAS + 幂等键；开启=所选 provider 判断，关闭=零判断调用+候选全集分页；仅 qiaosheng，且仅网页登录会话可写——OAuth 绑定/模型通道调用即拒 POLICY_WRITE_WEB_ONLY）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "expected_revision",
+          "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "typesafe_jev",
+                  "codex_sdk",
+                  ""
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "maintenance.semantic.warmup",
@@ -380,7 +996,12 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "全量预热语义向量（冷启动/重建后一次；查询路径仅限流补算）"
+      "description": "全量预热语义向量（冷启动/重建后一次；查询路径仅限流补算）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "maintenance.settings.get",
@@ -393,7 +1014,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "只读配置快照（时区/开窗/遗忘/provider 状态）"
+      "description": "只读配置快照（时区/开窗/遗忘/provider 状态）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "maintenance.source.cleanup",
@@ -405,7 +1031,18 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "清理 Source 暂存残留（过期 staging/part 文件）；返回清理计数"
+      "description": "清理 Source 暂存残留（过期 staging/part 文件）；返回清理计数",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "max_age_hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 720
+          }
+        }
+      }
     },
     {
       "canonical_name": "media.get",
@@ -417,7 +1054,21 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "媒体元数据"
+      "description": "媒体元数据",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "content_hash"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "content_hash": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
+          }
+        }
+      }
     },
     {
       "canonical_name": "media.list",
@@ -429,7 +1080,14 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "媒体对象列表"
+      "description": "媒体对象列表",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {}
+        }
+      }
     },
     {
       "canonical_name": "media.upload.finalize",
@@ -441,7 +1099,21 @@
       "write": true,
       "status": "available",
       "idempotent": true,
-      "description": "完成上传（hash 去重）"
+      "description": "完成上传（hash 去重）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "upload_token"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "upload_token": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]{8,128}$"
+          }
+        }
+      }
     },
     {
       "canonical_name": "media.upload.prepare",
@@ -453,7 +1125,24 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "申请上传 token（字节走专用 HTTP 端点，不进工具参数）"
+      "description": "申请上传 token（字节走专用 HTTP 端点，不进工具参数）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "mime",
+          "size"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "mime": {
+            "type": "string",
+            "minLength": 1
+          },
+          "size": {
+            "type": "integer"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.by_category",
@@ -465,7 +1154,35 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按分类直达（标题优先，不进召回）"
+      "description": "按分类直达（标题优先，不进召回）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "category"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "milestone",
+              "sad",
+              "sweet",
+              "date",
+              "plan",
+              "sex",
+              "anniversary",
+              "reloplay",
+              "diary"
+            ]
+          },
+          "limit": {},
+          "next_cursor": {
+            "type": "object"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.by_date",
@@ -477,7 +1194,22 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按事件发生日期直达（标题优先）"
+      "description": "按事件发生日期直达（标题优先）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "date"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 10
+          },
+          "limit": {}
+        }
+      }
     },
     {
       "canonical_name": "memory.by_emotion",
@@ -489,7 +1221,36 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按情绪查（结构化入口；历史 forgotten_summary 仍可查）"
+      "description": "按情绪查（结构化入口；历史 forgotten_summary 仍可查）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tag": {
+            "type": "string",
+            "enum": [
+              "开心",
+              "爱",
+              "生气",
+              "吃醋",
+              "悲伤",
+              "渴望",
+              "不安"
+            ]
+          },
+          "whose": {
+            "type": "string",
+            "enum": [
+              "jiaming",
+              "qiaosheng"
+            ]
+          },
+          "limit": {},
+          "next_cursor": {
+            "type": "object"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.cards.batch",
@@ -501,7 +1262,28 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "批量读卡片附加面（words/recollections/keepers/bindings/relations），≤100 桶一次返回"
+      "description": "批量读卡片附加面（words/recollections/keepers/bindings/relations），≤100 桶一次返回",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_ids"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "include_memory": {
+            "type": "boolean"
+          },
+          "memory_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.categories.replace",
@@ -513,7 +1295,40 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "整组替换分类（十类平行多选，非空必填；剧本/日记须单分类）"
+      "description": "整组替换分类（十类平行多选，非空必填；剧本/日记须单分类）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "categories"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "categories": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": [
+                "daily",
+                "milestone",
+                "sad",
+                "sweet",
+                "date",
+                "plan",
+                "sex",
+                "anniversary",
+                "reloplay",
+                "diary"
+              ]
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.context.validate",
@@ -525,7 +1340,24 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "装配上下文的资源引用+版本重查（estómago/CC 换窗用）"
+      "description": "装配上下文的资源引用+版本重查（estómago/CC 换窗用）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "resource_refs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "resource_refs": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.delete",
@@ -536,7 +1368,25 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "char直删（无申请/理由/配额；有效关系一律挡住）"
+      "description": "char直删（无申请/理由/配额；有效关系一律挡住）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.deletion.decide",
@@ -547,7 +1397,35 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "审批删除申请（仅char；approve 执行物理删除——CB-055：archive 已退役，描述与 v2.0 语义对齐）"
+      "description": "审批删除申请（仅char；approve 执行物理删除——CB-055：archive 已退役，描述与 v2.0 语义对齐）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "decision"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "rejection_reason": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.deletion.direct",
@@ -558,7 +1436,24 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "char直删（P-D02）：无申请/理由/审批；关系硬门（P-D04）同样生效；pending 申请置 superseded"
+      "description": "char直删（P-D02）：无申请/理由/审批；关系硬门（P-D04）同样生效；pending 申请置 superseded",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.deletion.get",
@@ -570,7 +1465,20 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "读删除申请（含人类/拒绝理由；桶删除后仍可查）"
+      "description": "读删除申请（含人类/拒绝理由；桶删除后仍可查）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "request_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.deletion.list",
@@ -582,7 +1490,19 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "删除申请列表"
+      "description": "删除申请列表",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "memory_id": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.deletion.request",
@@ -593,7 +1513,30 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "提交删除申请（reason 必填；daily=10/lifetime=5 与旧系统一致）"
+      "description": "提交删除申请（reason 必填；daily=10/lifetime=5 与旧系统一致）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "reason",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.deletion.withdraw",
@@ -605,7 +1548,20 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "撤回 pending 删除申请"
+      "description": "撤回 pending 删除申请",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "request_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.detail.read",
@@ -617,7 +1573,40 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按已见 detail_ref 直读该桶当前完整内容与五域关系（分页快照；绝不 recall；不建 view_receipt、不确认明确打开）"
+      "description": "按已见 detail_ref 直读该桶当前完整内容与五域关系（分页快照；绝不 recall；不建 view_receipt、不确认明确打开）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "detail_ref"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "conversation_scope": {
+            "type": "string"
+          },
+          "view": {
+            "enum": [
+              "full",
+              "model"
+            ]
+          },
+          "section": {
+            "enum": [
+              "memory",
+              "relations",
+              "source"
+            ]
+          },
+          "detail_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.find_words",
@@ -629,7 +1618,343 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "v1.7 找话专项：全量可见 our_words 跨阶段检索"
+      "description": "v1.7 找话专项：全量可见 our_words 跨阶段检索",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "original_request": {
+            "type": "string"
+          },
+          "query_plan": {
+            "type": "object",
+            "required": [],
+            "properties": {
+              "request_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "original_request": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "[\\s\\S]*\\S"
+              },
+              "intent": {
+                "type": "string",
+                "default": "recall_event",
+                "enum": [
+                  "recall_event",
+                  "find_words",
+                  "mixed"
+                ],
+                "x-default-by-channels": {
+                  "event": "recall_event",
+                  "words": "find_words",
+                  "mixed": "mixed"
+                }
+              },
+              "channels": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "event",
+                    "words"
+                  ]
+                },
+                "default": [
+                  "event"
+                ],
+                "description": "event 查事件，words 查已保存话语；raw 仅由已有会话的授权第二轮进入。"
+              },
+              "semantic_query": {
+                "type": "string",
+                "default": ""
+              },
+              "lexical_terms": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "补充词法关键词；省略按既有查询计划检索，不等于只走语义。无词项、无明确条件时仍会以原始请求作词面匹配。"
+              },
+              "exact_phrases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "explicit_constraints": {
+                "type": "object",
+                "default": {},
+                "x-fields-by-channel": {
+                  "event": [
+                    "categories",
+                    "category_match",
+                    "event_date",
+                    "mood_match",
+                    "mood_tags"
+                  ],
+                  "words": [
+                    "event_date",
+                    "source_date",
+                    "speaker"
+                  ]
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "category_match": {
+                    "type": "string",
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "default": "any"
+                  },
+                  "event_date": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "mood_match": {
+                    "type": "string",
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "default": "any"
+                  },
+                  "mood_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "source_date": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "speaker": {
+                    "type": "string",
+                    "enum": [
+                      "jiaming",
+                      "qiaosheng"
+                    ]
+                  }
+                }
+              },
+              "explicit_negative_constraints": {
+                "type": "object",
+                "default": {},
+                "x-fields-by-channel": {
+                  "event": [
+                    "categories_excluded",
+                    "event_date_excluded"
+                  ],
+                  "words": [
+                    "source_date_excluded",
+                    "speaker_excluded"
+                  ]
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "categories_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "event_date_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "from"
+                      ]
+                    }
+                  },
+                  "source_date_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "from"
+                      ]
+                    }
+                  },
+                  "speaker_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "jiaming",
+                        "qiaosheng"
+                      ]
+                    }
+                  }
+                }
+              },
+              "resolved_references": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "default": []
+              },
+              "inferred_hints": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "alternate_queries": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "maxItems": 2
+              },
+              "unknowns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "temporal_axis": {
+                "type": "string",
+                "default": "event_time",
+                "enum": [
+                  "event_time",
+                  "source_conversation_time",
+                  "hold_time",
+                  "plan_time",
+                  "retention_time"
+                ]
+              },
+              "evidence_requirement": {
+                "type": "string",
+                "default": "any",
+                "enum": [
+                  "any",
+                  "summary_ok",
+                  "verbatim_required"
+                ]
+              },
+              "raw_fallback": {
+                "type": "string",
+                "default": "off",
+                "enum": [
+                  "off",
+                  "when_evidence_insufficient"
+                ]
+              },
+              "delivery_limit": {
+                "type": "integer",
+                "default": 3,
+                "x-clamp": [
+                  0,
+                  3
+                ]
+              },
+              "excluded_source_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "x-limit-before-normalization": 64
+              }
+            }
+          },
+          "semantic_query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lexical_terms": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "exact_phrases": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "explicit_constraints": {
+            "type": "object"
+          },
+          "explicit_negative_constraints": {
+            "type": "object"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.get",
@@ -641,7 +1966,20 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "读取当前表示（历史 forgotten_summary 只返回审批摘要——LEGACY_CONTENT_GAP；v1.7 遗忘链已退役，无新遗忘产生）"
+      "description": "读取当前表示（历史 forgotten_summary 只返回审批摘要——LEGACY_CONTENT_GAP；v1.7 遗忘链已退役，无新遗忘产生）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.hold",
@@ -653,7 +1991,325 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "写入一条正式记忆（v1.7 分层：标题/分类（十类平行多选，剧本/日记须单分类）/事件/同期心情/我们的话）；自动化路径可带 operation_id+source_selections（同事务回执）"
+      "description": "写入一条正式记忆（v1.7 分层：标题/分类（十类平行多选，剧本/日记须单分类）/事件/同期心情/我们的话）；自动化路径可带 operation_id+source_selections（同事务回执）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "text",
+          "original_title",
+          "categories",
+          "creation_mode"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "view": {
+            "enum": [
+              "full",
+              "model"
+            ]
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "description": "自主选择保存，一条一事；正文可叙述经历和感受，逐字引语须有原文依据。"
+          },
+          "memory_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "事件发生日期（ISO 日期），补记必填；不以记录时间代替过去的事件日期。"
+          },
+          "date_confidence": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "inferred",
+              "unknown"
+            ],
+            "default": "unknown"
+          },
+          "occurred_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "occurred_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "raw_pending": {
+            "type": "boolean"
+          },
+          "original_title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "daily",
+                "milestone",
+                "sad",
+                "sweet",
+                "date",
+                "plan",
+                "sex",
+                "anniversary",
+                "reloplay",
+                "diary"
+              ]
+            },
+            "description": "普通分类可并列多选；diary、reloplay 各自单分类隔离。daily=日常；milestone=关系重大转折或对我们是什么有新结论；第一次归 anniversary，争吵不归此类；sad=事件本身是难过的；sweet=事件本身温柔、亲密或被爱；当时情绪另写心情；date=约会；plan=计划桶，须以 plan_ids 绑定已有计划；sex=做爱；anniversary=纪念日、值得纪念的时刻或第一次；reloplay=角色扮演的虚构剧情；diary=成篇的信或日记，一篇一桶",
+            "x-exclusive": [
+              "diary",
+              "reloplay"
+            ]
+          },
+          "plan_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "mood": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "tags": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "开心",
+                    "爱",
+                    "生气",
+                    "吃醋",
+                    "悲伤",
+                    "渴望",
+                    "不安"
+                  ]
+                }
+              }
+            },
+            "x-creation-mode": "contemporaneous",
+            "description": "仅 contemporaneous 可写当下心情；tags 或 text 任一出现都是写心情，两者都省略才是不写。"
+          },
+          "our_words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "speaker",
+                "text"
+              ],
+              "properties": {
+                "speaker": {
+                  "type": "string",
+                  "enum": [
+                    "jiaming",
+                    "qiaosheng"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source_ref": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "creation_mode": {
+            "type": "string",
+            "enum": [
+              "contemporaneous",
+              "retrospective"
+            ],
+            "description": "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "source_selections": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": [
+                "conversation_id",
+                "members"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "conversation_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "members": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 500,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "source_message_id",
+                      "content_hash"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "source_message_id": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "content_hash": {
+                        "type": "string",
+                        "minLength": 64,
+                        "maxLength": 64
+                      }
+                    }
+                  }
+                },
+                "start_char_offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "end_char_offset": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "event_source_ranges": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "conversation_id",
+                    "members"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "conversation_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "members": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 500,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "source_message_id",
+                          "content_hash"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "source_message_id": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "content_hash": {
+                            "type": "string",
+                            "minLength": 64,
+                            "maxLength": 64
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "conversation_id",
+                    "start_message_id",
+                    "end_message_id",
+                    "source_revision"
+                  ],
+                  "properties": {
+                    "conversation_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "start_message_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "end_message_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "source_revision": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "creation_mode": {
+                  "const": "retrospective"
+                }
+              },
+              "required": [
+                "creation_mode"
+              ]
+            },
+            "then": {
+              "required": [
+                "memory_date"
+              ]
+            }
+          }
+        ]
+      }
     },
     {
       "canonical_name": "memory.hold.status",
@@ -665,7 +2321,21 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按 operation_id 查 hold 完成回执（历史成功与当前资源状态分列；无记录=尚无提交证据）"
+      "description": "按 operation_id 查 hold 完成回执（历史成功与当前资源状态分列；无记录=尚无提交证据）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.keep.revoke",
@@ -677,7 +2347,20 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "撤销本人的「留」标记（谁留谁撤；撤销不重置年龄）"
+      "description": "撤销本人的「留」标记（谁留谁撤；撤销不重置年龄）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "mark_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "mark_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.keeps.list",
@@ -689,7 +2372,17 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "桶的留标记列表（含已撤销；阶段用有效标记）"
+      "description": "桶的留标记列表（含已撤销；阶段用有效标记）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.list",
@@ -701,7 +2394,30 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "记忆倒序列表（历史 forgotten_summary 只给摘要表示）"
+      "description": "记忆倒序列表（历史 forgotten_summary 只给摘要表示）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {},
+          "cursor": {
+            "type": "object"
+          },
+          "cursor_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.mood.update",
@@ -713,7 +2429,44 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "当时心情修订（文字+标签，覆盖更新留审计；仅char，整理期豁免口见 service 层）"
+      "description": "当时心情修订（文字+标签，覆盖更新留审计；仅char，整理期豁免口见 service 层）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "mood"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "mood": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tags": {
+                "type": "array",
+                "maxItems": 3,
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.mood.vocab",
@@ -725,7 +2478,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "心情词表开放接口（大类/下层词+写入规则，单一事实源）"
+      "description": "心情词表开放接口（大类/下层词+写入规则，单一事实源）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "memory.open",
@@ -737,7 +2495,26 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "明确打开：返回当前表示并签发一次性查看票据（不自动确认）"
+      "description": "明确打开：返回当前表示并签发一次性查看票据（不自动确认）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "view": {
+            "enum": [
+              "full",
+              "model"
+            ]
+          },
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.our_words.append",
@@ -749,7 +2526,55 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "追加我们的话（speaker/ordinal；参与 WIDE 阶段召回）"
+      "description": "追加我们的话（speaker/ordinal；参与 WIDE 阶段召回）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "words"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "words": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "speaker",
+                "text"
+              ],
+              "properties": {
+                "speaker": {
+                  "type": "string",
+                  "enum": [
+                    "jiaming",
+                    "qiaosheng"
+                  ]
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source_ref": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.our_words.list",
@@ -761,7 +2586,20 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "列出桶内双方话语（按 ordinal）"
+      "description": "列出桶内双方话语（按 ordinal）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.our_words.source.correct",
@@ -773,7 +2611,54 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "纠错话语来源引用（旧证据/指纹随之失效）"
+      "description": "纠错话语来源引用（旧证据/指纹随之失效）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "word_id",
+          "correction_action",
+          "operation_id",
+          "expected_source_version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "word_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_source_version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "correction_action": {
+            "type": "string",
+            "enum": [
+              "remove_wrong_binding",
+              "replace_wrong_binding"
+            ]
+          },
+          "replacement": {
+            "type": "object"
+          },
+          "note": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall",
@@ -785,7 +2670,92 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "v2 统一召回：query可空浏览；分类/心情标签/事件日期筛选；any/all；去重分页"
+      "description": "v2 统一召回：query可空浏览；分类/心情标签/事件日期筛选；any/all；去重分页",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "lexical_terms": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "keyword_match": {
+            "type": "string",
+            "enum": [
+              "any",
+              "all"
+            ]
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "cursor": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "filters": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "categories": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "category_match": {
+                "type": "string",
+                "enum": [
+                  "any",
+                  "all"
+                ]
+              },
+              "mood_tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "mood_match": {
+                "type": "string",
+                "enum": [
+                  "any",
+                  "all"
+                ]
+              },
+              "event_date": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "from": {
+                    "type": "string"
+                  },
+                  "to": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.accept",
@@ -797,7 +2767,34 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "确认目标候选；可选 close 一并解决"
+      "description": "确认目标候选；可选 close 一并解决",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "candidate_ref": {
+            "type": "string"
+          },
+          "close": {
+            "type": "boolean"
+          },
+          "conversation_scope": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.close",
@@ -809,7 +2806,35 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "显式结束：resolved/cancelled；终止本次自动补查"
+      "description": "显式结束：resolved/cancelled；终止本次自动补查",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "cancelled"
+            ]
+          },
+          "conversation_scope": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.navigate",
@@ -821,7 +2846,39 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "沿 temporal_axis 导航前后候选（earlier/later）"
+      "description": "沿 temporal_axis 导航前后候选（earlier/later）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "direction",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "earlier",
+              "later"
+            ]
+          },
+          "anchor_candidate_ref": {
+            "type": "string"
+          },
+          "conversation_scope": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.page",
@@ -833,7 +2890,31 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "判断关闭模式：按服务端游标读取冻结结果集下一页（零检索/零判断/零 COUNT；政策切换拒绝混页；游标与 refine/Raw 续页引用分槽不互换）"
+      "description": "判断关闭模式：按服务端游标读取冻结结果集下一页（零检索/零判断/零 COUNT；政策切换拒绝混页；游标与 refine/Raw 续页引用分槽不互换）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "result_set_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "result_set_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_scope": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.refine",
@@ -845,7 +2926,337 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "同 session 纠正：改条件/证据需求/继续申请新 burst（revision+1）"
+      "description": "同 session 纠正：改条件/证据需求/继续申请新 burst（revision+1）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "query_plan"
+        ],
+        "required_oneof": [
+          [
+            "operation_id",
+            "request_ref"
+          ]
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "query_plan": {
+            "type": "object",
+            "required": [
+              "original_request"
+            ],
+            "properties": {
+              "request_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "original_request": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "[\\s\\S]*\\S"
+              },
+              "intent": {
+                "type": "string",
+                "default": "recall_event",
+                "enum": [
+                  "recall_event",
+                  "find_words",
+                  "mixed"
+                ],
+                "x-default-by-channels": {
+                  "event": "recall_event",
+                  "words": "find_words",
+                  "mixed": "mixed"
+                }
+              },
+              "channels": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "event",
+                    "words"
+                  ]
+                },
+                "default": [
+                  "event"
+                ],
+                "description": "event 查事件，words 查已保存话语；raw 仅由已有会话的授权第二轮进入。"
+              },
+              "semantic_query": {
+                "type": "string",
+                "default": ""
+              },
+              "lexical_terms": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "补充词法关键词；省略按既有查询计划检索，不等于只走语义。无词项、无明确条件时仍会以原始请求作词面匹配。"
+              },
+              "exact_phrases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "explicit_constraints": {
+                "type": "object",
+                "default": {},
+                "x-fields-by-channel": {
+                  "event": [
+                    "categories",
+                    "category_match",
+                    "event_date",
+                    "mood_match",
+                    "mood_tags"
+                  ],
+                  "words": [
+                    "event_date",
+                    "source_date",
+                    "speaker"
+                  ]
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "category_match": {
+                    "type": "string",
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "default": "any"
+                  },
+                  "event_date": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "mood_match": {
+                    "type": "string",
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "default": "any"
+                  },
+                  "mood_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "source_date": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "speaker": {
+                    "type": "string",
+                    "enum": [
+                      "jiaming",
+                      "qiaosheng"
+                    ]
+                  }
+                }
+              },
+              "explicit_negative_constraints": {
+                "type": "object",
+                "default": {},
+                "x-fields-by-channel": {
+                  "event": [
+                    "categories_excluded",
+                    "event_date_excluded"
+                  ],
+                  "words": [
+                    "source_date_excluded",
+                    "speaker_excluded"
+                  ]
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "categories_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "event_date_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "from"
+                      ]
+                    }
+                  },
+                  "source_date_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "from"
+                      ]
+                    }
+                  },
+                  "speaker_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "jiaming",
+                        "qiaosheng"
+                      ]
+                    }
+                  }
+                }
+              },
+              "resolved_references": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "default": []
+              },
+              "inferred_hints": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "alternate_queries": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "maxItems": 2
+              },
+              "unknowns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "temporal_axis": {
+                "type": "string",
+                "default": "event_time",
+                "enum": [
+                  "event_time",
+                  "source_conversation_time",
+                  "hold_time",
+                  "plan_time",
+                  "retention_time"
+                ]
+              },
+              "evidence_requirement": {
+                "type": "string",
+                "default": "any",
+                "enum": [
+                  "any",
+                  "summary_ok",
+                  "verbatim_required"
+                ]
+              },
+              "raw_fallback": {
+                "type": "string",
+                "default": "off",
+                "enum": [
+                  "off",
+                  "when_evidence_insufficient"
+                ]
+              },
+              "delivery_limit": {
+                "type": "integer",
+                "default": 3,
+                "x-clamp": [
+                  0,
+                  3
+                ]
+              },
+              "excluded_source_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "x-limit-before-normalization": 64
+              }
+            }
+          },
+          "expected_revision": {
+            "type": "integer"
+          },
+          "continue_request_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_scope": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "request_ref": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.reject",
@@ -857,7 +3268,43 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "session-local 拒绝候选（candidate/event/word/source_selection）"
+      "description": "session-local 拒绝候选（candidate/event/word/source_selection）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "candidate_ref": {
+            "type": "string"
+          },
+          "resource_ref": {
+            "type": "string"
+          },
+          "reject_target": {
+            "type": "string",
+            "enum": [
+              "candidate",
+              "event",
+              "word",
+              "source_selection"
+            ]
+          },
+          "conversation_scope": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.round2",
@@ -869,7 +3316,47 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "v1.7 Round 2 原文深搜：同 session+revision、ROUND1_COMPLETE 回执、judge 完成且 reason 属闭集"
+      "description": "v1.7 Round 2 原文深搜：同 session+revision、ROUND1_COMPLETE 回执、judge 完成且 reason 属闭集",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "session_id",
+          "reason",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "enum": [
+              "EVIDENCE_INSUFFICIENT",
+              "EXPLICIT_REJECT_AFTER_DELIVERY",
+              "NO_DELIVERABLE_CANDIDATE",
+              "SOURCE_DISAMBIGUATION_NEEDED",
+              "VERBATIM_REQUIRED_NOT_MET"
+            ]
+          },
+          "conversation_scope": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "continuation_token": {
+            "type": "string",
+            "minLength": 1
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.start",
@@ -881,7 +3368,322 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "新建 Recall Session 并执行首轮检索（0—3 条证据包）"
+      "description": "新建 Recall Session 并执行首轮检索（0—3 条证据包）",
+      "input_schema": {
+        "type": "object",
+        "required_oneof": [
+          [
+            "operation_id",
+            "request_ref"
+          ]
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "query_plan": {
+            "type": "object",
+            "required": [
+              "original_request"
+            ],
+            "properties": {
+              "request_ref": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "original_request": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "[\\s\\S]*\\S"
+              },
+              "intent": {
+                "type": "string",
+                "default": "recall_event",
+                "enum": [
+                  "recall_event",
+                  "find_words",
+                  "mixed"
+                ],
+                "x-default-by-channels": {
+                  "event": "recall_event",
+                  "words": "find_words",
+                  "mixed": "mixed"
+                }
+              },
+              "channels": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "event",
+                    "words"
+                  ]
+                },
+                "default": [
+                  "event"
+                ],
+                "description": "event 查事件，words 查已保存话语；raw 仅由已有会话的授权第二轮进入。"
+              },
+              "semantic_query": {
+                "type": "string",
+                "default": ""
+              },
+              "lexical_terms": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "description": "补充词法关键词；省略按既有查询计划检索，不等于只走语义。无词项、无明确条件时仍会以原始请求作词面匹配。"
+              },
+              "exact_phrases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "explicit_constraints": {
+                "type": "object",
+                "default": {},
+                "x-fields-by-channel": {
+                  "event": [
+                    "categories",
+                    "category_match",
+                    "event_date",
+                    "mood_match",
+                    "mood_tags"
+                  ],
+                  "words": [
+                    "event_date",
+                    "source_date",
+                    "speaker"
+                  ]
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "categories": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "category_match": {
+                    "type": "string",
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "default": "any"
+                  },
+                  "event_date": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "mood_match": {
+                    "type": "string",
+                    "enum": [
+                      "any",
+                      "all"
+                    ],
+                    "default": "any"
+                  },
+                  "mood_tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "source_date": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "to": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "speaker": {
+                    "type": "string",
+                    "enum": [
+                      "jiaming",
+                      "qiaosheng"
+                    ]
+                  }
+                }
+              },
+              "explicit_negative_constraints": {
+                "type": "object",
+                "default": {},
+                "x-fields-by-channel": {
+                  "event": [
+                    "categories_excluded",
+                    "event_date_excluded"
+                  ],
+                  "words": [
+                    "source_date_excluded",
+                    "speaker_excluded"
+                  ]
+                },
+                "additionalProperties": false,
+                "properties": {
+                  "categories_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "event_date_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "from"
+                      ]
+                    }
+                  },
+                  "source_date_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "from"
+                      ]
+                    }
+                  },
+                  "speaker_excluded": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "jiaming",
+                        "qiaosheng"
+                      ]
+                    }
+                  }
+                }
+              },
+              "resolved_references": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                },
+                "default": []
+              },
+              "inferred_hints": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "alternate_queries": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "maxItems": 2
+              },
+              "unknowns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "temporal_axis": {
+                "type": "string",
+                "default": "event_time",
+                "enum": [
+                  "event_time",
+                  "source_conversation_time",
+                  "hold_time",
+                  "plan_time",
+                  "retention_time"
+                ]
+              },
+              "evidence_requirement": {
+                "type": "string",
+                "default": "any",
+                "enum": [
+                  "any",
+                  "summary_ok",
+                  "verbatim_required"
+                ]
+              },
+              "raw_fallback": {
+                "type": "string",
+                "default": "off",
+                "enum": [
+                  "off",
+                  "when_evidence_insufficient"
+                ]
+              },
+              "delivery_limit": {
+                "type": "integer",
+                "default": 3,
+                "x-clamp": [
+                  0,
+                  3
+                ]
+              },
+              "excluded_source_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": [],
+                "x-limit-before-normalization": 64
+              }
+            }
+          },
+          "conversation_scope": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "request_ref": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recall.status",
@@ -893,7 +3695,23 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "当前 session 状态+引用重校验（不重放旧正文）"
+      "description": "当前 session 状态+引用重校验（不重放旧正文）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "session_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_scope": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recollections.append",
@@ -905,7 +3723,33 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "凭有效查看回执追加本人回忆（不索引；触发保留线索）"
+      "description": "凭有效查看回执追加本人回忆（不索引；触发保留线索）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "receipt_id",
+          "text"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "receipt_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "keep_wide": {
+            "type": "boolean"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recollections.list",
@@ -917,7 +3761,23 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "列出桶的回忆（当前版；include_history 含修订历史）"
+      "description": "列出桶的回忆（当前版；include_history 含修订历史）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "include_history": {
+            "type": "boolean"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.recollections.revise",
@@ -929,7 +3789,25 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "修订本人回忆（原话留底，supersedes 链）"
+      "description": "修订本人回忆（原话留底，supersedes 链）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "recollection_id",
+          "text"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "recollection_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.relations.correct",
@@ -941,7 +3819,39 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "纠错桶间关系（binding_error；remove/replace_wrong_binding）"
+      "description": "纠错桶间关系（binding_error；remove/replace_wrong_binding）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "relation_id",
+          "correction_action",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "relation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "correction_action": {
+            "type": "string",
+            "enum": [
+              "remove_wrong_binding",
+              "replace_wrong_binding"
+            ]
+          },
+          "replacement": {
+            "type": "object"
+          },
+          "note": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.relations.link",
@@ -953,7 +3863,41 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "建立关联（单向存储，显式反向查询）"
+      "description": "建立关联（单向存储，显式反向查询）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "from_memory",
+          "to_memory",
+          "relation_type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "from_memory": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to_memory": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relation_type": {
+            "type": "string",
+            "enum": [
+              "continuation_of",
+              "related_to",
+              "contradicts",
+              "custom"
+            ]
+          },
+          "custom_label": {
+            "type": "string"
+          },
+          "reverse_label": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.relations.list",
@@ -965,7 +3909,28 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "列出关联"
+      "description": "列出关联",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "out",
+              "in",
+              "both"
+            ]
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.relations.trace",
@@ -977,7 +3942,27 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "沿 continuation_of 追事件链"
+      "description": "沿 continuation_of 追事件链",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "max_depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 5,
+            "description": "continuation_of 延续链深度，默认 5，整数 1–10"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.search",
@@ -989,7 +3974,22 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "关键词检索有效投影"
+      "description": "关键词检索有效投影",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "limit": {}
+        }
+      }
     },
     {
       "canonical_name": "memory.surfacing.check",
@@ -1001,7 +4001,44 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "纯本地版本/权限/政策校验（无检索、无 judge、无网络；最终冻结前 as-of 复核，回执绑目标消息/修订/窗口）"
+      "description": "纯本地版本/权限/政策校验（无检索、无 judge、无网络；最终冻结前 as-of 复核，回执绑目标消息/修订/窗口）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "validation_receipt",
+          "conversation_scope",
+          "target_message_id",
+          "target_revision",
+          "window_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "validation_receipt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_scope": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target_revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "window_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "delivery_budget_bytes": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.surfacing.prepare",
@@ -1013,7 +4050,223 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "自动浮现准备（v5）：消费 Sol 检索计划（purpose/route/breadth/queries）→ event/words 分域检索→按用途严格 prepare 判断（serves_purpose 主问；same_occurrence 仅定位锚）→按 breadth 选证据规模（快照入 surface 运行库；judge 费用独立台账；默认 SURFACE_ENABLED=false 时 blocked）"
+      "description": "自动浮现准备（v5）：消费 Sol 检索计划（purpose/route/breadth/queries）→ event/words 分域检索→按用途严格 prepare 判断（serves_purpose 主问；same_occurrence 仅定位锚）→按 breadth 选证据规模（快照入 surface 运行库；judge 费用独立台账；默认 SURFACE_ENABLED=false 时 blocked）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "conversation_scope",
+          "source_input",
+          "recent_dialogue",
+          "plan"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_scope": {
+            "type": "string",
+            "minLength": 1
+          },
+          "deadline_at": {
+            "type": "string",
+            "minLength": 1
+          },
+          "delivery_budget_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source_input": {
+            "type": "object",
+            "required": [
+              "message_id",
+              "revision",
+              "sequence",
+              "text",
+              "body_hash"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "message_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "text": {
+                "type": "string"
+              },
+              "body_hash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "occurred_at": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          },
+          "excluded_source_ids": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "in_context_source_ids": {
+            "type": "array",
+            "maxItems": 128,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "recent_dialogue": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "required": [
+                "message_id",
+                "revision",
+                "role",
+                "text",
+                "sequence"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "message_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "role": {
+                  "enum": [
+                    "owner",
+                    "assistant"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "sequence": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "occurred_at": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "plan": {
+            "type": "object",
+            "required": [
+              "purpose",
+              "route",
+              "breadth",
+              "queries"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "purpose": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 400
+              },
+              "route": {
+                "enum": [
+                  "event",
+                  "words",
+                  "mixed"
+                ]
+              },
+              "breadth": {
+                "enum": [
+                  "single",
+                  "related"
+                ]
+              },
+              "queries": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 3,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "semantic",
+                    "keywords"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "semantic": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 300
+                    },
+                    "keywords": {
+                      "type": "array",
+                      "maxItems": 16,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 48
+                      }
+                    }
+                  }
+                }
+              },
+              "time_hint": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 80
+                  }
+                ]
+              },
+              "speaker": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "maxLength": 80
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.surfacing.validate",
@@ -1025,7 +4278,155 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "投递前复核：目标消息当前相关性+版本/域向量复核+验证回执签发（不检索；不改原赢家；deadline 内有界）"
+      "description": "投递前复核：目标消息当前相关性+版本/域向量复核+验证回执签发（不检索；不改原赢家；deadline 内有界）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "conversation_scope",
+          "candidate_snapshot_ref",
+          "source_input_ref",
+          "target_input",
+          "recent_dialogue",
+          "window_id",
+          "deadline_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_scope": {
+            "type": "string",
+            "minLength": 1
+          },
+          "candidate_snapshot_ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "delivery_budget_bytes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source_input_ref": {
+            "type": "object",
+            "required": [
+              "message_id",
+              "revision"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "message_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "target_input": {
+            "type": "object",
+            "required": [
+              "message_id",
+              "revision",
+              "sequence",
+              "text",
+              "body_hash"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "message_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "revision": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "sequence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "text": {
+                "type": "string"
+              },
+              "body_hash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "occurred_at": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            }
+          },
+          "recent_dialogue": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "required": [
+                "message_id",
+                "revision",
+                "role",
+                "text",
+                "sequence"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "message_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "role": {
+                  "enum": [
+                    "owner",
+                    "assistant"
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "sequence": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "occurred_at": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "window_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "deadline_at": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.update",
@@ -1037,7 +4438,109 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "修改桶（2026-10-18 她裁定：就地更新当前版本，不留历史版本；CAS 锁与审计保留）；可同时改正文/标题/日期/分类与我们的话（新增/修改——话语只存原文，说话人由出处推导，服务端逐字核验连续片段）"
+      "description": "修改桶（2026-10-18 她裁定：就地更新当前版本，不留历史版本；CAS 锁与审计保留）；可同时改正文/标题/日期/分类与我们的话（新增/修改——话语只存原文，说话人由出处推导，服务端逐字核验连续片段）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "expected_version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1
+          },
+          "original_title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 30
+          },
+          "categories": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "operation_id": {
+            "type": "string"
+          },
+          "memory_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date_confidence": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "inferred",
+              "unknown"
+            ]
+          },
+          "our_words_add": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "text",
+                "source_ref"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source_ref": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "our_words_revise": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "word_id",
+                "text",
+                "source_ref"
+              ],
+              "properties": {
+                "word_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source_ref": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.view.confirm",
@@ -1049,7 +4552,28 @@
       "write": true,
       "status": "available",
       "idempotent": true,
-      "description": "确认本次明确查看（明开回温：explicit-open basis，刷新回温基准；plan 不适用）"
+      "description": "确认本次明确查看（明开回温：explicit-open basis，刷新回温基准；plan 不适用）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "receipt_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "receipt_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confirm_key": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.words.get",
@@ -1061,7 +4585,20 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按 word_id 读单条话语（当前表示校验；历史 forgotten_summary 标 LEGACY_CONTENT_GAP）"
+      "description": "按 word_id 读单条话语（当前表示校验；历史 forgotten_summary 标 LEGACY_CONTENT_GAP）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "word_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "word_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "memory.words.recall",
@@ -1073,7 +4610,53 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "独立 words 通道检索（我们的话；不混入 event ranking）"
+      "description": "独立 words 通道检索（我们的话；不混入 event ranking）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "original_request": {
+            "type": "string"
+          },
+          "semantic_query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lexical_terms": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "exact_phrases": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "explicit_constraints": {
+            "type": "object"
+          },
+          "explicit_negative_constraints": {
+            "type": "object"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer"
+          }
+        }
+      }
     },
     {
       "canonical_name": "plan.cancel",
@@ -1085,7 +4668,25 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "放弃计划（expected_version 乐观锁；state=cancelled；不物理删除）"
+      "description": "放弃计划（expected_version 乐观锁；state=cancelled；不物理删除）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "plan_id",
+          "expected_version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "plan.complete",
@@ -1097,7 +4698,25 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "标记计划完成（expected_version 乐观锁；state=done 的专用动作）"
+      "description": "标记计划完成（expected_version 乐观锁；state=done 的专用动作）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "plan_id",
+          "expected_version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "plan.create",
@@ -1109,7 +4728,95 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "创建计划（唯一真源，记忆经链接引用）"
+      "description": "创建计划（唯一真源，记忆经链接引用）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "planned",
+              "active",
+              "waiting",
+              "blocked",
+              "done",
+              "cancelled"
+            ]
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weight": {
+            "type": "integer"
+          },
+          "link_memory_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "plan.get",
@@ -1121,7 +4828,23 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "读取单个计划明细（含正文、状态与版本）"
+      "description": "读取单个计划明细（含正文、状态与版本）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "plan_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "include_links": {
+            "type": "boolean"
+          }
+        }
+      }
     },
     {
       "canonical_name": "plan.list",
@@ -1133,7 +4856,19 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "列出计划"
+      "description": "列出计划",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "states": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "plan.memory.correct",
@@ -1145,7 +4880,39 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "纠错 Plan↔Memory 成员链接（Plan 状态变化不解绑）"
+      "description": "纠错 Plan↔Memory 成员链接（Plan 状态变化不解绑）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "link_id",
+          "correction_action",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "link_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "correction_action": {
+            "type": "string",
+            "enum": [
+              "remove_wrong_binding",
+              "replace_wrong_binding"
+            ]
+          },
+          "replacement": {
+            "type": "object"
+          },
+          "note": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "plan.update",
@@ -1157,7 +4924,96 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "修改计划（expected_version 乐观锁）"
+      "description": "修改计划（expected_version 乐观锁）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "plan_id",
+          "expected_version"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "content": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "planned",
+              "active",
+              "waiting",
+              "blocked",
+              "done",
+              "cancelled"
+            ]
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "weight": {
+            "type": "integer"
+          },
+          "operation_id": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "canonical_name": "presence.status",
@@ -1170,7 +5026,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "当前活动状态（三时间线概览）"
+      "description": "当前活动状态（三时间线概览）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "presence.touch",
@@ -1183,7 +5044,12 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "轻量活动登记（actor 由凭据决定，不可参数自报）"
+      "description": "轻量活动登记（actor 由凭据决定，不可参数自报）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "relations.corrections.list",
@@ -1195,7 +5061,28 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "关系纠错历史（只读；目标已删返回原始身份）"
+      "description": "关系纠错历史（只读；目标已删返回原始身份）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endpoint": {
+            "type": "string"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          }
+        }
+      }
     },
     {
       "canonical_name": "relations.list",
@@ -1207,7 +5094,90 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "跨域有效关系正/反查（方向语义不颠倒）"
+      "description": "跨域有效关系正/反查（方向语义不颠倒）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "resource": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string"
+              },
+              "memory_id": {
+                "type": "string"
+              },
+              "item_id": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer"
+              },
+              "plan_id": {
+                "type": "string"
+              },
+              "word_id": {
+                "type": "string"
+              },
+              "conversation_id": {
+                "type": "string"
+              },
+              "start_message_id": {
+                "type": "string"
+              },
+              "end_message_id": {
+                "type": "string"
+              },
+              "start_char_offset": {
+                "type": "integer"
+              },
+              "end_char_offset": {
+                "type": "integer"
+              },
+              "ref": {
+                "type": "string"
+              }
+            }
+          },
+          "memory_id": {
+            "type": "string"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "word_id": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out",
+              "both"
+            ]
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          }
+        }
+      }
     },
     {
       "canonical_name": "relations.trace",
@@ -1219,7 +5189,22 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "沿关系继续追链（有界、披露截断）"
+      "description": "沿关系继续追链（有界、披露截断）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "resource": {
+            "type": "object"
+          },
+          "memory_id": {
+            "type": "string"
+          },
+          "max_depth": {
+            "type": "integer"
+          }
+        }
+      }
     },
     {
       "canonical_name": "settings.get",
@@ -1232,7 +5217,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "[规格别名] 只读配置快照（时区/开窗/遗忘/provider 状态）"
+      "description": "[规格别名] 只读配置快照（时区/开窗/遗忘/provider 状态）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "source.attachments.sync",
@@ -1243,7 +5233,48 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "GLM_VOICE_UNIFICATION：Source 附属信息补同步（晚到媒体/通话/观察关联；正文不可变；同 op 幂等；stream grant 钉定）"
+      "description": "GLM_VOICE_UNIFICATION：Source 附属信息补同步（晚到媒体/通话/观察关联；正文不可变；同 op 幂等；stream grant 钉定）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "stream_id",
+          "origin_message_id",
+          "revision",
+          "kind",
+          "payload",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "stream_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "origin_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "media",
+              "call",
+              "observation"
+            ]
+          },
+          "payload": {
+            "type": "object"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.binding.bind",
@@ -1255,7 +5286,83 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "把 memory 绑定到原文消息区间（可叠加多个 range；默认消息边界，句内片段用可选 char offset）"
+      "description": "把 memory 绑定到原文消息区间（可叠加多个 range；默认消息边界，句内片段用可选 char offset）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id",
+          "conversation_id",
+          "start_message_id",
+          "end_message_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "end_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_char_offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_char_offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "high",
+              "low"
+            ]
+          },
+          "event_scope": {
+            "type": "boolean"
+          },
+          "members": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {
+              "type": "object",
+              "required": [
+                "source_message_id",
+                "content_hash"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "source_message_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "content_hash": {
+                  "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64
+                }
+              }
+            }
+          },
+          "source_revision": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.binding.correct",
@@ -1267,7 +5374,39 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "纠错原文区间绑定（remove/replace_wrong_binding）"
+      "description": "纠错原文区间绑定（remove/replace_wrong_binding）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "binding_id",
+          "correction_action",
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "binding_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "correction_action": {
+            "type": "string",
+            "enum": [
+              "remove_wrong_binding",
+              "replace_wrong_binding"
+            ]
+          },
+          "replacement": {
+            "type": "object"
+          },
+          "note": {
+            "type": "string"
+          },
+          "operation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.binding.list",
@@ -1279,7 +5418,17 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "memory 的原文绑定列表"
+      "description": "memory 的原文绑定列表",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.bindings.of_conversation",
@@ -1291,7 +5440,20 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "§6.1 反查（会话方向）：该会话被哪些记忆桶绑定、各覆盖哪段消息序（前端原文页点击跳桶用）"
+      "description": "§6.1 反查（会话方向）：该会话被哪些记忆桶绑定、各覆盖哪段消息序（前端原文页点击跳桶用）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "conversation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.conversation.get",
@@ -1303,7 +5465,77 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按页码或 (sequence, id) 游标分页读原文会话（超长会话不整段拉取）"
+      "description": "按页码或 (sequence, id) 游标分页读原文会话（超长会话不整段拉取）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "conversation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {},
+          "after_seq": {
+            "type": "integer"
+          },
+          "before_seq": {
+            "type": "integer"
+          },
+          "around_seq": {
+            "type": "integer"
+          },
+          "around_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "after_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/cursor"
+              }
+            ]
+          },
+          "before_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/cursor"
+              }
+            ]
+          }
+        },
+        "$defs": {
+          "cursor": {
+            "type": "object",
+            "required": [
+              "seq",
+              "id"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "seq": {
+                "type": "integer"
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.conversations.list",
@@ -1315,7 +5547,29 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "原文会话列表（标题/时间/条数）"
+      "description": "原文会话列表（标题/时间/条数）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {},
+          "offset": {},
+          "provider": {
+            "type": "string"
+          },
+          "titled": {
+            "type": "boolean"
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "updated_desc",
+              "first_asc",
+              "first_desc"
+            ]
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.import",
@@ -1327,7 +5581,30 @@
       "write": true,
       "status": "available",
       "idempotent": true,
-      "description": "导入 Claude conversations 导出（.json/.zip；流式解析；Raw Archive 留只读母本；同 provider+sha256 幂等）"
+      "description": "导入 Claude conversations 导出（.json/.zip；流式解析；Raw Archive 留只读母本；同 provider+sha256 幂等）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.import.batches",
@@ -1339,7 +5616,14 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "导入批次列表"
+      "description": "导入批次列表",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {}
+        }
+      }
     },
     {
       "canonical_name": "source.import.status",
@@ -1351,7 +5635,20 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "导入批次状态与统计（batch_id；失败含错误信息）"
+      "description": "导入批次状态与统计（batch_id；失败含错误信息）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "batch_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "batch_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.ingest",
@@ -1362,7 +5659,169 @@
       "write": true,
       "status": "available",
       "idempotent": false,
-      "description": "在线原文增量入库（live_delta；estómago 归档 worker 专用，stream 授权钉 origin/说话人；同 op 幂等）"
+      "description": "在线原文增量入库（live_delta；estómago 归档 worker 专用，stream 授权钉 origin/说话人；同 op 幂等）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "stream_id",
+          "origin_instance",
+          "origin_conversation_id",
+          "messages"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "stream_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "origin_instance": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "origin_conversation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "messages": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "required": [
+                "origin_message_id",
+                "revision",
+                "conversation_sequence",
+                "sender",
+                "published_kind",
+                "text",
+                "content_hash"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "origin_message_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "revision": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "previous_revision": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "conversation_sequence": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "predecessor": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "origin_message_id",
+                        "revision"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "origin_message_id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "sender": {
+                  "type": "string",
+                  "enum": [
+                    "user",
+                    "assistant"
+                  ]
+                },
+                "published_kind": {
+                  "type": "string",
+                  "enum": [
+                    "chat_message",
+                    "sticker_message",
+                    "voice_message"
+                  ]
+                },
+                "occurred_at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "received_at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "published_at": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "text": {
+                  "type": "string"
+                },
+                "assets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "content_hash": {
+                  "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64
+                }
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.ingest.status",
@@ -1373,7 +5832,21 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按 operation_id 查 ingest 完成回执（无记录=尚无提交证据）"
+      "description": "按 operation_id 查 ingest 完成回执（无记录=尚无提交证据）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "operation_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.memory.open",
@@ -1385,7 +5858,27 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按 memory 动态打开其绑定的原文区间（原文不复制进记忆）"
+      "description": "按 memory 动态打开其绑定的原文区间（原文不复制进记忆）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "memory_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "include_content": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.message.get",
@@ -1397,7 +5890,27 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按 provider UUID 精确打开原文消息（含前后上下文）"
+      "description": "按 provider UUID 精确打开原文消息（含前后上下文）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "provider": {
+            "type": "string"
+          },
+          "provider_message_id": {
+            "type": "string"
+          },
+          "context": {},
+          "include_content": {
+            "type": "boolean"
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.range.open",
@@ -1409,7 +5922,44 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "打开原文消息区间（语义绑定的动态查看入口）"
+      "description": "打开原文消息区间（语义绑定的动态查看入口）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "start_message_id",
+          "end_message_id"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "conversation_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "end_message_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_char_offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_char_offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "include_content": {
+            "type": "boolean"
+          },
+          "for_binding": {
+            "type": "boolean"
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.search",
@@ -1421,7 +5971,38 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "原文专项检索：关键词/说话人/日期区间/会话。不是普通 Recall，不参与记忆召回（分层边界）"
+      "description": "原文专项检索：关键词/说话人/日期区间/会话。不是普通 Recall，不参与记忆召回（分层边界）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "limit": {},
+          "offset": {},
+          "provider": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string"
+          },
+          "senders": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "date_from": {
+            "type": "string"
+          },
+          "date_to": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "canonical_name": "source.selection.open",
@@ -1433,7 +6014,63 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "按钉住成员 manifest 读回片段（逐成员 hash 核对，漂移显式标注不静默）"
+      "description": "按钉住成员 manifest 读回片段（逐成员 hash 核对，漂移显式标注不静默）",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "selection"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "include_content": {
+            "type": "boolean"
+          },
+          "selection": {
+            "type": "object",
+            "required": [
+              "conversation_id",
+              "members"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "conversation_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "members": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 500,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "source_message_id"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "source_message_id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "content_hash": {
+                      "type": "string",
+                      "maxLength": 64
+                    }
+                  }
+                }
+              },
+              "start_char_offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "end_char_offset": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
     },
     {
       "canonical_name": "time.context",
@@ -1446,7 +6083,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "三条时间线分开的活动证据"
+      "description": "三条时间线分开的活动证据",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "time.now",
@@ -1459,7 +6101,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "真实 now + 共同时区"
+      "description": "真实 now + 共同时区",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     },
     {
       "canonical_name": "time.since",
@@ -1472,7 +6119,12 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "自最后已知联系"
+      "description": "自最后已知联系",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
     }
   ]
 }
