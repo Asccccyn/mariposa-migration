@@ -723,11 +723,20 @@ def _i_item_get(principal: Principal, a: dict) -> dict:
     return i_svc.item_get(str(a.get("item_id", "")))
 
 
+def _optional_op_id(a: dict) -> str | None:
+    """P4（20261106）：body operation_id（E 派生稳定身份）——缺省 None=旧行为。"""
+    op = a.get("operation_id")
+    return op if isinstance(op, str) and op else None
+
+
 def _i_item_create(principal: Principal, a: dict) -> dict:
     from ..identity_i import service as i_svc
+    # P4（四仓审计 20261106，T01/T03）：E 派生的稳定操作身份——领域事务内
+    # 查重/回执（同 key 同参=重放；同 key 异参=冲突），提交丢响应重试不重复建 I
     return i_svc.item_create(
         principal.principal_id, str(a.get("content", "")),
-        a.get("change_reason"), a.get("relations"))
+        a.get("change_reason"), a.get("relations"),
+        operation_id=_optional_op_id(a))
 
 
 def _i_item_revise(principal: Principal, a: dict) -> dict:
@@ -737,7 +746,7 @@ def _i_item_revise(principal: Principal, a: dict) -> dict:
         str(a.get("content", "")),
         _int_arg(a, "expected_revision", 0, 0, 1 << 31),
         a.get("change_reason"), a.get("informed_by_revision"),
-        a.get("relations"))
+        a.get("relations"), operation_id=_optional_op_id(a))
 
 
 def _i_item_restore(principal: Principal, a: dict) -> dict:
@@ -746,7 +755,7 @@ def _i_item_restore(principal: Principal, a: dict) -> dict:
         principal.principal_id, str(a.get("item_id", "")),
         _int_arg(a, "restore_revision", 0, 0, 1 << 31),
         _int_arg(a, "expected_revision", 0, 0, 1 << 31),
-        a.get("change_reason"), a.get("relations"))
+        a.get("change_reason"), a.get("relations"), operation_id=_optional_op_id(a))
 
 
 def _i_item_history(principal: Principal, a: dict) -> dict:

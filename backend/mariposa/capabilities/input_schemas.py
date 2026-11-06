@@ -1036,6 +1036,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "additionalProperties": False,
         "properties": {
             "content": {"type": "string", "minLength": 1},
+            "operation_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "change_reason": {"type": "string"},
             "relations": {"type": "array", "items": {
                 "type": "object", "required": ["memory_id", "relation_type"],
@@ -1056,6 +1057,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "additionalProperties": False,
         "properties": {
             "item_id": {"type": "string", "minLength": 1},
+            "operation_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "content": {"type": "string", "minLength": 1},
             "expected_revision": {"type": "integer", "minimum": 1},
             "change_reason": {"type": "string"},
@@ -1079,6 +1081,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "additionalProperties": False,
         "properties": {
             "item_id": {"type": "string", "minLength": 1},
+            "operation_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "restore_revision": {"type": "integer", "minimum": 1},
             "expected_revision": {"type": "integer", "minimum": 1},
             "change_reason": {"type": "string"},

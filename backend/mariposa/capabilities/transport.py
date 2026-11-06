@@ -185,7 +185,10 @@ _DOMAIN_IDEMPOTENT_CAPS = frozenset({
     "plan.memory.correct",
     # WP2（迁移 31，2026-10-05）：宿主自动化 hold 带 operation_id 时走
     # atomic_write——业务提交与完成回执同事务，t 层崩溃按领域回执恢复
-    "memory.hold"})
+    "memory.hold",
+    # P4（四仓审计 20261106）：I 写链稳定身份——领域事务同提交回执，
+    # 提交丢响应/崩溃按领域回执恢复（identity_i.service 同口径归一化）
+    "i.item.create", "i.item.revise", "i.item.restore"})
 
 #: MEM-07（2026-10-04 二批）：各能力的领域归一化 payload 构造——
 #: 崩溃恢复必须比对领域 payload 身份，不得把另一项操作的结果缓存
@@ -229,6 +232,24 @@ _DOMAIN_PAYLOAD_BUILDERS = {
     # （改 handler 时同步改这里——MEM-07 同款纪律）。operation_id 是
     # 键本身，不进 payload
     "memory.hold": lambda a: hold_domain_payload(a),
+    # P4（20261106）：与 identity_i.service 传给 atomic_write 的 payload 同口径
+    "i.item.create": lambda a: {"action": "create",
+        "content": (a.get("content") or ""),
+        "change_reason": a.get("change_reason"),
+        "relations": a.get("relations")},
+    "i.item.revise": lambda a: {"action": "revise",
+        "item_id": a.get("item_id"),
+        "content": (a.get("content") or ""),
+        "expected_revision": a.get("expected_revision"),
+        "change_reason": a.get("change_reason"),
+        "informed_by_revision": a.get("informed_by_revision"),
+        "relations": a.get("relations")},
+    "i.item.restore": lambda a: {"action": "restore",
+        "item_id": a.get("item_id"),
+        "restore_revision": a.get("restore_revision"),
+        "expected_revision": a.get("expected_revision"),
+        "change_reason": a.get("change_reason"),
+        "relations": a.get("relations")},
 }
 
 

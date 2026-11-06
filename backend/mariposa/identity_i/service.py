@@ -15,6 +15,13 @@ from datetime import datetime, timezone
 from .. import audit, db
 from ..errors import Forbidden, NotFound, VersionConflict
 from ..memory.service import canonical_hash
+from ..relations.corrections import atomic_write
+
+
+def _i_identity_payload(action: str, **fields) -> dict:
+    """P4（四仓审计 20261106）：I 写链操作身份载荷——与 transport 层
+    _DOMAIN_PAYLOAD_BUILDERS 同口径（改这里同步改那里）。"""
+    return {"action": action, **fields}
 
 DOC_ID = "i_main"
 _RELATION_TYPES = {'changed_because_of', 'clarified_by', 'informed_by', 'related_to'}
@@ -304,15 +311,21 @@ def item_get(item_id: str) -> dict:
 
 def item_create(principal_id: str, content: str,
                 change_reason: str | None = None,
-                relations: list[dict] | None = None) -> dict:
-    """新增是一条全新的 I_ITEM，不伪装成既有条目的修改。"""
+                relations: list[dict] | None = None,
+                operation_id: str | None = None) -> dict:
+    """新增是一条全新的 I_ITEM，不伪装成既有条目的修改。
+
+    P4（四仓审计 20261106，T01/T03）：带 operation_id 时走领域原子幂等——
+    回执/条目/关系/文档版本同一事务提交；同 key 同参=重放原结果（提交丢响应
+    重试不重复建 I），同 key 异参=结构化冲突，失败零痕迹。
+    """
     _require_jiaming(principal_id)
     text = _require_content(content)
-    item_id = f"i_{uuid.uuid4().hex[:10]}"
-    now = _now()
-    with db.formal() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+
+    def _tx(conn) -> dict:
+        item_id = f"i_{uuid.uuid4().hex[:10]}"
+        now = _now()
+        if True:
             safe_relations = _validate_relations(conn, relations)
             position = conn.execute(
                 "SELECT COALESCE(MAX(position), -1) + 1 AS p FROM i_items"
@@ -333,17 +346,30 @@ def item_create(principal_id: str, content: str,
                  canonical_hash(payload), now))
             _insert_relations(conn, item_id, 1, safe_relations, now)
             doc_version = _append_document_snapshot(conn, principal_id, now)
-            audit.record(
-                conn, "i.item.created", principal_id,
-                resource_id=item_id, resource_version=1,
-                payload={"doc_version": doc_version,
-                         "relation_count": len(safe_relations)})
+        audit.record(
+            conn, "i.item.created", principal_id,
+            resource_id=item_id, resource_version=1,
+            payload={"doc_version": doc_version,
+                     "relation_count": len(safe_relations)})
+        return {"item_id": item_id, "revision": 1,
+                "doc_version": doc_version, "has_history": False}
+
+    if operation_id:
+        return atomic_write(
+            principal_id, "i.item.create", operation_id,
+            _i_identity_payload("create", content=text,
+                                change_reason=change_reason,
+                                relations=relations),
+            _tx)
+    with db.formal() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            out = _tx(conn)
             conn.execute("COMMIT")
+            return out
         except Exception:
             conn.execute("ROLLBACK")
             raise
-    return {"item_id": item_id, "revision": 1,
-            "doc_version": doc_version, "has_history": False}
 
 
 def item_history(item_id: str) -> dict:
@@ -368,14 +394,19 @@ def item_history(item_id: str) -> dict:
 def item_revise(principal_id: str, item_id: str, content: str,
                 expected_revision: int, change_reason: str | None = None,
                 informed_by_revision: int | None = None,
-                relations: list[dict] | None = None) -> dict:
-    """修改当前 I：生成新 revision，可注明由某个旧 revision 重新启发。"""
+                relations: list[dict] | None = None,
+                operation_id: str | None = None) -> dict:
+    """修改当前 I：生成新 revision，可注明由某个旧 revision 重新启发。
+
+    P4（四仓审计 20261106）：operation_id 同 create——同事务回执，重放原结果；
+    新操作照旧走 CAS（expected_revision 拒绝旧版本并发写）。
+    """
     _require_jiaming(principal_id)
     text = _require_content(content)
-    now = _now()
-    with db.formal() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+
+    def _tx(conn) -> dict:
+        now = _now()
+        if True:
             item = _item_row(conn, item_id)
             current = int(item["current_revision"])
             if current != int(expected_revision):
@@ -412,30 +443,50 @@ def item_revise(principal_id: str, item_id: str, content: str,
                 "UPDATE i_items SET current_revision=?, updated_at=?"
                 " WHERE item_id=?", (new_revision, now, item_id))
             doc_version = _append_document_snapshot(conn, principal_id, now)
-            audit.record(
-                conn, "i.item.revised", principal_id,
-                resource_id=item_id, resource_version=new_revision,
-                payload={"based_on_revision": current,
-                         "informed_by_revision": informed,
-                         "doc_version": doc_version,
-                         "relation_count": len(safe_relations)})
+        audit.record(
+            conn, "i.item.revised", principal_id,
+            resource_id=item_id, resource_version=new_revision,
+            payload={"based_on_revision": current,
+                     "informed_by_revision": informed,
+                     "doc_version": doc_version,
+                     "relation_count": len(safe_relations)})
+        return {"item_id": item_id, "revision": new_revision,
+                "doc_version": doc_version, "has_history": True}
+
+    if operation_id:
+        return atomic_write(
+            principal_id, "i.item.revise", operation_id,
+            _i_identity_payload(
+                "revise", item_id=item_id, content=text,
+                expected_revision=expected_revision,
+                change_reason=change_reason,
+                informed_by_revision=informed_by_revision,
+                relations=relations),
+            _tx)
+    with db.formal() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            out = _tx(conn)
             conn.execute("COMMIT")
+            return out
         except Exception:
             conn.execute("ROLLBACK")
             raise
-    return {"item_id": item_id, "revision": new_revision,
-            "doc_version": doc_version, "has_history": True}
 
 
 def item_restore(principal_id: str, item_id: str, restore_revision: int,
                  expected_revision: int, change_reason: str | None = None,
-                 relations: list[dict] | None = None) -> dict:
-    """重新认可旧 I：复制旧内容成为一个新的当前 revision。"""
+                 relations: list[dict] | None = None,
+                 operation_id: str | None = None) -> dict:
+    """重新认可旧 I：复制旧内容成为一个新的当前 revision。
+
+    P4（四仓审计 20261106）：operation_id 同 create——同事务回执，重放原结果。
+    """
     _require_jiaming(principal_id)
-    now = _now()
-    with db.formal() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
+
+    def _tx(conn) -> dict:
+        now = _now()
+        if True:
             item = _item_row(conn, item_id)
             current = int(item["current_revision"])
             if current != int(expected_revision):
@@ -470,20 +521,36 @@ def item_restore(principal_id: str, item_id: str, restore_revision: int,
                 "UPDATE i_items SET current_revision=?, updated_at=?"
                 " WHERE item_id=?", (new_revision, now, item_id))
             doc_version = _append_document_snapshot(conn, principal_id, now)
-            audit.record(
-                conn, "i.item.restored", principal_id,
-                resource_id=item_id, resource_version=new_revision,
-                payload={"based_on_revision": current,
-                         "restored_from_revision": target_no,
-                         "doc_version": doc_version,
-                         "relation_count": len(safe_relations)})
+        audit.record(
+            conn, "i.item.restored", principal_id,
+            resource_id=item_id, resource_version=new_revision,
+            payload={"based_on_revision": current,
+                     "restored_from_revision": target_no,
+                     "doc_version": doc_version,
+                     "relation_count": len(safe_relations)})
+        return {"item_id": item_id, "revision": new_revision,
+                "restored_from_revision": target_no,
+                "doc_version": doc_version, "has_history": True}
+
+    if operation_id:
+        return atomic_write(
+            principal_id, "i.item.restore", operation_id,
+            _i_identity_payload(
+                "restore", item_id=item_id,
+                restore_revision=restore_revision,
+                expected_revision=expected_revision,
+                change_reason=change_reason,
+                relations=relations),
+            _tx)
+    with db.formal() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            out = _tx(conn)
             conn.execute("COMMIT")
+            return out
         except Exception:
             conn.execute("ROLLBACK")
             raise
-    return {"item_id": item_id, "revision": new_revision,
-            "restored_from_revision": target_no,
-            "doc_version": doc_version, "has_history": True}
 
 
 def suggest(principal_id: str, content: str) -> dict:
