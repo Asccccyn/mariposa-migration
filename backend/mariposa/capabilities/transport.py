@@ -19,6 +19,7 @@ from ..errors import (Busy, Forbidden, IdempotencyConflict,
 
 
 from ..identity import Principal
+from ..identity_i import service as identity_i
 from ..memory import service as memory
 from ..recall import store as recall_store
 
@@ -232,24 +233,13 @@ _DOMAIN_PAYLOAD_BUILDERS = {
     # （改 handler 时同步改这里——MEM-07 同款纪律）。operation_id 是
     # 键本身，不进 payload
     "memory.hold": lambda a: hold_domain_payload(a),
-    # P4（20261106）：与 identity_i.service 传给 atomic_write 的 payload 同口径
-    "i.item.create": lambda a: {"action": "create",
-        "content": (a.get("content") or ""),
-        "change_reason": a.get("change_reason"),
-        "relations": a.get("relations")},
-    "i.item.revise": lambda a: {"action": "revise",
-        "item_id": a.get("item_id"),
-        "content": (a.get("content") or ""),
-        "expected_revision": a.get("expected_revision"),
-        "change_reason": a.get("change_reason"),
-        "informed_by_revision": a.get("informed_by_revision"),
-        "relations": a.get("relations")},
-    "i.item.restore": lambda a: {"action": "restore",
-        "item_id": a.get("item_id"),
-        "restore_revision": a.get("restore_revision"),
-        "expected_revision": a.get("expected_revision"),
-        "change_reason": a.get("change_reason"),
-        "relations": a.get("relations")},
+    # RM01（复审 20261106）：I 三写共用领域唯一载荷实现（identity_i.service
+    # 的 *_payload_from_request）——content 领域规范化（strip）不在本层重复拼；
+    # 旧实现在此用请求原文另拼，领域已提交、外层回执前进程中断后同请求重试
+    # 被 payload 比较误判 409 IDEMPOTENCY_CONFLICT（复审 MT-02 反例）。
+    "i.item.create": lambda a: identity_i.create_payload_from_request(a),
+    "i.item.revise": lambda a: identity_i.revise_payload_from_request(a),
+    "i.item.restore": lambda a: identity_i.restore_payload_from_request(a),
 }
 
 

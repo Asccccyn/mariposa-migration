@@ -90,10 +90,10 @@ def _drop_token(token: str, meta: dict | None = None) -> None:
         target.unlink(missing_ok=True)
 
 
-def _sweep_staging_disk() -> None:
+def _sweep_staging_disk(min_age_seconds: float | None = None) -> None:
     """P7：暂存目录 TTL 磁盘回收——只删 token 文件名、mtime 超 TTL 的失主字节。"""
     import time as _time
-    cutoff = _time.time() - _STAGING_TTL_S
+    cutoff = _time.time() - (min_age_seconds if min_age_seconds is not None else _STAGING_TTL_S)
     try:
         entries = list(_staging_dir().iterdir())
     except OSError:
@@ -104,6 +104,16 @@ def _sweep_staging_disk() -> None:
                 _drop_token(p.name, {"trusted_sweep": True})
         except OSError:
             continue
+
+
+def sweep_staging_on_startup() -> None:
+    """MT-05（复审 20261106）：启动生命周期出口消费失主暂存字节——"重启放弃
+    未完成上传"合同落地。重启后内存 token 记录已不存在：暂存目录里的任何字节
+    都没有在途 owner，立即可回收（不等 600 秒 TTL——TTL 只保护**本进程**仍在
+    记忆中的在途上传）。此前唯一消费者是下一次 upload_prepare：不再上传时
+    放弃字节无人收口（复审 stage→SIGKILL→新进程孤立文件反例）。复用
+    _sweep_staging_disk 的可信清理（token 名校验/不跟随链接），不新增 timer。"""
+    _sweep_staging_disk(min_age_seconds=0)
 
 
 def stage_bytes(principal_id: str, token: str, data: bytes) -> dict:

@@ -19,9 +19,44 @@ from ..relations.corrections import atomic_write
 
 
 def _i_identity_payload(action: str, **fields) -> dict:
-    """P4（四仓审计 20261106）：I 写链操作身份载荷——与 transport 层
-    _DOMAIN_PAYLOAD_BUILDERS 同口径（改这里同步改那里）。"""
+    """P4（四仓审计 20261106）：I 写链操作身份载荷。"""
     return {"action": action, **fields}
+
+
+def create_payload_from_request(args: dict) -> dict:
+    """RM01（复审 20261106）：I 操作身份载荷的**唯一实现**——业务写入
+    （item_create 的 atomic_write）与 transport 崩溃恢复的 payload 比较
+    共用这一份；content 的领域规范化（strip）只在这里发生。旧实现 transport
+    侧用请求原文另拼载荷：领域已提交、外层回执前进程中断后，同请求重试被
+    误判"另一次不同内容的操作"（IDEMPOTENCY_CONFLICT 409）。"""
+    return _i_identity_payload(
+        "create",
+        content=_require_content(args.get("content")),
+        change_reason=args.get("change_reason"),
+        relations=args.get("relations"))
+
+
+def revise_payload_from_request(args: dict) -> dict:
+    """RM01：同 create——revise 身份载荷唯一实现（见 create_payload_from_request）。"""
+    return _i_identity_payload(
+        "revise",
+        item_id=args.get("item_id"),
+        content=_require_content(args.get("content")),
+        expected_revision=args.get("expected_revision"),
+        change_reason=args.get("change_reason"),
+        informed_by_revision=args.get("informed_by_revision"),
+        relations=args.get("relations"))
+
+
+def restore_payload_from_request(args: dict) -> dict:
+    """RM01：同 create——restore 身份载荷唯一实现（见 create_payload_from_request）。"""
+    return _i_identity_payload(
+        "restore",
+        item_id=args.get("item_id"),
+        restore_revision=args.get("restore_revision"),
+        expected_revision=args.get("expected_revision"),
+        change_reason=args.get("change_reason"),
+        relations=args.get("relations"))
 
 DOC_ID = "i_main"
 _RELATION_TYPES = {'changed_because_of', 'clarified_by', 'informed_by', 'related_to'}
@@ -357,9 +392,9 @@ def item_create(principal_id: str, content: str,
     if operation_id:
         return atomic_write(
             principal_id, "i.item.create", operation_id,
-            _i_identity_payload("create", content=text,
-                                change_reason=change_reason,
-                                relations=relations),
+            create_payload_from_request({
+                "content": content, "change_reason": change_reason,
+                "relations": relations}),
             _tx)
     with db.formal() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -456,12 +491,12 @@ def item_revise(principal_id: str, item_id: str, content: str,
     if operation_id:
         return atomic_write(
             principal_id, "i.item.revise", operation_id,
-            _i_identity_payload(
-                "revise", item_id=item_id, content=text,
-                expected_revision=expected_revision,
-                change_reason=change_reason,
-                informed_by_revision=informed_by_revision,
-                relations=relations),
+            revise_payload_from_request({
+                "item_id": item_id, "content": content,
+                "expected_revision": expected_revision,
+                "change_reason": change_reason,
+                "informed_by_revision": informed_by_revision,
+                "relations": relations}),
             _tx)
     with db.formal() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -535,12 +570,12 @@ def item_restore(principal_id: str, item_id: str, restore_revision: int,
     if operation_id:
         return atomic_write(
             principal_id, "i.item.restore", operation_id,
-            _i_identity_payload(
-                "restore", item_id=item_id,
-                restore_revision=restore_revision,
-                expected_revision=expected_revision,
-                change_reason=change_reason,
-                relations=relations),
+            restore_payload_from_request({
+                "item_id": item_id,
+                "restore_revision": restore_revision,
+                "expected_revision": expected_revision,
+                "change_reason": change_reason,
+                "relations": relations}),
             _tx)
     with db.formal() as conn:
         conn.execute("BEGIN IMMEDIATE")

@@ -58,6 +58,10 @@ async def lifespan(app: FastAPI):
                     f"[gate] auth.lock.expired (maintain) audit write "
                     f"failed for {ip}: {e!r}\n")
     gate.set_expiry_sink(_gate_expiry_sink)
+    # MT-05（复审 20261106）：启动生命周期出口回收上一进程遗留的失主暂存字节
+    #（"重启放弃未完成上传"合同——内存 token 记录已随重启消失，均为无主）。
+    from .media import service as _media_service
+    _media_service.sweep_staging_on_startup()
     yield
 
 
