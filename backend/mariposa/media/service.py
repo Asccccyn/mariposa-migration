@@ -45,7 +45,12 @@ def upload_prepare(principal_id: str, mime: str, size: int) -> dict:
     cutoff = (_dt.now(_tz.utc).timestamp() - _STAGING_TTL_S)
     for k in [k for k, v in _staging.items()
               if _dt.fromisoformat(v["created"]).timestamp() < cutoff]:
-        _staging.pop(k, None)
+        _drop_token(k, _staging.get(k))
+    # P7（四仓审计 20261106）：重启放弃未完成上传——上一进程遗留的**已暂存字节**
+    #（内存记录已随重启消失）在暂存目录按 TTL 回收失主文件；复用 _drop_token 的
+    # 可信清理（token 名校验、不跟随符号链接、目录跳过——未知客户端 token 不能
+    # 拼任意路径删除；合法 objects/Source 母本不在此目录）。
+    _sweep_staging_disk()
     _staging[token] = {"mime": mime, "size": size, "owner": principal_id,
                        "created": _now(), "staged": False}
     return {"upload_token": token, "stage_url": f"/api/media/stage/{token}",
@@ -83,6 +88,22 @@ def _drop_token(token: str, meta: dict | None = None) -> None:
     target = _staging_dir() / token
     if target.is_symlink() or target.is_file():
         target.unlink(missing_ok=True)
+
+
+def _sweep_staging_disk() -> None:
+    """P7：暂存目录 TTL 磁盘回收——只删 token 文件名、mtime 超 TTL 的失主字节。"""
+    import time as _time
+    cutoff = _time.time() - _STAGING_TTL_S
+    try:
+        entries = list(_staging_dir().iterdir())
+    except OSError:
+        return
+    for p in entries:
+        try:
+            if p.is_symlink() or (p.is_file() and p.stat().st_mtime < cutoff):
+                _drop_token(p.name, {"trusted_sweep": True})
+        except OSError:
+            continue
 
 
 def stage_bytes(principal_id: str, token: str, data: bytes) -> dict:
