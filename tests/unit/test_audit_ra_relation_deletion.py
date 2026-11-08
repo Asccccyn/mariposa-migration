@@ -85,34 +85,6 @@ class TestDeletionRequestIdempotency:
 
 class TestWordsDerivedCleanup:
 
-    def test_physical_delete_clears_words_tables(self, actors):
-        from mariposa.memory import our_words as ow
-        from mariposa.retrieval import projection as _proj  # noqa: F401
-        m = _hold(actors, "派生清理正文")
-        ow.append("jiaming", m["memory_id"],
-                  [{"speaker": "qiaosheng", "text": "删除也要清的话语",
-                    "expression_kind": "verbatim"}])
-        # WP-06 6B：rebuild 写面收敛 {qiaosheng,worker}（jiaming 不再可调）
-        registry.invoke(actors["qiaosheng"], "maintenance.rebuild_index", {},
-                        None)
-        with db.formal() as conn:
-            n0 = conn.execute(
-                "SELECT COUNT(*) c FROM words_search_docs").fetchone()["c"]
-        assert n0 > 0, "前置：派生索引已建"
-        registry.invoke(actors["jiaming"], "memory.delete",
-                        {"memory_id": m["memory_id"],
-                         "operation_id": "ra020-d"}, None)
-        with db.formal() as conn:
-            n1 = conn.execute(
-                "SELECT COUNT(*) c FROM words_search_docs").fetchone()["c"]
-            f1 = conn.execute(
-                "SELECT COUNT(*) c FROM words_fts").fetchone()["c"]
-        assert n1 == 0 and f1 == 0, \
-            "物理删除必须同事务清 words 派生表（RA-020）"
-
-
-class TestSourceRangeFullIdentity:
-
     def test_same_message_disjoint_offsets_not_matched(self, actors):
         """RA-021：同消息 [0,4) 与 [10,15) 互不匹配；错 conversation
         不命中。"""

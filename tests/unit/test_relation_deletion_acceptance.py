@@ -241,35 +241,6 @@ class TestQ:
         b = _hold(actors, "Q乙")
         return a["memory_id"], b["memory_id"]
 
-    def test_q05_multi_branch_reachable(self, actors):
-        root = _hold(actors, "根")["memory_id"]
-        kids = [_hold(actors, f"支{i}")["memory_id"] for i in range(3)]
-        for k in kids:
-            registry.invoke(actors["jiaming"], "memory.relations.link",
-                            {"from_memory": k, "to_memory": root,
-                             "relation_type": "continuation_of"}, None)
-        tr = registry.invoke(actors["jiaming"], "relations.trace",
-                             {"memory_id": root}, None)["data"]
-        assert sorted(tr["later"]) == sorted(kids)  # 多后续全部可达
-        assert tr["truncated"] is False
-
-    def test_q06_cycle_bounded(self, actors):
-        a, b = self._pair_x(actors)
-        registry.invoke(actors["jiaming"], "memory.relations.link",
-                        {"from_memory": a, "to_memory": b,
-                         "relation_type": "continuation_of"}, None)
-        registry.invoke(actors["jiaming"], "memory.relations.link",
-                        {"from_memory": b, "to_memory": a,
-                         "relation_type": "continuation_of"}, None)
-        tr = registry.invoke(actors["jiaming"], "relations.trace",
-                             {"memory_id": a, "max_depth": 20}, None)["data"]
-        # CB-034：earlier/later 各自沿固定方向遍历——矛盾环（B 晚于 A
-        # 且 A 晚于 B）两侧各自有界，节点可同时出现在两侧（如实披露
-        # 矛盾结构，不再按最后一跳归类）；visited=两侧合计+自身
-        assert set(tr["earlier"]) <= {b} and set(tr["later"]) <= {b}
-        assert tr["visited"] == 3  # a + b（早侧） + b（晚侧）
-        assert tr["truncated"] is False  # 环不失控也不误报截断
-
     def test_q07_history_not_mixed_missing_flagged(self, actors):
         a, b = self._pair_x(actors)
         out = registry.invoke(actors["jiaming"], "memory.relations.link",
@@ -343,46 +314,6 @@ class TestD:
                                {"request_id": r2["request_id"],
                                 "decision": "approve"}, None)["data"]
         assert out2["status"] == "approved"  # approve 无理由要求
-
-    def test_d08_d09_direct_delete(self, actors):
-        m = self._m(actors)
-        out = registry.invoke(actors["jiaming"], "memory.delete",
-                              {"memory_id": m, "operation_id": "dd"},
-                              None)["data"]
-        assert out["deleted"] is True
-        # 人类额度耗尽后仍可直删（无配额概念）
-        m2 = self._m(actors)
-        for i in range(5):
-            r = _req(actors, m2, f"r{i}", f"ddk{i}")
-            registry.invoke(actors["qiaosheng"],
-                            "memory.deletion.withdraw",
-                            {"request_id": r["request_id"]}, None)
-        with pytest.raises(Forbidden):
-            _req(actors, m2, "超限", "ddx")
-        out2 = registry.invoke(actors["jiaming"], "memory.delete",
-                               {"memory_id": m2, "operation_id": "dd2"},
-                               None)["data"]
-        assert out2["deleted"] is True
-
-    def test_d10_non_jiaming_cannot_direct(self, actors):
-        m = self._m(actors)
-        with pytest.raises(Forbidden):
-            registry.invoke(actors["qiaosheng"], "memory.delete",
-                            {"memory_id": m, "operation_id": "x"}, None)
-
-    def test_d12_d13_five_domains_block(self, actors):
-        a = self._m(actors)
-        b = self._m(actors)
-        # memory in/out 边
-        registry.invoke(actors["jiaming"], "memory.relations.link",
-                        {"from_memory": b, "to_memory": a,
-                         "relation_type": "related_to"}, None)
-        with pytest.raises(DeleteBlocked) as ei:
-            registry.invoke(actors["jiaming"], "memory.delete",
-                            {"memory_id": a, "operation_id": "db1"},
-                            None)
-        assert "memory_relations" in ei.value.detail["references"]
-        # 其余四域由 service 层 blocking_relations 单测覆盖
 
     def test_d14_d15_corrected_then_deletable_pending_kept(self, actors):
         a = self._m(actors)

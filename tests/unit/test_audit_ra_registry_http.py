@@ -95,12 +95,6 @@ class TestMcpSerialization:
 
 class TestDeadHandlersRewired:
 
-    def test_by_emotion_no_name_error(self, actors):
-        # tags.add 2026-10-13 退役删除；by_emotion（RA-010 修复对象）保留
-        found = registry.invoke(actors["jiaming"], "memory.by_emotion", {
-            "tag": "开心"}, None)  # by_emotion 按大类筛
-        assert found["ok"] is True, "by_emotion 不再 NameError（RA-010）"
-
     def test_settings_get_no_attribute_error(self, actors):
         out = registry.invoke(actors["jiaming"],
                               "maintenance.settings.get", {}, None)

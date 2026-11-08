@@ -97,23 +97,6 @@ def test_direct_pages_preserve_order_and_reject_mid_read_change(seeded,monkeypat
     assert e.value.code=='EVENT_SOURCE_SNAPSHOT_STALE'
 
 
-def test_historical_agent_uses_endpoints_and_one_read_revision(seeded):
-    actor=seeded['actors']['jiaming'];members=seeded['members'](0,1,2)
-    args={'conversation_id':seeded['conv_id'],'start_message_id':members[0]['source_message_id'],'end_message_id':members[-1]['source_message_id']}
-    from mariposa.capabilities.model_output import project
-    read=registry.invoke(actor,'source.range.open',{**args,'for_binding':True},None)['data']
-    slim=project('source.range.open',read,{})
-    assert slim['source_revision'] and 'content_hash' not in str(slim)
-    hold=event_args(seeded)
-    hold['event_source_ranges']=[{**args,'source_revision':slim['source_revision']}]
-    result=registry.invoke(actor,'memory.hold',hold,None)['data']
-    assert len(binding.open_for_memory(result['memory_id'])['ranges'][0]['messages'])==3
-    with db.formal() as conn:conn.execute('UPDATE source_messages SET content_hash=? WHERE id=?',('e'*64,members[1]['source_message_id']))
-    with pytest.raises(Forbidden) as e:
-        registry.invoke(actor,'source.binding.bind',{**args,'memory_id':result['memory_id'],'event_scope':True,'source_revision':slim['source_revision']},None)
-    assert e.value.code=='EVENT_SOURCE_CHANGED'
-
-
 def test_overlapping_spans_do_not_duplicate_evidence(seeded):
     args=event_args(seeded);args['event_source_ranges'].append(args['event_source_ranges'][0])
     with pytest.raises(Forbidden) as e:registry.invoke(seeded['actors']['jiaming'],'memory.hold',args,None)
@@ -121,12 +104,3 @@ def test_overlapping_spans_do_not_duplicate_evidence(seeded):
     with db.formal() as conn:assert conn.execute('SELECT count(*) FROM memories').fetchone()[0]==0
 
 
-def test_imported_history_can_create_without_quotes_from_read_revision(actors,tmp_path):
-    from tests.unit.test_memory_detail import _seed
-    from mariposa.source import query
-    _seed(tmp_path,actors)
-    actor=actors['jiaming']
-    read=registry.invoke(actor,'source.range.open',{'conversation_id':'dconv','start_message_id':'dm0','end_message_id':'dm3','for_binding':True},None)['data']
-    out=registry.invoke(actor,'memory.hold',{'text':'历史事件','original_title':'历史','creation_mode':'retrospective','memory_date':'2026-07-09','categories':['daily'],'operation_id':'history-event','event_source_ranges':[{'conversation_id':'dconv','start_message_id':'dm0','end_message_id':'dm3','source_revision':read['source_revision']}]},None)['data']
-    opened=registry.invoke(actor,'source.memory.open',{'memory_id':out['memory_id']},None)['data']
-    assert [m['text'] for m in opened['ranges'][0]['messages']]==[f'原文消息{i}' for i in range(4)]

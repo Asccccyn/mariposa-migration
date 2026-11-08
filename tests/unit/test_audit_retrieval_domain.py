@@ -110,36 +110,6 @@ class TestPoolTruncationSurface:
 
 class TestFindWordsTopLevelParams:
 
-    def test_top_level_constraints_and_phrases_apply(self, actors):
-        _hold(actors, "过滤目标话语",
-              our_words=[{"speaker": "qiaosheng", "text": "稀有原话目标"                          }])
-        # 顶层 exact_phrases 不匹配任何话语 → 零候选（此前被丢弃会
-        # 全量浏览交付）
-        out = registry.invoke(actors["jiaming"], "memory.find_words", {
-            "query": "原话",
-            "exact_phrases": ["完全不存在的话"],
-            "operation_id": "cb047-a"}, None)
-        data = out["data"] if out["data"].get("data") \
-            else out["data"]
-        assert data["candidates"] == [], \
-            "顶层 exact_phrases 必须进入统一 plan（不得静默丢弃）"
-
-    def test_top_level_categories_rejected_not_dropped(self, actors):
-        """words 通道白名单不含 categories（现行规格）——schema 接受
-        的字段必须要么生效要么结构化拒绝，不得静默丢弃后全量检索。"""
-        _hold(actors, "日常桶话语",
-              our_words=[{"speaker": "qiaosheng", "text": "日常桶的话语"                          }])
-        with pytest.raises(Forbidden):
-            registry.invoke(actors["jiaming"], "memory.find_words", {
-                "query": "话语",
-                "explicit_constraints": {"categories": ["sweet"]},
-                "operation_id": "cb047-b"}, None)
-
-
-# ---------------------------------------------------------------- CB-041
-
-class TestNavigateScopeAndReject:
-
     def test_navigate_respects_plan_scope(self, actors):
         _hold(actors, "范围锚点桶", categories=("sweet",))
         other = memory.hold(

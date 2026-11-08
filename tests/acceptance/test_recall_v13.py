@@ -139,21 +139,6 @@ class TestV13Session:
             "session_id": sid, "outcome": "resolved"}, None)["data"]
         assert out["status"] == "RESOLVED"
 
-    def test_session03_ref_and_validate(self, actors):
-        """换窗：凭 session ref / version receipt 重取当前状态。"""
-        hold(actors, "搬家事件", "2026-08-10")
-        p = start(actors)
-        sid = p["recall_session_id"]
-        receipt = p["candidates"][0]["version_receipt"]
-        refs = [p["candidates"][0]["resource_ref"]]
-        st = reg.invoke(actors["jiaming"], "memory.recall.status", {
-            "session_id": sid}, None)["data"]
-        assert st["session"]["session_id"] == sid
-        v = reg.invoke(actors["jiaming"], "memory.context.validate", {
-            "resource_refs": refs}, None)["data"]["validated"]
-        assert v and v[0]["valid"] is True
-        assert receipt  # 换窗携带的版本引用真实存在
-
     def test_session04_restart_recovery(self, actors):
         from mariposa import schema
         hold(actors, "搬家事件", "2026-08-10")

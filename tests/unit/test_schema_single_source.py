@@ -30,16 +30,6 @@ def _registered() -> set[str]:
 
 
 class TestSingleSource:
-    def test_schema_served_from_v2_single_source(self):
-        """R09（2026-10-24）后历史包无运行时读取器；锁不变量：
-        schema_for 对每个现行键返回 V2 正本（同一对象）——无 fallback、
-        无第二来源（历史档案留在 docs/，不参与校验）。"""
-        for cap in sc.V2_INPUT_SCHEMAS:
-            assert sc.schema_for(cap) is sc.V2_INPUT_SCHEMAS[cap], \
-                f"{cap} 的 schema 不是 V2 正本"
-        for cap in ("memory.hold", "memory.our_words.append"):
-            assert sc.schema_for(cap) is not None
-
     def test_registered_coverage_no_new_schemaless(self):
         """根因锁：注册能力必须有现行 schema 或在显式收缩的 backlog 里。"""
         reg = _registered()
@@ -67,46 +57,9 @@ class TestFJ22CreationModeRequired:
 
 
 class TestHandlerContractSchemas:
-    def test_memory_search_accepts_current_shape(self):
-        sc.validate("memory.search", {"query": "搬家", "limit": 20})
-        with pytest.raises(Forbidden):
-            sc.validate("memory.search",
-                        {"query": "x", "mode": "hybrid"})  # 旧包残留字段：拒
-
     def test_memory_get_memory_id_only(self):
         sc.validate("memory.get", {"memory_id": "00001"})
         with pytest.raises(Forbidden):
             sc.validate("memory.get",
                         {"memory_id": "00001", "version": 2})  # 非公开参数
 
-
-class TestFJ24AppendFields:
-    def test_append_accepts_provenance_fields_at_schema(self):
-        sc.validate("memory.our_words.append", {
-            "memory_id": "00001",
-            "words": [{"speaker": "qiaosheng", "text": "一句原话",
-                       "expression_kind": "verbatim",
-                       "source_ref": "source_msg:sm_xxx"}]})
-        sc.validate("memory.our_words.append", {
-            "memory_id": "00001",
-            "words": [{"speaker": "jiaming", "text": "一句",
-                       "expression_kind": "paraphrase",
-                       "source_ref": None}]})
-
-    def test_append_bad_source_still_rejected_by_domain(self):
-        """schema 放行 ≠ provenance 放松：坏来源由领域层拒（公开面级）。"""
-        reset_all()
-        from mariposa.identity import service as identity
-        from mariposa.memory import service as memory
-        pr = identity.Principal("jiaming", "char", "agent",
-                                "claude_chat", "bj")
-        out = memory.hold(pr, text="目标桶", original_title="目标",
-                          categories=["daily"], creation_mode="contemporaneous",
-                          raw_pending=False)
-        with pytest.raises(Forbidden) as ei:
-            registry.invoke(pr, "memory.our_words.append", {
-                "memory_id": out["memory_id"],
-                "words": [{"speaker": "qiaosheng", "text": "x",
-                           "expression_kind": "verbatim",
-                           "source_ref": "本地消息id不是正式来源"}]}, None)
-        assert ei.value.detail.get("code") == "INVALID_SOURCE_REF"

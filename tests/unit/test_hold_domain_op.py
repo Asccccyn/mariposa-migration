@@ -182,30 +182,6 @@ class TestAtomicHold:
                 "SELECT COUNT(*) c FROM memory_source_binding_members"
             ).fetchone()["c"] == 0
 
-    def test_deleted_memory_replay_does_not_recreate(self, seeded):
-        jiaming = seeded["actors"]["jiaming"]
-        # op-only hold（无绑定）——删除门不受新绑定关系阻挡
-        args = {"text": "无来源记忆", "original_title": "无来源记忆",
-                "categories": ["daily"],
-                "creation_mode": "contemporaneous",  # F-J-22：显式声明
-                "operation_id": "hold-nd"}
-        r = registry.invoke(jiaming, "memory.hold", args, None)["data"]
-        registry.invoke(jiaming, "memory.delete",
-                        {"memory_id": r["memory_id"],
-                         "operation_id": "del-1"}, None)
-        r2 = registry.invoke(jiaming, "memory.hold", args, None)["data"]
-        assert r2["memory_id"] == r["memory_id"]
-        with db.formal() as conn:
-            assert conn.execute(
-                "SELECT COUNT(*) c FROM memories WHERE memory_id=?",
-                (r["memory_id"],)).fetchone()["c"] == 0
-        st = registry.invoke(jiaming, "memory.hold.status",
-                             {"operation_id": "hold-nd"}, None)["data"]
-        assert st["completed"] is True
-        assert st["memory_current"]["exists"] is False
-
-
-class TestCrashRecovery:
     def test_transport_recovers_from_domain_receipt(self, seeded):
         """t 层崩溃残留 → 领域回执恢复（F23 面，memory.hold 补齐）。"""
         jiaming = seeded["actors"]["jiaming"]

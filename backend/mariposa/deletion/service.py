@@ -139,8 +139,8 @@ def deletion_request(principal_id: str, memory_id: str, reason: str,
     配额检查在写锁内完成；失败回滚不产生申请。
     """
     if principal_id != "qiaosheng":
-        raise Forbidden("删除申请仅宿主用户（人类路径）可用；char维护"
-                        "删除走 memory.delete", code="OWNER_MISMATCH")
+        raise Forbidden("删除申请仅宿主用户（人类路径）可用；char 的删除走"
+                        "memory.deletion.decide", code="OWNER_MISMATCH")
     reason = (reason or "").strip()
     if not reason:
         raise Forbidden("申请理由必填（P-D01）", code="INVALID_ARGUMENT")

@@ -27,7 +27,8 @@ def test_initialize_and_tools_list(c):
     assert body["result"]["serverInfo"]["name"] == "mariposa"
     r = rpc(c, "/mcp", "tools/list", "jiaming")
     names = {t["name"] for t in r.json()["result"]["tools"]}
-    assert "mariposa_memory_search" in names
+    assert "mariposa_memory_recall" in names
+    assert "mariposa_memory_search" not in names  # 2026-11-07 退役（上位=recall 族）
     assert "mariposa_memory_forgetting_decide" not in names  # v1.7 已退役
     assert "mariposa_workspace_proposals_submit" not in names
 
@@ -63,10 +64,10 @@ def test_tools_call_same_handler_as_http(c):
     mem_id = json.loads(out["content"][0]["text"])["data"]["memory_id"]
 
     r = rpc(c, "/mcp", "tools/call", "jiaming", {
-        "name": "mariposa_memory_search",
+        "name": "mariposa_memory_recall",
         "arguments": {"query": "共用 handler"},
     })
-    hits = json.loads(r.json()["result"]["content"][0]["text"])["data"]["hits"]
+    hits = json.loads(r.json()["result"]["content"][0]["text"])["data"].get("hits", [])
     assert any(h["memory_id"] == mem_id for h in hits)
 
 

@@ -353,14 +353,3 @@ class TestIdempotencyBoundary:
         finally:
             cfg.RECALL_JUDGE_PROVIDER = old
 
-    def test_tools_list_not_readonly(self, actors):
-        """IDEM-03：find_words/words.recall 在 tools/list 里
-        readOnlyHint=false（有状态写操作）。"""
-        from mariposa.capabilities.mcp_adapter import _tools_for
-        tools = _tools_for(actors["jiaming"])
-        hits = {t["name"]: t for t in tools
-                if "find_words" in t["name"] or "words.recall" in t["name"]
-                or "words_recall" in t["name"]}
-        assert len(hits) >= 2, f"应暴露两个 words 入口：{sorted(hits)}"
-        for name, t in hits.items():
-            assert t["annotations"]["readOnlyHint"] is False, name

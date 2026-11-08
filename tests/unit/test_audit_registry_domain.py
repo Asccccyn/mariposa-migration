@@ -76,31 +76,6 @@ class TestMalformedEnvelopes:
                 assert body.get("error", {}).get("code") == -32600, \
                     f"非 object envelope 必须 -32600：{body}"
 
-    def test_mcp_bad_method_and_params(self, actors):
-        with self._client() as c:
-            r = c.post("/mcp", content=b'{"id":1,"method":1}',
-                       headers={"Authorization":
-                                f"Bearer {TOKENS['jiaming']}"})
-            assert r.json()["error"]["code"] == -32600
-            r2 = c.post("/mcp",
-                        content=(b'{"id":2,"method":"tools/call",'
-                                 b'"params":[1]}'),
-                        headers={"Authorization":
-                                 f"Bearer {TOKENS['jiaming']}"})
-            assert r2.json()["error"]["code"] == -32600
-            r3 = c.post("/mcp",
-                        content=(b'{"id":3,"method":"tools/call",'
-                                 b'"params":{"name":"memory.search",'
-                                 b'"arguments":[1]}}'),
-                        headers={"Authorization":
-                                 f"Bearer {TOKENS['jiaming']}"})
-            assert r3.json()["error"]["code"] == -32600
-
-
-# ---------------------------------------------------------------- CB-050
-
-class TestWriteSchemaCoverage:
-
     def test_all_write_capabilities_have_schema(self):
         from mariposa.capabilities import input_schemas
         missing = [n for n, c in registry.REGISTRY.items()

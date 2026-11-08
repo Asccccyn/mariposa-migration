@@ -203,32 +203,6 @@ class TestDecideDestructiveIdempotency:
                              "rejection_reason": "x",
                              "operation_id": "dec-conf-1"}, None)
 
-    def test_direct_delete_atomic_receipt_proof(self, actors):
-        """直删（memory.delete）业务与回执同事务（atomic_write）——
-        同 key 重放同一结果；删除恰一次。"""
-        from mariposa.capabilities import registry
-        out = _hold(actors, "直删原子回执正文")
-        mid = out["memory_id"]
-        args = {"memory_id": mid, "operation_id": "dd-idem-1"}
-        r1 = registry.invoke(actors["jiaming"], "memory.delete",
-                             args, None)
-        assert r1["data"]["deleted"] is True
-        r2 = registry.invoke(actors["jiaming"], "memory.delete",
-                             dict(args), None)
-        assert r2["data"]["deleted"] is True
-        assert r2["data"].get("idempotent_replay") is True
-        with db.formal() as conn:
-            n = conn.execute(
-                "SELECT COUNT(*) c FROM audit_events WHERE"
-                " event_type='memory.deleted' AND resource_id=?",
-                (mid,)).fetchone()["c"]
-        assert n == 1
-
-
-class TestReadSideSafetySemantics:
-    """裁定（2026-10-04）：模型可见读路径安全语义等价（形状不要求
-    统一）。memory.get 补 gap；Bootstrap 补 content_role/权限语义。"""
-
     def test_memory_get_marks_legacy_summary_gap(self, actors):
         out = _hold(actors, "gap标注正文")
         mid = out["memory_id"]

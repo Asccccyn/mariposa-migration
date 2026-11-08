@@ -129,34 +129,6 @@ class TestWordsDense:
 
 
 class TestUnifiedEntries:
-    def test_all_three_entries_sessionized_and_bounded(self, actors):
-        """三入口（session words / words.recall / find_words）同一
-        统一语义：packet 形态、≤3、judged、session 化（预算不免费）。"""
-        hold_words(actors["jiaming"], [
-            {"speaker": "qiaosheng", "text": "窗外的梧桐叶落了",
-             "expression_kind": "verbatim"}])
-        # 1) 独立 words.recall
-        p1 = recall_service.words_recall(actors["jiaming"],
-                                         {"query": "梧桐"})
-        # 2) find_words（registry）
-        p2 = registry.invoke(actors["jiaming"], "memory.find_words",
-                             { "operation_id": "op-auto-test_c-0","query": "梧桐",
-                              "original_request": "找梧桐话语"}, None)
-        # 3) session words（start channels=words）
-        p3 = recall_service.start(actors["jiaming"], {"query_plan": {
-            "original_request": "找梧桐话语", "channels": ["words"],
-            "lexical_terms": ["梧桐"]}})
-        for out in (p1, p2["data"], p3):
-            assert out["candidates"], "入口应有命中"
-            assert len(out["candidates"]) <= 3
-            assert out["delivery_action"] == "needs_validation"
-        # 独立入口消耗预算（session 化，非免费额度）
-        with db.recall_runtime() as conn:
-            n = conn.execute(
-                "SELECT COUNT(*) c FROM recall_rounds WHERE"
-                " kind='words'").fetchone()["c"]
-        assert n >= 2, "独立入口必须记 words 轮（预算复用）"
-
     def test_speaker_filter_applies_to_dense_too(self, actors,
                                                  monkeypatch):
         from mariposa import config as cfg

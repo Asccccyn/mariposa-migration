@@ -109,21 +109,6 @@ class TestBootstrapContinuationContract:
 class TestRecoveryPayloadIdentity:
     """MEM-05/07：恢复面覆盖全部领域回执入口 + payload 身份校验。"""
 
-    def test_delete_recovery_conflicts_on_foreign_payload(self, actors):
-        out = _hold(actors, "恢复身份正文")
-        mid = out["memory_id"]
-        args = {"memory_id": mid, "operation_id": "rec-id-1"}
-        r1 = registry.invoke(actors["jiaming"], "memory.delete",
-                             args, None)
-        assert r1["data"]["deleted"] is True
-        # 同 operation_id 指向另一桶（不同领域 payload）→ 冲突，
-        # 不得把 A 的完成结果当作 B 的
-        other = _hold(actors, "另一桶正文")
-        with pytest.raises(IdempotencyConflict):
-            registry.invoke(actors["jiaming"], "memory.delete", {
-                "memory_id": other["memory_id"],
-                "operation_id": "rec-id-1"}, None)
-
     def test_word_correct_in_recovery_surface(self, actors):
         from mariposa.capabilities.registry import _DOMAIN_IDEMPOTENT_CAPS
         assert "memory.our_words.source.correct" in _DOMAIN_IDEMPOTENT_CAPS

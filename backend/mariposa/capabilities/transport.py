@@ -180,7 +180,7 @@ def _revalidate_replayed_response(principal: Principal, capability: str,
 _DOMAIN_IDEMPOTENT_CAPS = frozenset({
     "memory.relations.correct", "i.item.relations.correct",
     "source.binding.correct", "memory.our_words.source.correct",
-    "memory.delete", "memory.deletion.request",
+    "memory.deletion.request",
     "memory.deletion.decide",
     # RE-MEM-01（2026-10-04 复审）：plan 链接纠错同走 atomic_write
     "plan.memory.correct",

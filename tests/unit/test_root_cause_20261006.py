@@ -63,19 +63,6 @@ class TestMoodVocabCopyConsistency:
                         creation_mode="contemporaneous")
         assert f"固定 {n} 个" in str(ei.value)
 
-    def test_schema_enum_single_source(self):
-        """R1：schema 枚举从 MOOD_CATEGORIES 构建（单一事实源），
-        不再是第二份硬编码副本。"""
-        from mariposa.capabilities import input_schemas
-        n = len(memory.MOOD_CATEGORIES)
-        be = input_schemas.schema_for("memory.by_emotion")
-        assert be["properties"]["tag"]["enum"] == list(memory.MOOD_CATEGORIES)
-        hold = input_schemas.schema_for("memory.hold")
-        mood = hold["properties"]["mood"]["properties"]["tags"]
-        assert mood["items"]["enum"] == list(memory.MOOD_CATEGORIES)
-        assert mood["maxItems"] == memory.MOOD_TAGS_MAX
-        assert n >= 1  # 词表为空即本断言失效——显式失败好过静默漂移
-
     def test_vocab_payload_copy_and_field_name(self, actors):
         """R1/H：vocab 正本文案数量=词表长度；子心情字段名与 hold
         schema 一致（mood.text，不再误导 mood_note）。"""
@@ -124,15 +111,6 @@ class TestCompactJudgeDrop:
 # ---------------------------------------------------------------- R3
 
 class TestMcpDefaultCompact:
-    def test_default_profile_applies_to_supported(self, actors):
-        """R3：MCP 面默认 compact_v1——recall 家族出站无诊断字段。"""
-        out = registry.invoke(actors["jiaming"], "memory.find_words",
-                              {"operation_id": "op-rc1",
-                               "query": "晚饭"},
-                              None, default_output_profile="compact_v1")
-        assert "query_fingerprint" not in out["data"]
-        assert "token_count" not in out["data"]
-
     def test_default_profile_silent_fallback_unsupported(self, actors):
         """R3：默认提升对不支持 compact 的能力静默回退 legacy
         （memory.get 不在白名单——不能因面的默认值被拒）。"""
@@ -152,26 +130,6 @@ class TestMcpDefaultCompact:
                              "output_profile": "compact_v1"}, None)
         assert ei.value.code == "OUTPUT_PROFILE_UNSUPPORTED"
 
-    def test_explicit_legacy_overrides_default(self, actors):
-        """R3：显式 legacy 永远可退回全量（默认只是默认）。"""
-        out = registry.invoke(actors["jiaming"], "memory.find_words",
-                              {"operation_id": "op-rc2", "query": "晚饭",
-                               "output_profile": "legacy"},
-                              None, default_output_profile="compact_v1")
-        assert "query_fingerprint" in out["data"]
-
-    def test_http_face_default_unchanged(self, actors):
-        """R3：不传 default_output_profile（HTTP 面路径）默认 legacy
-        ——estómago/网页契约零变化。"""
-        out = registry.invoke(actors["jiaming"], "memory.find_words",
-                              {"operation_id": "op-rc3", "query": "晚饭"},
-                              None)
-        assert "query_fingerprint" in out["data"]
-
-
-# ---------------------------------------------------------------- R4
-
-class TestMoodRequiresExplicitCreationMode:
     def test_mood_without_creation_mode_rejected(self, actors):
         """R4+F-J-22：mood 给了而 creation_mode 缺省 → 拒。
         公开面：schema 必填先拦（SCHEMA_VIOLATION——比 R4 的窗口拦截更早更强）；

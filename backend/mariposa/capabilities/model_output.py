@@ -28,11 +28,11 @@ def _project_core(capability, v, arguments):
         return {**memory_view(v), **pick(v, ('version',))} if 'memory_date' in v else v
     if capability == 'memory.update':
         return pick(v, ('memory_id', 'version', 'word_ids'))
-    if capability in ('memory.delete', 'memory.deletion.direct'):
+    if capability == 'memory.deletion.direct':
         return pick(v, ('memory_id', 'deleted'))
     if capability == 'source.binding.bind':
         return pick(v, ('binding_id', 'memory_id'))
-    if capability in ('source.binding.list', 'source.bindings.of_conversation'):
+    if capability == 'source.bindings.of_conversation':
         return {'bindings': [pick(x, ('binding_id', 'memory_id', 'conversation_id',
                 'start_message_id', 'end_message_id', 'start_char_offset', 'end_char_offset',
                 'bind_confidence')) for x in v.get('bindings', [])]}
@@ -71,23 +71,10 @@ def _project_core(capability, v, arguments):
         if v.get('keep'):
             out['keep'] = pick(v['keep'], ('mark_id', 'owner', 'recollection_id'))
         return out
-    if capability == 'memory.our_words.append':
-        return pick(v, ('memory_id', 'word_ids', 'next_ordinal'))
     if capability == 'memory.our_words.source.correct':
         return pick(v, ('word_id', 'removed_source_ref', 'new_source_ref', 'source_binding_version', 'action'))
     if capability == 'memory.recollections.list':
         return {'recollections': [pick(x, ('recollection_id', 'author', 'text', 'supersedes')) for x in v.get('recollections', [])]}
-    if capability == 'memory.words.get':
-        # Explicit per-word lookup supplies correction CAS state on demand.
-        out = pick(v, ('word_id', 'memory_id', 'speaker', 'text', 'source_binding_version', 'expression_kind'))
-        out['source_ref'] = v.get('source_ref')
-        for evidence in v.get('evidence', []):
-            if evidence.get('evidence_kind') == 'word_unverified': out['source_state'] = 'unverified'
-            state = (evidence.get('structured_value') or {}).get('source_ref_state')
-            if state: out['source_state'] = state
-        return out
-    if capability == 'memory.our_words.list':
-        return {'words': [pick(x, ('word_id', 'speaker', 'text', 'source_gap')) for x in v.get('words', [])]}
     if capability == 'memory.view.confirm':
         return {'confirmed': True, **pick(v, ('memory_id', 'receipt_id'))}
     if capability == 'memory.keep.revoke':
@@ -171,11 +158,9 @@ def recall(v):
 
 
 def project(capability, v, arguments):
-    if capability == 'memory.search' and isinstance(v, list):
-        return [memory_card(x) for x in v]
     if not isinstance(v, dict):
         return v
-    if capability in ('memory.list', 'memory.by_date', 'memory.by_category', 'memory.by_emotion', 'memory.recall'):
+    if capability in ('memory.list', 'memory.recall'):
         key = 'hits' if 'hits' in v else 'items'
         out = {key: [memory_card(x) for x in v.get(key, [])]}
         if v.get('next_cursor'):
@@ -221,8 +206,7 @@ def project(capability, v, arguments):
             out['invalidated'] = True
         return out
     if capability in ('memory.recall.start', 'memory.recall.refine',
-                       'memory.recall.navigate', 'memory.recall.round2', 'memory.recall.page',
-                       'memory.words.recall', 'memory.find_words'):
+                       'memory.recall.navigate', 'memory.recall.round2', 'memory.recall.page'):
         return recall(v)
     if capability in ('bootstrap.get', 'bootstrap.next'):
         return bootstrap(v)

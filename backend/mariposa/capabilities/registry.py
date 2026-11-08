@@ -14,6 +14,7 @@ from .. import db
 from ..errors import (Busy, Forbidden, IdempotencyConflict, MariposaError,
                       NotFound, OutcomeUnknown, StaleOperation)
 from ..identity import Principal
+from ..memory.extras import _UNSET  # WR-04：字段缺席哨兵
 from ..identity import service as identity
 from ..memory import service as memory
 from ..memory import relations as relations_mod
@@ -130,15 +131,9 @@ def _register() -> dict[str, Capability]:
         description="撤销本人的「留」标记（谁留谁撤；撤销不重置年龄）")
     add("memory.keeps.list", _keeps_list, _owners(), False,
         description="桶的留标记列表（含已撤销；阶段用有效标记）")
-    add("memory.our_words.append", _our_words_append, _owners(), True,
-        description="追加我们的话（speaker/ordinal；参与 WIDE 阶段召回）")
-    add("memory.our_words.list", _our_words_list, _owners(), False,
-        description="列出桶内双方话语（按 ordinal）")
     add("memory.categories.replace", _categories_replace, _owners(), True,
         description="整组替换分类（十类平行多选，非空必填；剧本/日记须单分类）")
     add("i.get", _i_get, _owners(), False, description="I 正本当前版（char写）")
-    add("i.write", _i_write, {"jiaming"}, True,
-        description="兼容单条 i_main 写入；进入多条目模式后拒绝整篇覆盖")
     add("i.versions.read", _i_versions, _owners(), False,
         description="兼容整篇 I 快照历史；条目历史优先用 i.item.history")
     add("i.items.list", _i_items_list, _owners(), False,
@@ -157,7 +152,6 @@ def _register() -> dict[str, Capability]:
         description="宿主用户提建议（待提议材料，不改正本）")
     add("i.suggestions.list", _i_suggestions, _owners(), False,
         description="I 建议列表")
-    add("memory.search", _search, _owners(), False, description="关键词检索有效投影")
     add("memory.recall", _recall, _owners(), False,
         description="v2 统一召回：query可空浏览；分类/心情标签/事件日期筛选；any/all；去重分页")
     # v1.3/v1.4 召回运行时：共享 Recall Session 七动作 + 独立 words 通道。
@@ -178,10 +172,6 @@ def _register() -> dict[str, Capability]:
         description="显式结束：resolved/cancelled；终止本次自动补查")
     # 全量审计 P1-05：两者都创建 Recall Session/Round（有状态写），
     # write=False 会把 readOnlyHint=true 暴露给 MCP 客户端、诱导自动重试
-    add("memory.words.recall", _words_recall, _owners(), True,
-        description="独立 words 通道检索（我们的话；不混入 event ranking）")
-    add("memory.find_words", _find_words, _owners(), True,
-        description="v1.7 找话专项：全量可见 our_words 跨阶段检索")
     add("memory.recall.round2", _recall_round2, _owners(), True,
         description="v1.7 Round 2 原文深搜：同 session+revision、"
                     "ROUND1_COMPLETE 回执、judge 完成且 reason 属闭集")
@@ -191,10 +181,6 @@ def _register() -> dict[str, Capability]:
         description="判断关闭模式：按服务端游标读取冻结结果集下一页"
                     "（零检索/零判断/零 COUNT；政策切换拒绝混页；"
                     "游标与 refine/Raw 续页引用分槽不互换）")
-    add("memory.words.get", _words_get, _owners(), False,
-        description="按 word_id 读单条话语（当前表示校验；历史 forgotten_summary 标 LEGACY_CONTENT_GAP）")
-    add("memory.context.validate", _context_validate, _owners(), False,
-        description="装配上下文的资源引用+版本重查（estómago/CC 换窗用）")
     # v1.7：遗忘/摘要/审查链已整体退役（决策 2026-09-28）——
     # memory.restore、workspace.forgetting.*、workspace.proposals.*、
     # memory.forgetting.decide、workspace.review.*、memory.retention.decide、
@@ -216,17 +202,11 @@ def _register() -> dict[str, Capability]:
     add("source.attachments.sync", _source_attachments_sync, {"worker"}, True,
         description="GLM_VOICE_UNIFICATION：Source 附属信息补同步（晚到媒体/"
                     "通话/观察关联；正文不可变；同 op 幂等；stream grant 钉定）")
-    add("source.import.status", _source_import_status, _owners(), False,
-        description="导入批次状态与统计（batch_id；失败含错误信息）")
-    add("source.import.batches", _source_import_batches, _owners(), False,
-        description="导入批次列表")
     add("source.search", _source_search, _owners(), False,
         description="原文专项检索：关键词/说话人/日期区间/会话。"
                     "不是普通 Recall，不参与记忆召回（分层边界）")
     add("source.message.get", _source_message_get, _owners(), False,
         description="按 provider UUID 精确打开原文消息（含前后上下文）")
-    add("source.range.open", _source_range_open, _owners(), False,
-        description="打开原文消息区间（语义绑定的动态查看入口）")
     add("source.selection.open", _source_selection_open, _owners(), False,
         description="按钉住成员 manifest 读回片段（逐成员 hash 核对，"
                     "漂移显式标注不静默）")
@@ -237,8 +217,6 @@ def _register() -> dict[str, Capability]:
     add("source.binding.bind", _source_bind, _owners(), True,
         description="把 memory 绑定到原文消息区间（可叠加多个 range；"
                     "默认消息边界，句内片段用可选 char offset）")
-    add("source.binding.list", _source_bindings, _owners(), False,
-        description="memory 的原文绑定列表")
     add("source.memory.open", _source_memory_open, _owners(), False,
         description="按 memory 动态打开其绑定的原文区间（原文不复制进记忆）")
     add("source.bindings.of_conversation",
@@ -301,8 +279,6 @@ def _register() -> dict[str, Capability]:
         description="scope 内分页读取事件状态（不给全库）")
     add("memory.mood.vocab", _mood_vocab, _owners(), False,
         description="心情词表开放接口（大类/下层词+写入规则，单一事实源）")
-    add("memory.by_emotion", _by_emotion, _owners(), False,
-        description="按情绪查（结构化入口；历史 forgotten_summary 仍可查）")
     add("memory.update", _memory_update, _owners(), True,
         description="修改桶（2026-10-18 她裁定：就地更新当前版本，不留历史"
                     "版本；CAS 锁与审计保留）；可同时改正文/标题/日期/分类"
@@ -331,12 +307,8 @@ def _register() -> dict[str, Capability]:
         description="纠错 Plan↔Memory 成员链接（Plan 状态变化不解绑）")
     add("memory.our_words.source.correct", _word_source_correct, _owners(), True,
         description="纠错话语来源引用（旧证据/指纹随之失效）")
-    add("memory.delete", _memory_delete, {"jiaming"}, True,
-        description="char直删（无申请/理由/配额；有效关系一律挡住）")
     add("relations.list", _relations_list, _owners(), False,
         description="跨域有效关系正/反查（方向语义不颠倒）")
-    add("relations.trace", _relations_trace, _owners(), False,
-        description="沿关系继续追链（有界、披露截断）")
     add("relations.corrections.list", _corrections_list, _owners(), False,
         description="关系纠错历史（只读；目标已删返回原始身份）")
     add("memory.relations.trace", _rel_trace, _owners(), False,
@@ -355,10 +327,6 @@ def _register() -> dict[str, Capability]:
     add("media.get", _media_get_meta, _owners(), False, description="媒体元数据")
     add("memory.list", _memory_list, _owners(), False,
         description="记忆倒序列表（历史 forgotten_summary 只给摘要表示）")
-    add("memory.by_date", _by_date, _owners(), False,
-        description="按事件发生日期直达（标题优先）")
-    add("memory.by_category", _by_category, _owners(), False,
-        description="按分类直达（标题优先，不进召回）")
     add("maintenance.rebuild_index", _rebuild_index, _ops_maintainers(), True,
         description="按当前版本重建全部派生索引（旧投影+分字段+words+source）")
     add("maintenance.source.cleanup", _source_cleanup, _ops_maintainers(), True,
@@ -478,8 +446,8 @@ def invoke(principal: Principal, capability: str, arguments: dict,
 _RECALL_RUNTIME_CAPS = frozenset({
     "memory.recall.start", "memory.recall.refine", "memory.recall.reject",
     "memory.recall.accept", "memory.recall.navigate", "memory.recall.status",
-    "memory.recall.close", "memory.recall.round2", "memory.words.recall",
-    "memory.words.get", "memory.context.validate", "memory.find_words",
+    "memory.recall.close", "memory.recall.round2", 
+      
 })
 
 #: 自动浮现运行时能力集（EST_MARIPOSA_AUTO_SURFACING_V1）：同款 runtime
@@ -663,17 +631,6 @@ def _recollect_list(principal: Principal, a: dict) -> dict:
         str(a.get("memory_id", "")), bool(a.get("include_history", False)))}
 
 
-def _our_words_append(principal: Principal, a: dict) -> dict:
-    from ..memory import our_words as ow_mod
-    return ow_mod.append(principal.principal_id, str(a.get("memory_id", "")),
-                         a.get("words") or [])
-
-
-def _our_words_list(principal: Principal, a: dict) -> dict:
-    from ..memory import our_words as ow_mod
-    return {"words": ow_mod.list_for(str(a.get("memory_id", "")))}
-
-
 def _categories_replace(principal: Principal, a: dict) -> dict:
     # v1.7：分类替换不再触发遗忘到期重算（retention 已退役）；
     # 阶段由查询时按分类 H 现算（P2 接 phase_policy）。
@@ -700,12 +657,6 @@ def _categories_replace(principal: Principal, a: dict) -> dict:
 def _i_get(principal: Principal, a: dict) -> dict:
     from ..identity_i import service as i_svc
     return i_svc.get()
-
-
-def _i_write(principal: Principal, a: dict) -> dict:
-    from ..identity_i import service as i_svc
-    return i_svc.write(principal.principal_id, str(a.get("content", "")),
-                       a.get("expected_version"))
 
 
 def _i_versions(principal: Principal, a: dict) -> dict:
@@ -778,12 +729,6 @@ def _get(principal: Principal, a: dict) -> dict:
         return memory.get(conn, str(a.get("memory_id", "")))
 
 
-def _search(principal: Principal, a: dict) -> dict:
-    with db.formal() as conn:
-        return retrieval_search.search(conn, str(a.get("query", "")),
-                                       _int_arg(a, "limit", 20, 1, 200))
-
-
 def _recall(principal: Principal, a: dict) -> dict:
     with db.formal() as conn:
         return retrieval_search.recall(
@@ -823,19 +768,6 @@ def _recall_close(principal: Principal, a: dict) -> dict:
     return _with_operation_id(principal, a, recall_service.close)
 
 
-def _words_recall(principal: Principal, a: dict) -> dict:
-    # 复审#5：operation_id 幂等（runtime 集；重放按专项 intent 重校验）
-    return _with_operation_id(principal, a, recall_service.words_recall)
-
-
-def _words_get(principal: Principal, a: dict) -> dict:
-    return words_mod.get_word(str(a.get("word_id", "")))
-
-
-def _context_validate(principal: Principal, a: dict) -> dict:
-    return recall_service.validate_context(principal, a)
-
-
 def _idem_reconcile(principal: Principal, a: dict) -> dict:
     return maintenance.idempotency_reconcile(
         principal.principal_id,
@@ -850,15 +782,6 @@ def _source_cleanup(principal: Principal, a: dict) -> dict:
     hours = _int_arg(a, "max_age_hours", 48, 1, 24 * 30)
     return {"removed": src_archive.cleanup_staging(hours),
             "max_age_hours": hours}
-
-
-def _find_words(principal: Principal, a: dict) -> dict:
-    """S08/WP05：find_words 与 words.recall 同一统一入口——session 化
-    （预算/回执/同一层 Jev/≤3 交付），不另写一套 pipeline。
-    全量审计 P1-05：与 words.recall 同样走 operation_id 幂等（此前
-    完全绕开 _with_operation_id——响应丢失后的重试会另建 session
-    重新检索重新 Jev）。"""
-    return _with_operation_id(principal, a, _find_words_core)
 
 
 def _find_words_core(principal: Principal, a: dict,
@@ -1031,15 +954,6 @@ def _source_ingest_status(principal: Principal, a: dict) -> dict:
     return source_ingest.ingest_status(principal, a)
 
 
-def _source_import_status(principal: Principal, a: dict) -> dict:
-    return source_importer.batch_status(str(a.get("batch_id", "")))
-
-
-def _source_import_batches(principal: Principal, a: dict) -> dict:
-    return {"batches": source_importer.batches_list(
-        _int_arg(a, "limit", 50, 1, 200))}
-
-
 def _source_search(principal: Principal, a: dict) -> dict:
     senders = a.get("senders")
     return source_query.search(
@@ -1063,16 +977,6 @@ def _source_message_get(principal: Principal, a: dict) -> dict:
         context=_int_arg(a, "context", 5, 0, 50),
         include_content=bool(a.get("include_content")),
         provider=a.get("provider"))
-
-
-def _source_range_open(principal: Principal, a: dict) -> dict:
-    return source_query.open_range(
-        str(a.get("conversation_id", "")),
-        str(a.get("start_message_id", "")),
-        str(a.get("end_message_id", "")),
-        start_char_offset=a.get("start_char_offset"),
-        end_char_offset=a.get("end_char_offset"),
-        include_content=bool(a.get("include_content")), for_binding=bool(a.get("for_binding")))
 
 
 def _source_conversation_get(principal: Principal, a: dict) -> dict:
@@ -1110,13 +1014,6 @@ def _source_bind(principal: Principal, a: dict) -> dict:
             result = apply(conn); conn.execute('COMMIT'); return result
         except Exception:
             conn.execute('ROLLBACK'); raise
-
-
-def _source_bindings(principal: Principal, a: dict) -> dict:
-    return {"bindings": source_binding.ranges_of(str(a.get("memory_id", "")))}
-
-
-
 
 
 def _source_memory_open(principal: Principal, a: dict) -> dict:
@@ -1312,22 +1209,6 @@ def _mood_vocab(principal: Principal, a: dict) -> dict:
     }
 
 
-def _by_emotion(principal: Principal, a: dict) -> dict:
-    cur = a.get("next_cursor") if isinstance(a.get("next_cursor"), dict) \
-        else None
-    return listing.by_emotion(
-        str(a.get("tag", "") or ""), a.get("whose") or None,
-        _int_arg(a, "limit", 50, 1, 200),
-        cursor_date=(cur or {}).get("memory_date"),
-        cursor_id=(cur or {}).get("memory_id"))
-
-
-
-
-
-from ..memory.extras import _UNSET  # WR-04：字段缺席哨兵
-
-
 def _memory_update(principal: Principal, a: dict) -> dict:
     # 2026-10-18 她裁定：修订就地不留档（版本号不变，CAS 锁保留）+
     # 我们的话新增/修改并入本入口（话语只存原文，说话人跟随出处，
@@ -1473,28 +1354,9 @@ def _word_source_correct(principal: Principal, a: dict) -> dict:
             expected_source_version=int(a["expected_source_version"])))
 
 
-def _memory_delete(principal: Principal, a: dict) -> dict:
-    from ..deletion import service as deletion_svc
-    from ..relations.corrections import atomic_write
-    op = str(a.get("operation_id", ""))
-    if not op:
-        raise Forbidden("operation_id 必填（技术幂等，非审批）",
-                        code="SCHEMA_VIOLATION")
-    return atomic_write(
-        principal.principal_id, "memory.delete", op,
-        {"memory_id": a.get("memory_id")},
-        lambda conn: deletion_svc.direct_delete(
-            principal.principal_id, str(a.get("memory_id", "")), conn=conn))
-
-
 def _relations_list(principal: Principal, a: dict) -> dict:
     from .. import relations as relations_hub
     return relations_hub.list_relations(a)
-
-
-def _relations_trace(principal: Principal, a: dict) -> dict:
-    from .. import relations as relations_hub
-    return relations_hub.trace_relations(a)
 
 
 def _corrections_list(principal: Principal, a: dict) -> dict:
@@ -1612,30 +1474,6 @@ def _cards_batch(principal: Principal, a: dict) -> dict:
             "relations": rel_edges.get(mid, []),
         }
     return {"cards": cards}
-
-
-def _by_date(principal: Principal, a: dict) -> dict:
-    return listing.by_date(str(a.get("date", "")),
-                           _int_arg(a, "limit", 200, 1, 200))
-
-
-def _by_category(principal: Principal, a: dict) -> dict:
-    """2026-10-05 宿主用户裁定：分类直达（标题优先，keyset 续页）。"""
-    cat = str(a.get("category", "")).strip()
-    if not cat:
-        raise Forbidden("category required", code="SCHEMA_VIOLATION",
-                        capability="memory.by_category")
-    cur = a.get("next_cursor") if isinstance(a.get("next_cursor"), dict) \
-        else None
-    return listing.by_category(
-        cat, _int_arg(a, "limit", 50, 1, 200),
-        cursor_date=(cur or {}).get("memory_date"),
-        cursor_id=(cur or {}).get("memory_id"))
-
-
-
-
-
 
 
 def _rebuild_index(principal: Principal, a: dict) -> dict:

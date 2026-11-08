@@ -233,9 +233,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
     },
     "presence.status": {"type": "object", "additionalProperties": False,
                          "properties": {}},
-    "source.binding.list": {"type": "object", "additionalProperties": False,
-                             "properties": {"memory_id": {"type": "string",
-                                                           "minLength": 1}}},
     "source.bindings.of_conversation": {
         "type": "object", "required": ["conversation_id"],
         "additionalProperties": False,
@@ -272,13 +269,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                                     "order": {"type": "string",
                                                               "enum": [
         "updated_desc", "first_asc", "first_desc"]}}},
-    "source.import.batches": {"type": "object",
-                               "additionalProperties": False,
-                               "properties": {"limit": {}}},
-    "source.import.status": {"type": "object", "required": ["batch_id"],
-                              "additionalProperties": False,
-                              "properties": {"batch_id": {"type": "string",
-                                                           "minLength": 1}}},
     "source.memory.open": {"type": "object", "required": ["memory_id"],
                             "additionalProperties": False,
                             "properties": {"memory_id": {"type": "string",
@@ -292,22 +282,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                             "provider_message_id": {"type": "string"},
                                             "context": {},
                                             "include_content": {"type": "boolean"}}},
-    "source.range.open": {"type": "object",
-                           "required": ["conversation_id",
-                                         "start_message_id",
-                                         "end_message_id"],
-                           "additionalProperties": False,
-                           "properties": {"conversation_id": {"type": "string",
-                                                               "minLength": 1},
-                                           "start_message_id": {"type": "string",
-                                                                 "minLength": 1},
-                                           "end_message_id": {"type": "string",
-                                                               "minLength": 1},
-                                           "start_char_offset": {"type": "integer",
-                                                                   "minimum": 0},
-                                           "end_char_offset": {"type": "integer",
-                                                                "minimum": 0},
-                                           "include_content": {"type": "boolean"}}},
     "source.search": {"type": "object",
                        "additionalProperties": False,
                        "properties": {"query": {"type": "string",
@@ -374,13 +348,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "type": "object", "additionalProperties": False,
         "properties": {"status": {"type": "string"},
                        "memory_id": {"type": "string"}},
-    },
-    "memory.delete": {
-        "type": "object", "required": ["memory_id", "operation_id"],
-        "additionalProperties": False,
-        "properties": {
-            "memory_id": {"type": "string", "minLength": 1},
-            "operation_id": {"type": "string", "minLength": 1}},
     },
     "memory.relations.correct": {
         "type": "object",
@@ -487,31 +454,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                             {"type": "null"}]},
                          "tags": {"type": "array", "maxItems": 3,
                                   "items": {"type": "string"}}}}},
-    },
-    "memory.by_date": {
-        "type": "object", "required": ["date"],
-        "additionalProperties": False,
-        "properties": {
-            "date": {"type": "string", "minLength": 10, "maxLength": 10},
-            "limit": {}},
-    },
-    "memory.by_category": {
-        "type": "object", "required": ["category"],
-        "additionalProperties": False,
-        "properties": {
-            "category": {"type": "string", "enum": [
-                "daily", "milestone", "sad", "sweet", "date", "plan",
-                "sex", "anniversary", "reloplay", "diary"]},
-            "limit": {},
-            "next_cursor": {"type": "object"}},
-    },
-    "memory.by_emotion": {
-        "type": "object", "additionalProperties": False,
-        "properties": {
-            "tag": {"type": "string", "enum": _MOOD_ENUM},
-            "whose": {"type": "string", "enum": ["jiaming", "qiaosheng"]},
-            "limit": {},
-            "next_cursor": {"type": "object"}},
     },
     "memory.keep.revoke": {
         "type": "object", "required": ["mark_id"],
@@ -806,13 +748,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "limit": {"type": "integer"},
             "offset": {"type": "integer"}},
     },
-    "relations.trace": {
-        "type": "object", "additionalProperties": False,
-        "properties": {
-            "resource": {"type": "object"},
-            "memory_id": {"type": "string"},
-            "max_depth": {"type": "integer"}},
-    },
     "relations.corrections.list": {
         "type": "object", "additionalProperties": False,
         "properties": {
@@ -845,15 +780,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "type": "object", "required": ["memory_id"],
         "additionalProperties": False,
         "properties": {"memory_id": {"type": "string", "minLength": 1}},
-    },
-    "memory.search": {
-        # 按现行 handler 合同（registry._search：query+limit；结构化筛选走
-        # memory.recall 的 filters，不是本入口）
-        "type": "object", "required": ["query"],
-        "additionalProperties": False,
-        "properties": {"query": {"type": "string", "minLength": 1,
-                                  "maxLength": 2000},
-                       "limit": {}},
     },
     "memory.hold": {
         # F-J-22（她批准 2026-10-06）：creation_mode 公开面显式必填——
@@ -978,29 +904,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "properties": {"memory_id": {"type": "string", "minLength": 1},
                         "include_history": {"type": "boolean"}},
     },
-    "memory.our_words.append": {
-        "type": "object", "required": ["memory_id", "words"],
-        "additionalProperties": False,
-        "properties": {"memory_id": {"type": "string", "minLength": 1},
-                        "words": {"type": "array", "minItems": 1, "items": {
-                            "type": "object",
-                            "required": ["speaker", "text"],
-                            "properties": {
-                                "speaker": {"type": "string",
-                                             "enum": ["jiaming", "qiaosheng"]},
-                                "text": {"type": "string", "minLength": 1},
-                                # F-J-24（她批准 2026-10-06）字段沿用——
-                                # 服务端 provenance 校验不放松（source_msg:
-                                # 必须解析到已发布消息）。话语只存原文
-                                # （2026-10-18 概括通道退役）
-                                "source_ref": {"anyOf": [
-                                    {"type": "string"},
-                                    {"type": "null"}]}}}}},
-    },
-    "memory.our_words.list": {
-        "type": "object", "required": ["memory_id"], "additionalProperties": False,
-        "properties": {"memory_id": {"type": "string", "minLength": 1}},
-    },
     "memory.categories.replace": {
         "type": "object", "required": ["memory_id", "categories"],
         "additionalProperties": False,
@@ -1012,11 +915,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                             "reloplay", "diary"]}}},
     },
     "i.get": {"type": "object", "properties": {}, "additionalProperties": False},
-    "i.write": {
-        "type": "object", "required": ["content"], "additionalProperties": False,
-        "properties": {"content": {"type": "string", "minLength": 1},
-                        "expected_version": {"type": "integer"}},
-    },
     "i.versions.read": {"type": "object", "properties": {},
                          "additionalProperties": False},
     "i.items.list": {"type": "object", "properties": {},
@@ -1268,50 +1166,6 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                          "enum": ["resolved", "cancelled"]},
             "conversation_scope": {"type": "string"},
             "operation_id": {"type": "string", "minLength": 1}},
-    },
-    "memory.words.recall": {
-        "type": "object", "required": ["operation_id"], "additionalProperties": False,
-        "properties": {
-            "query": {"type": "string"},
-            "original_request": {"type": "string"},
-            "semantic_query": {"type": "string", "minLength": 1},
-            "lexical_terms": {"type": "array",
-                               "items": {"type": "string", "minLength": 1}},
-            "exact_phrases": {"type": "array",
-                               "items": {"type": "string", "minLength": 1}},
-            "explicit_constraints": {"type": "object"},
-            "explicit_negative_constraints": {"type": "object"},
-            "operation_id": {"type": "string", "minLength": 1},
-            "limit": {"type": "integer"}},
-    },
-    "memory.find_words": {
-        "type": "object", "required": ["operation_id"],
-        "additionalProperties": False,
-        "properties": {
-            "query": {"type": "string"},
-            "original_request": {"type": "string"},
-            "query_plan": query_plan_schema(require_original=False),
-            "semantic_query": {"type": "string", "minLength": 1},
-            "lexical_terms": {"type": "array",
-                               "items": {"type": "string", "minLength": 1}},
-            "exact_phrases": {"type": "array",
-                               "items": {"type": "string", "minLength": 1}},
-            "explicit_constraints": {"type": "object"},
-            "explicit_negative_constraints": {"type": "object"},
-            "limit": {"type": "integer"},
-            "operation_id": {"type": "string", "minLength": 1}},
-    },
-    "memory.words.get": {
-        "type": "object", "required": ["word_id"],
-        "additionalProperties": False,
-        "properties": {"word_id": {"type": "string", "minLength": 1}},
-    },
-    "memory.context.validate": {
-        "type": "object", "required": ["resource_refs"],
-        "additionalProperties": False,
-        "properties": {"resource_refs": {"type": "array", "minItems": 1,
-                                          "items": {"type": "string",
-                                                     "minLength": 1}}},
     },
     # ===== EST_MARIPOSA_AUTO_SURFACING_V1（2026-10-19）：四新面输入
     # 合同（包内 contracts/*.schema.json 的仓内方言翻译；禁止
@@ -1590,7 +1444,6 @@ V2_INPUT_SCHEMAS["source.binding.bind"]["properties"].update({
 
 V2_INPUT_SCHEMAS["source.memory.open"]["properties"]["cursor"] = {"type": "string", "minLength": 1}
 
-V2_INPUT_SCHEMAS['source.range.open']['properties']['for_binding'] = {'type': 'boolean'}
 V2_INPUT_SCHEMAS['source.binding.bind']['properties']['source_revision'] = {'type': 'string', 'minLength': 64, 'maxLength': 64}
 _event_endpoints = {'type': 'object', 'additionalProperties': False,
     'required': ['conversation_id', 'start_message_id', 'end_message_id', 'source_revision'],

@@ -390,6 +390,15 @@ class TestWordSourceVersionCAS:
 # ---------------------------------------------------------------- CB-008
 
 class TestIdempotencyNamespace:
+    def _prepare(self, actors):
+        a = _hold(actors, "崩溃窗口甲")["memory_id"]
+        b = _hold(actors, "崩溃窗口乙")["memory_id"]
+        rid = registry.invoke(
+            actors["jiaming"], "memory.relations.link",
+            {"from_memory": a, "to_memory": b,
+             "relation_type": "related_to"}, None)["data"]["relation_id"]
+        return rid
+
     """transport 幂等与领域 atomic_write 键空间隔离。"""
 
     def _idempotency_rows(self, capability: str) -> dict:
@@ -398,27 +407,6 @@ class TestIdempotencyNamespace:
                 "SELECT idempotency_key, status FROM idempotency_records"
                 " WHERE capability=?", (capability,)).fetchall()
         return {r["idempotency_key"]: r["status"] for r in rows}
-
-    def test_same_transport_and_operation_key_succeeds(self, actors):
-        """审计反例 outer_inner_idempotency_collision：transport key 与
-        body operation_id 同字符串——两层互占导致 NameError/IntegrityError
-        与 running 残留；现在成功且两份 completed 记录并存。"""
-        mid = _hold(actors, "幂等碰撞")["memory_id"]
-        out = registry.invoke(
-            actors["jiaming"], "memory.delete",
-            {"memory_id": mid, "operation_id": "same-key"}, "same-key")
-        assert out["ok"] is True
-        rows = self._idempotency_rows("memory.delete")
-        # RA-004：transport 层记录固定 t: 前缀（与领域 op: 层互不相交
-        # ——transport="op:k" 存为 t:op:k，不再与 body k 的 op:k 碰撞）
-        assert rows.get("t:same-key") == "completed"
-        assert rows.get("op:same-key") == "completed"
-        assert "running" not in rows.values()
-        with db.formal() as conn:
-            gone = conn.execute(
-                "SELECT 1 FROM memories WHERE memory_id=?",
-                (mid,)).fetchone()
-        assert gone is None
 
     def test_deletion_request_same_key_structured_conflict(self, actors):
         """审计反例 request_header_operation_collision：人类申请同
@@ -437,38 +425,6 @@ class TestIdempotencyNamespace:
                  "operation_id": "same-key"}, "same-key")
         rows = self._idempotency_rows("memory.deletion.request")
         assert "running" not in rows.values()
-
-    def test_body_operation_key_conflict_structured(self, actors):
-        """不带 transport key：body 同 operation_id 异 memory_id →
-        领域层结构化冲突（旧实现 NameError）。"""
-        m1 = _hold(actors, "体幂等甲")["memory_id"]
-        m2 = _hold(actors, "体幂等乙")["memory_id"]
-        registry.invoke(
-            actors["jiaming"], "memory.delete",
-            {"memory_id": m1, "operation_id": "dup-op"}, None)
-        with pytest.raises(IdempotencyConflict):
-            registry.invoke(
-                actors["jiaming"], "memory.delete",
-                {"memory_id": m2, "operation_id": "dup-op"}, None)
-        rows = self._idempotency_rows("memory.delete")
-        assert "running" not in rows.values()
-
-
-# ---------------------------------------------------------------- F23
-
-class TestF23CrashWindowDomainRecovery:
-    """F23（2026-10-03 审计 P2）：领域已提交、transport 回执未写的
-    崩溃窗口——同 header/body 重试必须找回同一完成结果，不
-    OUTCOME_UNKNOWN、不重复执行业务。"""
-
-    def _prepare(self, actors):
-        a = _hold(actors, "崩溃窗口甲")["memory_id"]
-        b = _hold(actors, "崩溃窗口乙")["memory_id"]
-        rid = registry.invoke(
-            actors["jiaming"], "memory.relations.link",
-            {"from_memory": a, "to_memory": b,
-             "relation_type": "related_to"}, None)["data"]["relation_id"]
-        return rid
 
     def test_completed_domain_receipt_recovers_transport(self, actors):
         rid = self._prepare(actors)

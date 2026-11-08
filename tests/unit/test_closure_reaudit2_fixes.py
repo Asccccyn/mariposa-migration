@@ -224,32 +224,6 @@ class Test5FindWords:
         assert sps and all(s == "jiaming" for s in sps), \
             f"负向 speaker 必须过滤稀疏结果：{sps}"
 
-    def test_specialized_replay_keeps_core_words(self, actors):
-        """CORE 桶的话语专项首查 1 条——同 operation_id 重放不丢。"""
-        out = memory.hold(
-            actors["jiaming"], text="久远事件正文", memory_date="2026-01-01",
-            date_confidence="exact", original_title="core",
-            categories=["daily"], creation_mode="retrospective",
-            raw_pending=False,
-            our_words=[{"speaker": "qiaosheng", "text": "久远年代的鹡鸰",
-                        "expression_kind": "verbatim"}])
-        with db.formal() as conn:
-            conn.execute(
-                "UPDATE memories SET held_at='2026-01-01T00:00:00+00:00'"
-                " WHERE memory_id=?", (out["memory_id"],))
-        a = {"query": "鹡鸰", "operation_id": "op-fw-core"}
-        r1 = registry.invoke(actors["jiaming"], "memory.words.recall",
-                             a, None)
-        first = r1["data"]
-        assert first["candidates"], "前置：专项跨阶段命中"
-        r2 = registry.invoke(actors["jiaming"], "memory.words.recall",
-                             a, None)
-        assert r2["data"].get("idempotent_replay") is True
-        replayed = r2["data"]
-        assert len(replayed["candidates"]) == \
-            len(first["candidates"]), \
-            "专项 words 重放不得按 event phase 剔卡"
-
     def test_dense_word_has_evidence(self, actors, monkeypatch):
         from mariposa import config as cfg
         from mariposa.retrieval import semantic, words_semantic

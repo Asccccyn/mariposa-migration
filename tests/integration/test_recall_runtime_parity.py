@@ -123,32 +123,6 @@ def test_session01_mcp_full_loop(c, seeded):
     assert closed["status"] == "RESOLVED"
 
 
-def test_session02_http_mcp_same_semantics(c, seeded):
-    """SESSION-02：HTTP 与 MCP 同能力同结果（等权入口）。"""
-    args = {"query": "搬家", "operation_id": "op-par-s2-words"}
-    http = c.post("/api/capability/memory.words.recall",
-                  json={"arguments": args},
-                  headers={"Authorization": f"Bearer {TOKENS['jiaming']}"}
-                  ).json()["data"]
-    mcp = tool(c, "jiaming", "mariposa_memory_words_recall", args)
-    # 统一入口每次建短期 session：候选等价性按稳定字段比较
-    # （version_receipt/judge 回执为每次随机）
-    def norm(cands):
-        return [{k: v for k, v in c.items()
-                 if k not in ("version_receipt", "judge")}
-                for c in cands]
-    from mariposa.capabilities.model_output import project
-    model_http = project('memory.words.recall', http, args)
-    assert norm(model_http["candidates"]) == norm(mcp["candidates"])
-    assert http["instruction_authority"] == "none"
-    # v1.7：WIDE 阶段 event 通道含 our_words 字段 → 两入口一致命中
-    ev = tool(c, "jiaming", "mariposa_memory_recall_start", {
-        "operation_id": "op-par-s2-start",
-        "query_plan": {"original_request": "窗帘", "channels": ["event"],
-                       "lexical_terms": ["窗帘"]}})
-    assert ev["candidates"], "WIDE 六入口应含我们的话（HTTP/MCP 一致）"
-
-
 def test_worker_cannot_use_recall_runtime(c, actors):
     """召回运行时对 worker 关闭（主体权限等权不等于全员开放）。"""
     r = rpc(c, "tools/call", "worker", {

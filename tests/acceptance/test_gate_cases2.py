@@ -84,12 +84,6 @@ class TestMIG:
 
 
 class TestOPS:
-    def test_T_OPS_01_http_mcp_same_handler_consistency(self, actors):
-        """T-OPS-01：同能力 HTTP 与 MCP 结果一致（同一 registry）。"""
-        from mariposa.capabilities import mcp_adapter
-        assert "memory.search" in mcp_adapter._canonical_name(
-            mcp_adapter._transport_name("memory.search"))
-
     def test_T_EXT_02_outcome_unknown_code_defined(self, actors):
         """T-EXT-02（RRA-012 拆分）：(a) OUTCOME_UNKNOWN 错误语义锚
         ——真实触发一次结果未知并断言结构化 code；(b) 独立的判断器

@@ -37,15 +37,6 @@ def test_unauthenticated_rejected(c):
     assert r.json()["error"]["code"] == "UNAUTHENTICATED"
 
 
-def test_worker_forbidden_on_search_and_decide(c):
-    assert call(c, "worker", "memory.search", {"query": "x"}).status_code == 403
-    # v1.7：退役能力对任何主体都是不可调用（404 而非 403）
-    r = call(c, "worker", "memory.forgetting.decide", {"proposal_id": "nope"})
-    assert r.status_code == 404
-    # 保留能力：worker 无正式检索、无 owner 级 source 绑定
-    assert call(c, "worker", "source.binding.bind", {}).status_code == 403
-
-
 def test_retired_capabilities_uncallable(c):
     """v1.7 遗忘/审查链负向：HTTP 入口结构化拒绝且无写入。"""
     retired = ("memory.restore", "workspace.forgetting.scan",

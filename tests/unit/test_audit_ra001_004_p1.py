@@ -318,24 +318,6 @@ class TestJudgeValidity:
 
 class TestKeyNamespaceIsolation:
 
-    def test_transport_op_prefixed_body_key_succeeds(self, actors):
-        """审计反例 transport_op_prefix_collision：transport="op:x" 与
-        body operation_id="x" 此前碰撞致首次失败；t: 编码后成功且三层
-        键互不相交。"""
-        mid = _hold(actors, "键隔离正文")["memory_id"]
-        out = registry.invoke(
-            actors["jiaming"], "memory.delete",
-            {"memory_id": mid, "operation_id": "prefixed"},
-            "op:prefixed")
-        assert out["ok"] is True
-        with db.formal() as conn:
-            rows = {r["idempotency_key"]: r["status"] for r in conn.execute(
-                "SELECT idempotency_key, status FROM idempotency_records"
-                " WHERE capability='memory.delete'")}
-        assert rows.get("t:op:prefixed") == "completed"
-        assert rows.get("op:prefixed") == "completed"
-        assert "prefixed" not in rows, "裸键不得再出现（真隔离）"
-
     def test_deletion_request_op_prefixed_key(self, actors):
         mid = _hold(actors, "申请键隔离")["memory_id"]
         out = registry.invoke(

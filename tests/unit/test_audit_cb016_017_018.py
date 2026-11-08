@@ -61,18 +61,6 @@ class TestOpenReplayRevalidation:
             registry.invoke(actors["jiaming"], "memory.open",
                             {"memory_id": mid}, "open-k1")
 
-    def test_replay_after_physical_delete_rejected(self, actors):
-        """审计反例：物理删除后同 key 仍 ok=true 重发旧正文与已删
-        receipt——现在结构化拒绝。"""
-        mid = _hold(actors, "待删除正文")["memory_id"]
-        registry.invoke(actors["jiaming"], "memory.open",
-                        {"memory_id": mid}, "open-k2")
-        registry.invoke(actors["jiaming"], "memory.delete",
-                        {"memory_id": mid, "operation_id": "del-k2"}, None)
-        with pytest.raises(StaleOperation):
-            registry.invoke(actors["jiaming"], "memory.open",
-                            {"memory_id": mid}, "open-k2")
-
     def test_fresh_open_after_stale_replay_still_works(self, actors):
         """拒绝重放不影响新 key 的正常 open（签发新票据）。"""
         mid = _hold(actors, "正常正文")["memory_id"]

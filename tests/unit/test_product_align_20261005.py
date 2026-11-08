@@ -205,21 +205,6 @@ class TestDirectBrowseEntries:
         assert [i["original_title"] for i in happy["items"]] == ["海边约会"]
         assert happy["items"][0]["mood_tags"] == ["开心"]
 
-    def test_registry_paths_for_jiaming(self, actors):
-        """char经 MCP 同口径直达（owners 授权 + 传参形状）。"""
-        self._seed(actors)
-        r1 = registry.invoke(actors["jiaming"], "memory.by_date",
-                             {"date": "2026-07-09"}, None)
-        assert r1["data"]["matched_by"] == "date"
-        r2 = registry.invoke(actors["jiaming"], "memory.by_category",
-                             {"category": "date"}, None)
-        assert r2["data"]["items"][0]["original_title"] == "海边约会"
-        r3 = registry.invoke(actors["jiaming"], "memory.by_emotion",
-                             {"tag": "开心"}, None)
-        assert r3["data"]["mood_tag"] == "开心"
-
-
-class TestSemanticProviderErrorDegrades:
     def test_keyword_path_survives_provider_failure(self, actors, monkeypatch):
         """裁定 §二.5：模型挂了不 500、不偷偷兜底——关键词照常+如实降级。"""
         from mariposa import config as _cfg
@@ -354,20 +339,6 @@ class TestEstomagoBuiltinBinding:
         st = registry.invoke(p, "memory.hold.status",
                              {"operation_id": "es-builtin-1"}, None)
         assert st["data"]["completed"] is False
-
-    def test_everything_else_denied(self, actors):
-        import secrets as _sec
-        p = self._binding(_sec.token_urlsafe(16))
-        from mariposa.errors import Forbidden as _F
-        # 读检索/直达/删除/维护面：白名单外一律拒（token 泄漏也只伤 hold）
-        for cap, args in [("memory.search", {"query": "x"}),
-                          ("memory.by_date", {"date": "2026-01-01"}),
-                          ("memory.delete", {"memory_id": "x",
-                                             "operation_id": "y"}),
-                          ("maintenance.activity.list", {})]:
-            with pytest.raises(_F) as ei:
-                registry.invoke(p, cap, args, None)
-            assert ei.value.code == "FORBIDDEN", cap
 
     def test_revocation_kills_binding(self, actors):
         import secrets as _sec

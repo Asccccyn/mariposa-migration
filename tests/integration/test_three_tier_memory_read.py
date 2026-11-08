@@ -39,26 +39,6 @@ def test_source_can_be_first_call_and_uses_existing_bucket_source_service(actors
     assert 'binding_id' not in json.dumps(data)
 
 
-def test_plain_bucket_only_has_second_layer_and_native_id_still_opens_source(actors,tmp_path):
-    mid,_=_seed(tmp_path,actors);_receipt_with_detail(mid,LONG_TEXT)
-    args={'detail_ref':'dref_test','section':'memory','view':'model'};words=[];text=''
-    for _ in range(100):
-        page=registry.invoke(actors['jiaming'],'memory.detail.read',args,None)['data']
-        text+=page.get('text','');words.extend(page.get('our_words',[]))
-        assert not {'source','relations','keeps','recollections'} & page.keys()
-        if not page.get('next_cursor'):break
-        args['cursor']=page['next_cursor']
-    else:pytest.fail('pagination did not terminate')
-    assert text==LONG_TEXT and words
-    assert all(set(w)=={'speaker','text'} for w in words)
-    original=registry.invoke(actors['jiaming'],'source.memory.open',{'memory_id':page['memory_id']},None)['data']
-    assert [m['text'] for r in original['ranges'] for m in r['messages']]==[f'原文消息{i}' for i in range(4)]
-    # Correction state is fetched through the existing explicit word lookup.
-    listed=registry.invoke(actors['jiaming'],'memory.our_words.list',{'memory_id':mid},None)['data']['words']
-    word=registry.invoke(actors['jiaming'],'memory.words.get',{'word_id':listed[0]['word_id']},None)['data']
-    assert word['source_binding_version']==0
-
-
 def test_relations_direct_read_includes_direction_and_related_body(actors,tmp_path,monkeypatch):
     mid,other=_seed(tmp_path,actors);_receipt_with_detail(mid,LONG_TEXT)
     monkeypatch.setattr(binding,'open_for_memory',lambda *a:pytest.fail('relations must not read sources'))
@@ -85,26 +65,6 @@ def test_source_pages_preserve_long_original_and_reject_cross_section_cursor(act
         else:pytest.fail('pagination did not terminate')
     first_id=full[0]['message_id']
     assert ''.join(x.get('text','') for x in full if x.get('message_id')==first_id)==long
-
-
-def test_source_lookup_and_stale_correction_version_are_still_available(actors,tmp_path):
-    from mariposa.memory import our_words
-    from mariposa.capabilities.model_output import project
-    from mariposa.errors import MariposaError
-    mid,_=_seed(tmp_path,actors);_receipt_with_detail(mid,LONG_TEXT)
-    with db.formal() as conn:
-        sid=conn.execute("SELECT id FROM source_messages WHERE provider_message_id='dm0'").fetchone()['id']
-    held=our_words.append('jiaming',mid,[{'speaker':'qiaosheng','text':'原文消息0','source_ref':'source_msg:'+sid}])
-    wid=held['word_ids'][0]
-    word=registry.invoke(actors['jiaming'],'memory.words.get',{'word_id':wid},None)['data']
-    correction=project('memory.words.get',word,{'word_id':wid})
-    assert correction['source_ref']=='source_msg:'+sid and correction['source_binding_version']==0
-    ordinary=project('memory.our_words.list',{'words':[word]}, {})
-    assert 'source_ref' not in ordinary['words'][0] and 'source_binding_version' not in ordinary['words'][0]
-    args={'word_id':wid,'correction_action':'remove_wrong_binding','expected_source_version':0,'expected_source_ref':correction['source_ref'],'operation_id':'source-correct-once'}
-    registry.invoke(actors['jiaming'],'memory.our_words.source.correct',args,None)
-    with pytest.raises(MariposaError):
-        registry.invoke(actors['jiaming'],'memory.our_words.source.correct',{**args,'operation_id':'source-correct-stale'},None)
 
 
 def test_empty_and_failed_sources_remain_distinct(actors,tmp_path,monkeypatch):

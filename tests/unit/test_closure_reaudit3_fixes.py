@@ -475,15 +475,3 @@ class Test5AnchorExcerpt:
 class Test6FindWordsQueryOnly:
     """#6：find_words 只传 query 不再报 original_request 必填。"""
 
-    def test_query_only_works(self, actors):
-        memory.hold(
-            actors["jiaming"], text="事件正文", memory_date="2026-09-25",
-            date_confidence="exact", original_title="fw6", categories=["daily"],
-            creation_mode="contemporaneous", raw_pending=False,
-            our_words=[{"speaker": "qiaosheng", "text": "梧桐叶落了"                        }])
-        out = registry.invoke(actors["jiaming"], "memory.find_words",
-                              { "operation_id": "op-auto-test_c-0","query": "梧桐"}, None)
-        data = out["data"]
-        assert data["recall_session_id"], \
-            "只传 query 必须正常建 session（original_request 回填）"
-        assert data["candidates"], "梧桐 命中应交付"
