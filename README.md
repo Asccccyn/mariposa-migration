@@ -2,6 +2,8 @@
 
 当前源码基线为 `main`；本轮已部署功能/制品基线 `db3669f`，共享规则源 `c52739d`，交付索引 `e043905`。`fix/autonomous-tools-20261104` 已验收提交同步回 `main`。现行语义见 [CURRENT](docs/memory_runtime/CURRENT.md)；`docs/memory_runtime/BASELINE.md` 仅是 2026-09-26 历史快照。配套 E 的源码分支为 `unified-main-20261102`，已部署 `8bbb246`；源码提交、部署版本和模型行为证据分别核对。
 
+- 2026-11-08（PLAN_NOT_FOUND 契约小修，`af0ed5b`，**已部署** `~/Projects/mariposa-releases/plan-not-found-af0ed5b`，2026-11-08 林石见裁定）：memory.hold 的 plan_ids 绑定失败从裸 NOT_FOUND 独立成码 PLAN_NOT_FOUND 并带 detail.invalid_ids（全部无效 id）；不自动建 plan、不静默丢弃、同事务整回滚。单测四场景（真实/伪造/无 plan_ids/混绑回滚）9/9；unit 全量 1542 passed（13 失败经 stash 对照证实为存量）。生产实测：伪造 plan id → HTTP 404 `{code:PLAN_NOT_FOUND, invalid_ids:[...]}`、零落库。配套 E `c9ec10c`（plan-not-found-c9ec10c）同批部署——E 侧 transport 透传 error.detail + 薄转译 `{error_code,invalid_ids,fix}`。
+
 - 2026-11-04（已部署 `db3669f`，发布目录 `~/Projects/mariposa-releases/memory-autonomy-20261104-db3669f`）：P1 `223e087` 修公开 trace 深度与计划链接读取；P2 `0d684d0` 修正式原文证据、JEV 缓存身份、最终交付回执与详情读取（runtime 19）；P4 `c52739d` 扩展既有共享合同导出及可操作结果，生成制品 `db3669f`。两仓隔离 HTTP 与针对性验证通过；16 个正式记忆相关表与发布前恢复点一致，未做真实模型试验。配套 E `8bbb246` 已发布；完整证据在本轮 E 的 `docs/reports/MEMORY_AUTONOMOUS_TOOLS_20261104.md`。
 
 - 2026-10-27（**已部署并重启**，代码 `7d0e002`，发布目录 `~/Projects/mariposa-releases/voice-backend-20261027`）：幂等附件补同步及精确消息读取附属信息已上线；正式库迁移到 v42，health 为 200。原归档 worker 保持角色/stream 范围不变，仅在 `source.ingest`、`source.ingest.status` 之外增加 `source.attachments.sync`；沿用原令牌。隔离写后读和四仓联合验证通过，本次上线只核对健康/版本/权限，未触发真实 JEV。回退资料：`~/Backups/pre-voice-backend-20261027-160943`。
