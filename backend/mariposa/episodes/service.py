@@ -627,6 +627,12 @@ def list_episodes(principal, a: dict) -> dict:
         # 近期引用热度排序（宿主用户 2026-11-07 裁定）：引用时刻优先、引用数为热度、
         # episode_id 定序；游标=三元 keyset（sort_key=COALESCE(last_ref_at, updated_at)）
         cursor = a.get("cursor")
+        if isinstance(cursor, dict) and not cursor.get("sort_key_before") \
+                and (cursor.get("updated_before") or cursor.get("episode_id_before")):
+            # 旧版 updated_before 游标在排序键变更后不再可解释——显式拒绝而非
+            # 静默忽略回第一页（Codex 审计 P1：续页曾会重复首页）
+            raise Forbidden("游标已随排序升级失效，请从第一页重新读取",
+                            code="CURSOR_STALE")
         if isinstance(cursor, dict) and cursor.get("sort_key_before"):
             where += (" AND (COALESCE(last_ref_at, updated_at) < ?"
                       " OR (COALESCE(last_ref_at, updated_at) = ?"

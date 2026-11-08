@@ -207,6 +207,10 @@ def _register() -> dict[str, Capability]:
                     "不是普通 Recall，不参与记忆召回（分层边界）")
     add("source.message.get", _source_message_get, _owners(), False,
         description="按 provider UUID 精确打开原文消息（含前后上下文）")
+    add("source.range.open", _source_range_open, _owners(), False,
+        description="打开原文消息区间（语义绑定的动态查看入口；for_binding "
+                    "返回 hold 绑定所需 source_revision——Codex 审计 P0 恢复："
+                    "写侧 event_source_ranges 合同仍要求 revision）")
     add("source.selection.open", _source_selection_open, _owners(), False,
         description="按钉住成员 manifest 读回片段（逐成员 hash 核对，"
                     "漂移显式标注不静默）")
@@ -977,6 +981,16 @@ def _source_message_get(principal: Principal, a: dict) -> dict:
         context=_int_arg(a, "context", 5, 0, 50),
         include_content=bool(a.get("include_content")),
         provider=a.get("provider"))
+
+
+def _source_range_open(principal: Principal, a: dict) -> dict:
+    return source_query.open_range(
+        str(a.get("conversation_id", "")),
+        str(a.get("start_message_id", "")),
+        str(a.get("end_message_id", "")),
+        start_char_offset=a.get("start_char_offset"),
+        end_char_offset=a.get("end_char_offset"),
+        include_content=bool(a.get("include_content")), for_binding=bool(a.get("for_binding")))
 
 
 def _source_conversation_get(principal: Principal, a: dict) -> dict:

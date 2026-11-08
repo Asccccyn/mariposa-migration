@@ -62,5 +62,3 @@ def test_retired_capabilities_uncallable(c):
 def test_unknown_capability_404(c):
     r = call(c, "qiaosheng", "exec.sql", {"q": "SELECT 1"})
     assert r.status_code == 404
-
-

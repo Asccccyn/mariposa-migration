@@ -511,3 +511,14 @@ class TestListAndGet:
     def test_get_not_found(self, actors):
         with pytest.raises(NotFound):
             ep.get(actors["jiaming"], {"episode_id": "ep_none"})
+
+class TestLegacyCursorRejected:
+    def test_updated_before_cursor_rejected_not_silently_first_page(self, actors):
+        """Codex 审计 P1：旧 updated_before 游标显式 CURSOR_STALE，不静默回第一页。"""
+        _start(actors, label="旧游标事件甲")
+        with pytest.raises(Forbidden) as ei:
+            ep.list_episodes(actors["jiaming"], {
+                "scope_id": SCOPE,
+                "cursor": {"updated_before": "2026-01-01T00:00:00Z",
+                           "episode_id_before": "ep_x"}})
+        assert ei.value.code == "CURSOR_STALE"
