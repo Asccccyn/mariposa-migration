@@ -144,13 +144,47 @@ class TestPlanMapping:
 
     def test_plan_link_with_unknown_plan_rejected(self, actors):
         from mariposa.plans import service as plans
-        plans.create("jiaming", "真实计划", state="active")
-        with pytest.raises(NotFound):
+        real = plans.create("jiaming", "真实计划", state="active")
+        with db.formal() as conn:
+            before = conn.execute(
+                "SELECT (SELECT COUNT(*) FROM memories) +"
+                " (SELECT COUNT(*) FROM plan_memory_links)").fetchone()[0]
+        # 2026-11-08 林石见裁定回归：伪造 plan id → PLAN_NOT_FOUND 带
+        # 全部无效 id（不再裸 NOT_FOUND 被 est 拼成 HOLD_NOT_FOUND）
+        with pytest.raises(NotFound) as ei:
             memory.hold(
                 actors["jiaming"], text="绑到不存在的计划", memory_date="2026-09-25",
                 date_confidence="exact", original_title="z",
                 categories=["plan"], creation_mode="contemporaneous",
-                raw_pending=False, plan_ids=["plan_nope"])
+                raw_pending=False, plan_ids=["plan_nope", "plan_nope2"])
+        assert ei.value.code == "PLAN_NOT_FOUND"
+        assert ei.value.detail["invalid_ids"] == ["plan_nope", "plan_nope2"]
+        # 混绑（真实+伪造）同样拒绝且无部分写入：同事务回滚，桶/链接零增长
+        with pytest.raises(NotFound) as e2:
+            memory.hold(
+                actors["jiaming"], text="混绑", memory_date="2026-09-25",
+                date_confidence="exact", original_title="z2",
+                categories=["plan"], creation_mode="contemporaneous",
+                raw_pending=False,
+                plan_ids=[real["plan_id"], "plan_fake"])
+        assert e2.value.detail["invalid_ids"] == ["plan_fake"]
+        with db.formal() as conn:
+            after = conn.execute(
+                "SELECT (SELECT COUNT(*) FROM memories) +"
+                " (SELECT COUNT(*) FROM plan_memory_links)").fetchone()[0]
+        assert after == before, "校验失败整事务回滚——不留半写桶或错误链接"
+        # 全部真实 id 正常绑定（成功路径不回归）
+        ok = memory.hold(
+            actors["jiaming"], text="绑真实计划", memory_date="2026-09-25",
+            date_confidence="exact", original_title="z3",
+            categories=["plan"], creation_mode="contemporaneous",
+            raw_pending=False, plan_ids=[real["plan_id"]])
+        with db.formal() as conn:
+            linked = conn.execute(
+                "SELECT COUNT(*) FROM plan_memory_links WHERE plan_id=?"
+                " AND memory_id=?", (real["plan_id"], ok["memory_id"])
+            ).fetchone()[0]
+        assert linked == 1
 
 
 class TestMediaTwoPhase:

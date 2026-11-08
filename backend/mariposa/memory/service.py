@@ -373,11 +373,16 @@ def hold_in_tx(
     # WR-02（2026-10-04 全量审计）：非空 plan_ids 一律写绑定——
     # 不再依赖分类恰含 plan（此前 daily+plan_ids 静默丢绑定）
     if plan_ids:
-        for pid in dict.fromkeys(plan_ids):
+        # 2026-11-08 林石见裁定：不存在的 plan 独立成码 PLAN_NOT_FOUND 并带回
+        # 全部无效 id（旧裸 NOT_FOUND 被 est 拼成 HOLD_NOT_FOUND，模型误读成
+        # "记忆不存在"）；不自动建 plan、不静默丢弃——校验失败整事务回滚
+        missing = [
+            pid for pid in dict.fromkeys(plan_ids)
             if not conn.execute(
-                    "SELECT 1 FROM plans WHERE id=?",
-                    (pid,)).fetchone():
-                raise NotFound("plan not found", plan_id=pid)
+                "SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone()]
+        if missing:
+            raise NotFound("plan not found", code="PLAN_NOT_FOUND",
+                           invalid_ids=missing)
         for pid in dict.fromkeys(plan_ids):
             conn.execute(
                 "INSERT OR IGNORE INTO plan_memory_links(link_id,"
