@@ -185,6 +185,38 @@ function buildGroups(buckets: Bucket[]) {
 }
 
 /* ---------- App ---------- */
+// ALB-03（相册整改 2026-11-08）：M 原文页实际图片渲染——按附属元数据里的 M 对象
+// sha 经 /api/media/object 取字节（会话 Bearer；<img> 不能带头，fetch→blob→objectURL）。
+// 取失败如实显示"图片暂不可读"，不显示占位伪装成功；语音/无 sha 附件仍显示计数行。
+function AttachmentImage({ sha, mime }: { sha: string; mime?: string }) {
+  const [url, setUrl] = useState<string | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let objectUrl: string | null = null
+    let alive = true
+    fetch('/api/media/object/' + sha, { headers: { Authorization: 'Bearer ' + session.token } })
+      .then((r) => { if (!r.ok) throw new Error('HTTP_' + r.status); return r.blob() })
+      .then((b) => { if (!alive) return; objectUrl = URL.createObjectURL(b); setUrl(objectUrl) })
+      .catch(() => { if (alive) setFailed(true) })
+    return () => { alive = false; if (objectUrl) URL.revokeObjectURL(objectUrl) }
+  }, [sha])
+  if (failed) return <span className="mt-2 block text-xs text-[#b3554d]">图片暂不可读（对象缺失或无权限）</span>
+  if (!url) return <span className="mt-2 block text-xs text-[#a8862c]">图片加载中…</span>
+  return <img src={url} alt="消息附件" className="mt-2 max-w-[220px] rounded border border-[#e5ddc9]" {...(mime && mime !== 'image/*' ? {} : {})} />
+}
+
+function attachmentObjectImages(m: { attachments_meta?: Array<{ kind?: string; payload?: { sha?: string; mime?: string; ref?: string } }> }): Array<{ sha: string; mime?: string }> {
+  const out: Array<{ sha: string; mime?: string }> = []
+  const seen = new Set<string>()
+  for (const meta of m.attachments_meta ?? []) {
+    const sha = meta?.payload?.sha
+    if (meta?.kind !== 'media' || typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha) || seen.has(sha)) continue
+    seen.add(sha)
+    out.push({ sha, mime: typeof meta.payload?.mime === 'string' ? meta.payload.mime : undefined })
+  }
+  return out
+}
+
 export default function App() {
   const [authed, setAuthed] = useState(false)
   const [booting, setBooting] = useState(false)
@@ -1435,6 +1467,7 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
                           ? 'min-w-0 max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-[15px] leading-relaxed text-[#1f1e1d]'
                           : 'min-w-0 max-w-full serif whitespace-pre-wrap [overflow-wrap:anywhere] text-[15.5px] leading-relaxed text-[#1f1e1d]'}>
                           {m.text || '（无用户可见正文）'}
+                          {attachmentObjectImages(m).map((img) => <AttachmentImage key={img.sha} sha={img.sha} mime={img.mime} />)}
                           {!!m.attachments?.length && <p className="mt-2 text-xs text-[#a8862c]">此消息含 {m.attachments.length} 个附件</p>}
                         </div>
                         <div className={`mt-1 flex items-center ${isHuman ? 'pr-1.5' : 'pl-1.5'}`}>
