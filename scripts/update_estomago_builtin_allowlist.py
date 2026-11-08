@@ -62,6 +62,9 @@ ALLOWLIST = [
     # E 侧 apps/host MediaService 经主凭据把媒体字节落正到 M（prepare/finalize 走
     # capability 面；stage PUT 与 object GET 是字节端点，只验 binding 不走白名单）。
     "media.upload.prepare", "media.upload.finalize",
+    # —— 存档文本检索（相册整改 ALB-13，2026-11-08）：archives_search 工具经主凭据
+    # 调 source.search（include_ids 限定存档消息集；不参与普通 Recall）。
+    "source.search",
 ]
 
 

@@ -918,7 +918,8 @@ def _source_search(principal: Principal, a: dict) -> dict:
         conversation_id=a.get("conversation_id"),
         date_from=a.get("date_from"), date_to=a.get("date_to"),
         limit=_int_arg(a, "limit", 20, 1, 500),
-        offset=_int_arg(a, "offset", 0, 0, 100000))
+        offset=_int_arg(a, "offset", 0, 0, 100000),
+        include_ids=a.get("include_ids") if isinstance(a.get("include_ids"), list) else None)
 
 
 def _source_message_get(principal: Principal, a: dict) -> dict:

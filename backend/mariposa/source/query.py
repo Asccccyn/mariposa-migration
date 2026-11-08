@@ -43,7 +43,8 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
            speakers_excluded: list[str] | None = None,
            date_ranges_excluded: list[dict] | None = None,
            anchor_terms: list[str] | None = None,
-           exclude_ids: list[str] | None = None) -> dict:
+           exclude_ids: list[str] | None = None,
+           include_ids: list[str] | None = None) -> dict:
     """原文专项搜索：关键词 + 说话人 + 日期区间 + 会话过滤（同集分页）。
 
     fts_expr：已编译的 FTS 表达式（含 OR 等布尔组合）直接使用，不再
@@ -73,6 +74,18 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
         marks = ",".join("?" * len(ex_ids))
         where.append(f"m.id NOT IN ({marks})")
         params += ex_ids
+    # 相册重构 ALB-13（2026-11-08）：include_ids=候选限定在给定 source_messages.id
+    # 集内（FTS5 排序即 BM25；对话存档文本检索限定存档消息集）。空集=无候选；
+    # 上限 500 防 IN 膨胀。与 exclude_ids 同一校验口径（仅 sm_ 前缀）。
+    in_ids = sorted({x for x in (include_ids or [])
+                     if isinstance(x, str) and x.startswith("sm_")})[:500]
+    if include_ids is not None:
+        if not in_ids:
+            where.append("0")
+        else:
+            marks = ",".join("?" * len(in_ids))
+            where.append(f"m.id IN ({marks})")
+            params += in_ids
     if speaker:
         where.append("m.speaker=?")
         params.append(speaker)
