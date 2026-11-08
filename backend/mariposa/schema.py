@@ -1271,6 +1271,11 @@ CREATE INDEX IF NOT EXISTS idx_src_att_meta_msg
 CREATE INDEX IF NOT EXISTS idx_src_att_meta_smid
   ON source_message_attachments_meta(source_message_id);
 """),
+    (43, """
+-- 近期引用热度（宿主用户 2026-11-07 裁定）：episode 引用时刻列——
+-- start/continue/correct 引用集合变化时刷新；pause/label 类转移不动。
+ALTER TABLE semantic_episodes ADD COLUMN last_ref_at TEXT;
+"""),
 ]
 
 

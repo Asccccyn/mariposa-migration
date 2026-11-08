@@ -458,6 +458,37 @@ class TestCasAndScope:
         assert c2["revision"] == c["revision"] + 1
 
 
+class TestReferenceHeatOrdering:
+    def test_recently_referenced_ranks_first(self, actors):
+        """宿主用户 2026-11-07 裁定：近期引用热度排序——引用集合变化刷新
+        last_ref_at；pause 等无关转移不顶起排序；并列时引用数为热度。"""
+        ack_a = [_ingest(actors["worker"], "ha1", "引用证据甲")]
+        ack_a2 = [_ingest(actors["worker"], "ha2", "引用证据甲续")]
+        ack_b = [_ingest(actors["worker"], "hb1", "引用证据乙")]
+        a = _start(actors, label="旧但刚被引用", acks=ack_a)
+        b = _start(actors, label="新但只暂停过", acks=ack_b)
+        # b：pause——无关转移（updated_at 变，last_ref_at 保持 start 时刻）
+        ep.apply(actors["jiaming"], {
+            "action": "pause", "scope_id": SCOPE,
+            "episode_id": b["episode_id"], "expected_revision": b["revision"],
+            "reason_code": "waiting"})
+        # a：continue 追加引用——last_ref_at 刷新为最新
+        ep.apply(actors["jiaming"], {
+            "action": "continue", "scope_id": SCOPE,
+            "episode_id": a["episode_id"], "expected_revision": a["revision"],
+            "reason_code": "same_episode",
+            "source_selections": [_seg(x) for x in ack_a2]})
+        out = ep.list_episodes(actors["jiaming"], {"scope_id": SCOPE,
+                                                   "states": ["OPEN", "QUIESCENT"]})
+        ids = [e["episode_id"] for e in out["episodes"]]
+        assert ids.index(a["episode_id"]) < ids.index(b["episode_id"]), \
+            "近期被引用的事件应排在前（引用时刻并列时按引用数热度）"
+        row_a = next(e for e in out["episodes"] if e["episode_id"] == a["episode_id"])
+        row_b = next(e for e in out["episodes"] if e["episode_id"] == b["episode_id"])
+        assert row_a["last_ref_at"] >= row_b["last_ref_at"], "continue 刷新引用时刻"
+        assert row_a["ref_count"] == 2 and row_b["ref_count"] == 1
+
+
 class TestListAndGet:
     def test_list_scoped_and_filtered(self, actors):
         _start(actors, label="事件甲")
@@ -470,7 +501,12 @@ class TestListAndGet:
         listed = ep.list_episodes(
             actors["jiaming"], {"scope_id": SCOPE, "limit": 1})
         assert listed["count"] == 1 and listed["has_more"] is True
-        assert listed["next_cursor"]["updated_before"], "续页游标可消费"
+        cur = listed["next_cursor"]
+        assert cur["sort_key_before"] and cur["episode_id_before"], "续页游标可消费"
+        page2 = ep.list_episodes(
+            actors["jiaming"], {"scope_id": SCOPE, "limit": 1, "cursor": cur})
+        assert page2["count"] == 1 and page2["episodes"][0]["episode_id"] != \
+            listed["episodes"][0]["episode_id"], "三元 keyset 续页不重不漏"
 
     def test_get_not_found(self, actors):
         with pytest.raises(NotFound):

@@ -308,6 +308,8 @@ def _emit(row: dict) -> dict:
         "last_reason_code": row["last_reason_code"],
         "created_by": row["created_by"],
         "created_at": row["created_at"],
+        "last_ref_at": row["last_ref_at"],
+        "ref_count": len(json.loads(row["source_selections_json"])),
         "updated_at": row["updated_at"],
         "closed_recorded_at": row["closed_recorded_at"],
     }
@@ -397,12 +399,13 @@ def _apply_tx(conn, principal, action, scope_id, reason, a, note) -> dict:
         conn.execute(
             "INSERT INTO semantic_episodes(episode_id, scope_id, label,"
             " state, revision, source_selections_json, decision_source_refs_json,"
-            " last_reason_code, created_by, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            " last_reason_code, created_by, created_at, updated_at, last_ref_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (eid, scope_id, label.strip(), "OPEN", 1,
              json.dumps(segments, ensure_ascii=False),
              json.dumps([], ensure_ascii=False),
-             reason, principal.principal_id, now, now))
+             reason, principal.principal_id, now, now,
+             now if segments else None))  # 近期引用热度：start 自带引用即记
         audit.record(conn, "episode.started", principal.principal_id,
                      resource_id=eid,
                      payload={"scope": scope_id, "label": label.strip(),
@@ -477,12 +480,14 @@ def _apply_tx(conn, principal, action, scope_id, reason, a, note) -> dict:
             "UPDATE semantic_episodes SET state=?, revision=?,"
             " source_selections_json=?, terminal_source_ref=?,"
             " decision_source_refs_json=?, last_reason_code=?,"
-            " closed_recorded_at=?, updated_at=? WHERE episode_id=?",
+            " closed_recorded_at=?, updated_at=?, last_ref_at=? WHERE episode_id=?",
             (corrected, row["revision"] + 1,
              json.dumps(new_members, ensure_ascii=False),
              terminal_ref,
              json.dumps(new_decision, ensure_ascii=False),
-             reason, new_closed, now, eid))
+             reason, new_closed, now,
+             now if new_members != prev_members else row["last_ref_at"],
+             eid))
         audit.record(conn, "episode.corrected", principal.principal_id,
                      resource_id=eid,
                      payload={
@@ -560,16 +565,19 @@ def _apply_tx(conn, principal, action, scope_id, reason, a, note) -> dict:
         return {"episode_id": eid, "state": "QUIESCENT",
                 "revision": row["revision"], "no_change": True}
 
+    # 近期引用热度（宿主用户 2026-11-07 裁定）：引用集合变化才刷新 last_ref_at——
+    # pause/label 类转移不动它，排序不被无关更新顶起
+    ref_now = now if segments_now != prev_members else row["last_ref_at"]
     conn.execute(
         "UPDATE semantic_episodes SET state=?, revision=?,"
         " source_selections_json=?, terminal_source_ref=?,"
         " decision_source_refs_json=?, last_reason_code=?,"
-        " closed_recorded_at=?, updated_at=? WHERE episode_id=?",
+        " closed_recorded_at=?, updated_at=?, last_ref_at=? WHERE episode_id=?",
         (new_state, row["revision"] + 1,
          json.dumps(segments_now, ensure_ascii=False),
          terminal_ref,
          json.dumps(decision_refs, ensure_ascii=False),
-         reason, closed_at, now, eid))
+         reason, closed_at, now, ref_now, eid))
     audit.record(conn, f"episode.{action}d", principal.principal_id,
                  resource_id=eid,
                  payload={"from": prev_state, "to": new_state,
@@ -616,13 +624,21 @@ def list_episodes(principal, a: dict) -> dict:
             marks = ",".join("?" * len(states))
             where += f" AND state IN ({marks})"
             params += states
-        # 默认最近更新在前；游标=updated_at+episode_id keyset
+        # 近期引用热度排序（宿主用户 2026-11-07 裁定）：引用时刻优先、引用数为热度、
+        # episode_id 定序；游标=三元 keyset（sort_key=COALESCE(last_ref_at, updated_at)）
         cursor = a.get("cursor")
-        if isinstance(cursor, dict) and cursor.get("updated_before"):
-            where += " AND (updated_at < ? OR (updated_at = ? AND episode_id < ?))"
-            params += [cursor["updated_before"], cursor["updated_before"],
+        if isinstance(cursor, dict) and cursor.get("sort_key_before"):
+            where += (" AND (COALESCE(last_ref_at, updated_at) < ?"
+                      " OR (COALESCE(last_ref_at, updated_at) = ?"
+                      " AND (json_array_length(source_selections_json) < ?"
+                      " OR (json_array_length(source_selections_json) = ?"
+                      " AND episode_id < ?))))")
+            params += [cursor["sort_key_before"], cursor["sort_key_before"],
+                       cursor.get("refs_before", 0), cursor.get("refs_before", 0),
                        cursor.get("episode_id_before", "")]
-        where += " ORDER BY updated_at DESC, episode_id DESC LIMIT ?"
+        where += (" ORDER BY COALESCE(last_ref_at, updated_at) DESC,"
+                  " json_array_length(source_selections_json) DESC,"
+                  " episode_id DESC LIMIT ?")
         params.append(limit + 1)
         rows = conn.execute(
             f"SELECT * FROM semantic_episodes WHERE {where}",
@@ -634,6 +650,8 @@ def list_episodes(principal, a: dict) -> dict:
                  "has_more": has_more}
     if has_more and rows:
         last = rows[-1]
-        out["next_cursor"] = {"updated_before": last["updated_at"],
-                              "episode_id_before": last["episode_id"]}
+        out["next_cursor"] = {
+            "sort_key_before": last["last_ref_at"] or last["updated_at"],
+            "refs_before": len(json.loads(last["source_selections_json"])),
+            "episode_id_before": last["episode_id"]}
     return out
