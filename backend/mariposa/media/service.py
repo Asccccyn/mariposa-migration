@@ -21,7 +21,7 @@ _MAX_SIZE = 20 * 1024 * 1024
 # ——E 的 creation_icon/creation_work 用途接受 image/svg+xml 与 text/html，M 白名单
 # 此前只有位图/音视频/pdf，SVG/互动作品源码无法落正。扩展仅新增两项，不动既有类别。
 _ALLOWED_MIME = re.compile(
-    r"^(image/(png|jpeg|gif|webp|svg\+xml)|audio/(mpeg|wav|ogg|mp4)|video/mp4|"
+    r"^(image/(png|jpeg|gif|webp|svg\+xml)|audio/(mpeg|wav|ogg|mp4|webm)|video/mp4|"
     r"application/pdf|text/html)$")
 
 # upload token 的服务端字符集（token_urlsafe 输出：字母数字 _ -）。
