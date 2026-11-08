@@ -301,3 +301,26 @@ class TestSelfAudit1005bOffsets:
         with db.formal() as conn:
             assert conn.execute(
                 "SELECT COUNT(*) c FROM memories").fetchone()["c"] == 0
+
+def test_deleted_memory_replay_does_not_recreate(seeded):
+    """Codex 审计 P1 恢复：删除后同 op hold 重放不自建桶；载具按现行
+    memory.deletion.direct（原 memory.delete 已退役）。"""
+    jiaming = seeded["actors"]["jiaming"]
+    args = {"text": "无来源记忆", "original_title": "无来源记忆",
+            "categories": ["daily"],
+            "creation_mode": "contemporaneous",
+            "operation_id": "hold-nd"}
+    r = registry.invoke(jiaming, "memory.hold", args, None)["data"]
+    registry.invoke(jiaming, "memory.deletion.direct",
+                    {"memory_id": r["memory_id"],
+                     "operation_id": "del-1"}, None)
+    r2 = registry.invoke(jiaming, "memory.hold", args, None)["data"]
+    assert r2["memory_id"] == r["memory_id"]
+    with db.formal() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) c FROM memories WHERE memory_id=?",
+            (r["memory_id"],)).fetchone()["c"] == 0
+    st = registry.invoke(jiaming, "memory.hold.status",
+                         {"operation_id": "hold-nd"}, None)["data"]
+    assert st["completed"] is True
+    assert st["memory_current"]["exists"] is False

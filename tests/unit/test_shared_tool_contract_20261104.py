@@ -35,3 +35,26 @@ def test_emotion_text_count_excludes_tag_only_rows(actors):
     assert result['mood_tag_counts']['开心']==1
     assert result['mood_text_memories']==1
     assert result['retrieval_enabled'] is False
+
+def test_public_hold_and_query_boundaries_do_not_coerce_or_invent_defaults():
+    """Codex 审计 P1 恢复：hold 类型严格性与 query_plan 缺省语义（原函数仅末行
+    find_words 退役，其余在用断言曾随整删丢失——按现行载具恢复）。"""
+    hold = {'original_title': '合成', 'text': '合成正文', 'categories': ['daily', 'sweet'], 'creation_mode': 'contemporaneous'}
+    validate('memory.hold', hold)
+    with pytest.raises(Forbidden):
+        validate('memory.hold', {**hold, 'creation_mode': 'retrospective'})
+    validate('memory.hold', {**hold, 'creation_mode': 'retrospective', 'memory_date': '2026-10-01'})
+    for value in ('true', 1, []):
+        with pytest.raises(Forbidden):
+            validate('memory.hold', {**hold, 'raw_pending': value})
+    good = {'original_request': '旧事', 'channels': ['event'], 'explicit_constraints': {'event_date': {'from': '2026-10-01', 'to': '2026-10-02'}}}
+    validate('memory.recall.start', {'request_ref': 'synthetic', 'query_plan': good})
+    for change in ({'channels': ['raw']}, {'lexical_terms': '旧事'}, {'explicit_constraints': {'event_date': {'from': False}}}):
+        with pytest.raises(Forbidden):
+            validate('memory.recall.start', {'request_ref': 'synthetic', 'query_plan': {**good, **change}})
+    original = {'original_request': '旧事'}
+    normalized = validate_query_plan(original)
+    assert original == {'original_request': '旧事'}
+    assert normalized['channels'] == ['event']
+    assert plan_token_groups(normalized) == ([], [['旧', '事']])
+    assert validate_query_plan({'original_request': '旧话', 'channels': ['words']})['intent'] == 'find_words'

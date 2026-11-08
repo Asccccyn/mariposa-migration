@@ -62,3 +62,8 @@ def test_retired_capabilities_uncallable(c):
 def test_unknown_capability_404(c):
     r = call(c, "qiaosheng", "exec.sql", {"q": "SELECT 1"})
     assert r.status_code == 404
+
+def test_worker_forbidden_on_owner_level_source_binding(c):
+    """Codex 审计 P1 恢复：退役整删曾带走仍在用的权限断言——worker 无 owner 级语义绑定。"""
+    assert call(c, "worker", "source.binding.bind", {}).status_code == 403
+    assert call(c, "worker", "memory.recall", {"query": "x"}).status_code == 403

@@ -163,3 +163,14 @@ class TestPlanConcurrentVersion:
             ).fetchone()["c"]
         assert v == 2, "版本只前进一次"
         assert running == 0, "败者不得遗留 running 幂等记录"
+    def test_replay_after_physical_delete_rejected(self, actors):
+        """Codex 审计 P1 恢复：物理删除后同 key 重放旧正文结构化拒绝
+        （载具按现行 memory.deletion.direct）。"""
+        mid = _hold(actors, "待删除正文")["memory_id"]
+        registry.invoke(actors["jiaming"], "memory.open",
+                        {"memory_id": mid}, "open-k2")
+        registry.invoke(actors["jiaming"], "memory.deletion.direct",
+                        {"memory_id": mid, "operation_id": "del-k2"}, None)
+        with pytest.raises(StaleOperation):
+            registry.invoke(actors["jiaming"], "memory.open",
+                            {"memory_id": mid}, "open-k2")

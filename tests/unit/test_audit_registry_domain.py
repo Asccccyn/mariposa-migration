@@ -106,3 +106,27 @@ class TestRetiredTableResidue:
         out2 = registry.invoke(actors["jiaming"],
                                "maintenance.jobs.status", {}, None)
         assert out2["ok"] is True
+
+class TestMcpBadMethodAndParamsShapes:
+    """Codex 审计 P1 恢复：method 数值/params 数组/arguments 数组的 envelope 拒绝仍在保护面。"""
+
+    def _client(self):
+        from fastapi.testclient import TestClient
+        from mariposa.app import app
+        return TestClient(app)
+
+    def test_mcp_bad_method_and_params(self, actors):
+        with self._client() as c:
+            r = c.post("/mcp", content=b'{"id":1,"method":1}',
+                       headers={"Authorization": f"Bearer {TOKENS['jiaming']}"})
+            assert r.json()["error"]["code"] == -32600
+            r2 = c.post("/mcp",
+                        content=(b'{"id":2,"method":"tools/call","params":[1]}'),
+                        headers={"Authorization": f"Bearer {TOKENS['jiaming']}"})
+            assert r2.json()["error"]["code"] == -32600
+            r3 = c.post("/mcp",
+                        content=(b'{"id":3,"method":"tools/call",'
+                                 b'"params":{"name":"mariposa_memory_recall",'
+                                 b'"arguments":[1]}}'),
+                        headers={"Authorization": f"Bearer {TOKENS['jiaming']}"})
+            assert r3.json()["error"]["code"] == -32600

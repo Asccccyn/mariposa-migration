@@ -188,3 +188,14 @@ class TestEstomagoAllowlistRecovery:
             registry.invoke(actors["estomago"], "memory.get",
                             {"memory_id": "00001"}, None)
         assert ei.value.code == "FORBIDDEN"
+
+class TestSchemaEnumSingleSourceHoldHalf:
+    def test_schema_enum_single_source_hold_mood(self):
+        """Codex 审计 P1 恢复：hold 心情枚举/maxItems 从 MOOD_CATEGORIES 单源构建
+        （原函数前半 by_emotion 已退役，hold 半段曾随整删丢失）。"""
+        from mariposa.capabilities import input_schemas
+        hold = input_schemas.schema_for("memory.hold")
+        mood = hold["properties"]["mood"]["properties"]["tags"]
+        assert mood["items"]["enum"] == list(memory.MOOD_CATEGORIES)
+        assert mood["maxItems"] == memory.MOOD_TAGS_MAX
+        assert len(memory.MOOD_CATEGORIES) >= 1  # 词表为空即失效——显式失败好过静默漂移

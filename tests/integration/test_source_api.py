@@ -82,4 +82,12 @@ def test_mcp_tools_expose_source(c):
                              "mariposa_source_ingest_status",
                              "mariposa_source_attachments_sync"}
 
-
+def test_upload_broken_json_structured_reject(c, tmp_path):
+    """Codex 审计 P1 恢复：坏 JSON 上传→import 结构化 400（原函数的
+    batches 状态查询半段随能力退役；失败记录可见性去向待宿主用户裁定）。"""
+    data = (FIXTURES / "broken.json").read_bytes()
+    r = c.put("/api/source/upload", content=data, headers=auth("jiaming"))
+    up = r.json()["data"]
+    r = call(c, "jiaming", "source.import", {"path": up["upload_path"],
+                                              "filename": "broken.json"})
+    assert r.status_code == 400  # 结构化拒绝，不得静默

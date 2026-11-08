@@ -63,3 +63,18 @@ class TestHandlerContractSchemas:
             sc.validate("memory.get",
                         {"memory_id": "00001", "version": 2})  # 非公开参数
 
+class TestSchemaServedFromV2SingleSource:
+    def test_schema_served_from_v2_single_source(self):
+        """Codex 审计 P1 恢复：schema_for 对每个现行键返回 V2 正本（同一对象）——
+        无 fallback、无第二来源（退役批曾整函数误删此在用断言）。"""
+        for cap in sc.V2_INPUT_SCHEMAS:
+            assert sc.schema_for(cap) is sc.V2_INPUT_SCHEMAS[cap], \
+                f"{cap} 的 schema 不是 V2 正本"
+        for cap in ("memory.hold", "memory.update", "source.range.open"):  # range.open 已随 Codex P0 修复恢复
+            assert sc.schema_for(cap) is not None
+
+    def test_registered_coverage_no_new_schemaless(self):
+        reg = set(registry.REGISTRY.keys())
+        v2 = set(sc.V2_INPUT_SCHEMAS)
+        assert reg - v2 == set(), \
+            f"注册能力缺现行 schema: {sorted(reg - v2)}"
