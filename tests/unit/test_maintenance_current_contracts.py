@@ -82,6 +82,9 @@ def test_contract_export_does_not_migrate_or_connect(monkeypatch):
 
     monkeypatch.setattr(Path, "write_text", capture)
     root = Path(__file__).parents[2]
+    import sys as _sys
+    # runpy 继承宿主 argv（pytest 参数会污染 argparse）——在边界注入脚本自身 argv
+    monkeypatch.setattr(_sys, "argv", ["export_contracts.py"])
     runpy.run_path(str(root / "scripts/export_contracts.py"), run_name="__main__")
     exported = written["capabilities.v1.json"]["capabilities"]
     assert {cap["canonical_name"] for cap in exported} == set(registry.REGISTRY)

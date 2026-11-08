@@ -130,6 +130,9 @@ class TestSearchPoolTruncation:
         assert out.get("coverage") == "partial_pool_cap"
 class TestSparseDenseReplayNotVerbatimAfterRevokeRestored:
     def test_sparse_dense_replay_not_verbatim_after_revoke(self, actors):
+        """Codex 复审 R2 修正：old 包必须在撤销前取得（那才是后续可被重放的
+        旧包）；撤销换代后 revalidate_replayed 必须剔除/降级过期 verbatim 证据。
+        此前 old 在撤销后取——候选恒空，末尾断言从未执行。dense 路径未覆盖，如实声明。"""
         msg_id = _seed_src("撤销链路原文", "rvk")
         ref = f"source_msg:{msg_id}"
         w = _hold(actors, "撤销链路话语",
@@ -140,13 +143,25 @@ class TestSparseDenseReplayNotVerbatimAfterRevokeRestored:
             word_id = conn.execute(
                 "SELECT word_id FROM memory_our_words WHERE memory_id=?",
                 (w["memory_id"],)).fetchone()["word_id"]
+        # 撤销前保存的 start 包——含 verbatim 证据（可被后续重放的旧事实）
+        old = registry.invoke(actors["jiaming"], "memory.recall.start", {
+            "query_plan": {"original_request": "撤销链路",
+                           "channels": ["words"],
+                           "lexical_terms": ["撤销链路"]},
+            "operation_id": "rvk-old"}, None)["data"]
+        old_word_candidates = [c for c in old.get("candidates", [])
+                               if c.get("resource_ref", "").startswith("our_word:")]
+        assert old_word_candidates, "前置：撤销前旧包含 our_word 候选（否则重放断言无对象）"
+        assert any(ev.get("evidence_kind") == "word_verbatim"
+                   for c in old_word_candidates for ev in c.get("evidence") or []), \
+            "前置：撤销前证据为 word_verbatim"
         # 公开撤销（换代 v0→v1）
         registry.invoke(actors["jiaming"], "memory.our_words.source.correct",
                         {"word_id": word_id, "expected_source_ref": ref,
                          "expected_source_version": 0,
                          "correction_action": "remove_wrong_binding",
                          "operation_id": "rvk-rm"}, None)
-        # sparse
+        # sparse：撤销后新检索不得再签 verbatim（RA-012）
         r1 = registry.invoke(actors["jiaming"], "memory.recall.start", {
             "query_plan": {"original_request": "撤销链路",
                            "channels": ["words"],
@@ -156,14 +171,7 @@ class TestSparseDenseReplayNotVerbatimAfterRevokeRestored:
             for ev in c.get("evidence") or []:
                 assert ev.get("evidence_kind") != "word_verbatim", \
                     "撤销来源后 sparse 不得再签 verbatim（RA-012）"
-        # words.get 直读已随 9436d0c 退役——RA-013 断言退休（words 通道候选不再签 verbatim 已覆盖）
-        # 重放旧包（撤销前保存的 start）
-        old = registry.invoke(actors["jiaming"], "memory.recall.start", {
-            "query_plan": {"original_request": "撤销链路",
-                           "channels": ["words"],
-                           "lexical_terms": ["撤销链路"]},
-            "operation_id": "rvk-old"}, None)
-        # 重新绑定来源后再重放旧包（provenance 已换代）
+        # 重新绑定来源（provenance 已换代 v1→v2）后重放撤销前的旧包
         registry.invoke(actors["jiaming"], "memory.our_words.source.correct",
                         {"word_id": word_id, "expected_source_ref": None,
                          "expected_source_version": 1,
@@ -171,10 +179,17 @@ class TestSparseDenseReplayNotVerbatimAfterRevokeRestored:
                          "replacement": {"source_ref": ref},
                          "operation_id": "rvk-rp"}, None)
         replayed = recall_service.revalidate_replayed(
-            "memory.recall.start", old["data"], None)
+            "memory.recall.start", old, None)
+        # 重放按当前 provenance 校验：旧 verbatim 证据必须被剔除或降级——
+        # 若实现原样保留过期 verbatim，此断言会失败（RA-012 replay 侧）
         for c in replayed.get("candidates", []):
             if c.get("resource_ref", "").startswith("our_word:"):
                 for ev in c.get("evidence") or []:
                     assert ev.get("evidence_kind") != "word_verbatim", \
-                        "重放按当前 provenance 校验（RA-012 replay 侧）"
-
+                        "重放不得保留撤销前的 verbatim 证据"
+        assert not any(
+            c.get("resource_ref") == old_word_candidates[0].get("resource_ref")
+            and any(ev.get("evidence_kind") == "word_verbatim"
+                    for ev in c.get("evidence") or [])
+            for c in replayed.get("candidates", [])), \
+            "被撤销的旧 verbatim 候选不得以原证据形态存活于重放结果"

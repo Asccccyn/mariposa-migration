@@ -210,7 +210,7 @@ def project(capability, v, arguments):
         return recall(v)
     if capability in ('bootstrap.get', 'bootstrap.next'):
         return bootstrap(v)
-    if capability in ('source.search', 'source.message.get', 'source.range.open', 'source.range.open',
+    if capability in ('source.search', 'source.message.get', 'source.range.open',
                        'source.conversation.get', 'source.conversations.list', 'source.selection.open', 'source.memory.open'):
         return source_result(v, arguments)
     return _project_core(capability, v, arguments)
