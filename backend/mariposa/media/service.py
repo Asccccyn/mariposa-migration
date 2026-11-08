@@ -17,8 +17,12 @@ from .. import audit, config, db
 from ..errors import Forbidden, NotFound
 
 _MAX_SIZE = 20 * 1024 * 1024
+# 相册重构 P2（GLM_ALBUM_REFACTOR_EXECUTION 20261108，R10）：作品源文件进 M 唯一正本
+# ——E 的 creation_icon/creation_work 用途接受 image/svg+xml 与 text/html，M 白名单
+# 此前只有位图/音视频/pdf，SVG/互动作品源码无法落正。扩展仅新增两项，不动既有类别。
 _ALLOWED_MIME = re.compile(
-    r"^(image/(png|jpeg|gif|webp)|audio/(mpeg|wav|ogg|mp4)|video/mp4|application/pdf)$")
+    r"^(image/(png|jpeg|gif|webp|svg\+xml)|audio/(mpeg|wav|ogg|mp4)|video/mp4|"
+    r"application/pdf|text/html)$")
 
 # upload token 的服务端字符集（token_urlsafe 输出：字母数字 _ -）。
 # 不含 / . \ : 等任何路径元字符——通过校验的 token 拼进 staging 目录
@@ -229,7 +233,8 @@ def upload_finalize(principal_id: str, token: str) -> dict:
 def _ext_for(mime: str) -> str:
     return {
         "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
-        "image/webp": ".webp", "audio/mpeg": ".mp3", "audio/wav": ".wav",
+        "image/webp": ".webp", "image/svg+xml": ".svg", "text/html": ".html",
+        "audio/mpeg": ".mp3", "audio/wav": ".wav",
         "audio/ogg": ".ogg", "audio/mp4": ".m4a", "video/mp4": ".mp4",
         "application/pdf": ".pdf",
     }.get(mime, ".bin")

@@ -58,6 +58,10 @@ ALLOWLIST = [
     "memory.keep.revoke", "memory.keeps.list",
     # —— 删除评审面（char决定侧）——
     "memory.deletion.decide", "memory.deletion.get", "memory.deletion.list",
+    # —— 媒体正本面（相册重构 P2，GLM_ALBUM_REFACTOR_EXECUTION 20261108）——
+    # E 侧 apps/host MediaService 经主凭据把媒体字节落正到 M（prepare/finalize 走
+    # capability 面；stage PUT 与 object GET 是字节端点，只验 binding 不走白名单）。
+    "media.upload.prepare", "media.upload.finalize",
 ]
 
 
