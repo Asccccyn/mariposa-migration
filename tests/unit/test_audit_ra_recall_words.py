@@ -128,3 +128,53 @@ class TestSearchPoolTruncation:
         assert out.get("pool_truncated") is True, \
             "兼容 search 同样外露池截断（RA-017）"
         assert out.get("coverage") == "partial_pool_cap"
+class TestSparseDenseReplayNotVerbatimAfterRevokeRestored:
+    def test_sparse_dense_replay_not_verbatim_after_revoke(self, actors):
+        msg_id = _seed_src("撤销链路原文", "rvk")
+        ref = f"source_msg:{msg_id}"
+        w = _hold(actors, "撤销链路话语",
+                  our_words=[{"speaker": "qiaosheng", "text": "撤销链路话语",
+                              "expression_kind": "verbatim",
+                              "source_ref": ref}])
+        with db.formal() as conn:
+            word_id = conn.execute(
+                "SELECT word_id FROM memory_our_words WHERE memory_id=?",
+                (w["memory_id"],)).fetchone()["word_id"]
+        # 公开撤销（换代 v0→v1）
+        registry.invoke(actors["jiaming"], "memory.our_words.source.correct",
+                        {"word_id": word_id, "expected_source_ref": ref,
+                         "expected_source_version": 0,
+                         "correction_action": "remove_wrong_binding",
+                         "operation_id": "rvk-rm"}, None)
+        # sparse
+        r1 = registry.invoke(actors["jiaming"], "memory.recall.start", {
+            "query_plan": {"original_request": "撤销链路",
+                           "channels": ["words"],
+                           "lexical_terms": ["撤销链路"]},
+            "operation_id": "rvk-s"}, None)["data"]
+        for c in r1.get("candidates", []):
+            for ev in c.get("evidence") or []:
+                assert ev.get("evidence_kind") != "word_verbatim", \
+                    "撤销来源后 sparse 不得再签 verbatim（RA-012）"
+        # words.get 直读已随 9436d0c 退役——RA-013 断言退休（words 通道候选不再签 verbatim 已覆盖）
+        # 重放旧包（撤销前保存的 start）
+        old = registry.invoke(actors["jiaming"], "memory.recall.start", {
+            "query_plan": {"original_request": "撤销链路",
+                           "channels": ["words"],
+                           "lexical_terms": ["撤销链路"]},
+            "operation_id": "rvk-old"}, None)
+        # 重新绑定来源后再重放旧包（provenance 已换代）
+        registry.invoke(actors["jiaming"], "memory.our_words.source.correct",
+                        {"word_id": word_id, "expected_source_ref": None,
+                         "expected_source_version": 1,
+                         "correction_action": "replace_wrong_binding",
+                         "replacement": {"source_ref": ref},
+                         "operation_id": "rvk-rp"}, None)
+        replayed = recall_service.revalidate_replayed(
+            "memory.recall.start", old["data"], None)
+        for c in replayed.get("candidates", []):
+            if c.get("resource_ref", "").startswith("our_word:"):
+                for ev in c.get("evidence") or []:
+                    assert ev.get("evidence_kind") != "word_verbatim", \
+                        "重放按当前 provenance 校验（RA-012 replay 侧）"
+

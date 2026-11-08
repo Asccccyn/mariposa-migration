@@ -788,55 +788,6 @@ def _source_cleanup(principal: Principal, a: dict) -> dict:
             "max_age_hours": hours}
 
 
-def _find_words_core(principal: Principal, a: dict,
-                     op_ctx: dict | None = None) -> dict:
-    from .. import config as _cfg
-    from ..errors import Forbidden as _FW
-    if not _cfg.RECALL_WORDS_ENABLED:
-        raise _FW("find_words 受 MARIPOSA_WORDS_RECALL_ENABLED 控制（默认关）",
-                  code="WORDS_CHANNEL_DISABLED")
-    plan = dict(a.get("query_plan") or {})
-    # 三轮复审#6：只传 query 的调用以 query 回填 original_request
-    #（此前留空 → validate_query_plan 报"original_request 必填"）
-    plan.setdefault("original_request",
-                    a.get("original_request") or a.get("query") or "")
-    # RA-014（2026-10-02 复审 P2）：顶层 lexical_terms 是字符串数组，
-    # 直接使用（此前被包成嵌套列表致 INVALID_ARGUMENT）
-    if not plan.get("lexical_terms"):
-        top_terms = a.get("lexical_terms")
-        if isinstance(top_terms, list) and top_terms:
-            plan["lexical_terms"] = [str(t) for t in top_terms]
-        else:
-            plan["lexical_terms"] = [a.get("query", "") or
-                                     a.get("original_request", "")]
-    # CB-047（2026-10-02 审计 P2）：schema 接受的顶层参数全部进入统一
-    # plan——query_plan 内显式字段优先，顶层仅回填缺失（此前
-    # exact_phrases/semantic_query/正负 constraints 被静默丢弃，
-    # 用户的明确过滤不生效）
-    if not plan.get("exact_phrases") and a.get("exact_phrases"):
-        plan["exact_phrases"] = a["exact_phrases"]
-    if not plan.get("semantic_query") and a.get("semantic_query"):
-        plan["semantic_query"] = a["semantic_query"]
-    if not plan.get("delivery_limit") and a.get("limit"):
-        plan["delivery_limit"] = a["limit"]
-    ec = dict(plan.get("explicit_constraints") or {})
-    for k in ("categories", "mood_tags", "event_date", "source_date",
-              "speaker", "category_match", "mood_match"):
-        if k in (a.get("explicit_constraints") or {}) and k not in ec:
-            ec[k] = a["explicit_constraints"][k]
-    if ec:
-        plan["explicit_constraints"] = ec
-    neg = dict(plan.get("explicit_negative_constraints") or {})
-    for k in ("event_date_excluded", "speaker_excluded",
-              "source_date_excluded"):
-        if k in (a.get("explicit_negative_constraints") or {}) \
-                and k not in neg:
-            neg[k] = a["explicit_negative_constraints"][k]
-    if neg:
-        plan["explicit_negative_constraints"] = neg
-    plan["channels"] = ["words"]
-    return recall_service.start(principal, {"query_plan": plan},
-                                op_ctx=op_ctx)
 
 
 def _recall_round2(principal: Principal, a: dict) -> dict:

@@ -392,3 +392,18 @@ def _last_report_path(tmp, r):
 
 import json  # noqa: E402
 from pathlib import Path  # noqa: E402
+
+class TestDirectDeleteRecoveryConflict:
+    def test_direct_delete_recovery_conflicts_on_foreign_payload(self, actors):
+        """Codex 审计待补组④-a：同 operation_id 指向另一桶（不同领域 payload）→冲突，
+        不把 A 的完成结果当 B 的。载具按现行 memory.deletion.direct。"""
+        out = _hold(actors, "恢复身份正文")
+        mid = out["memory_id"]
+        r1 = registry.invoke(actors["jiaming"], "memory.deletion.direct",
+                              {"memory_id": mid, "operation_id": "rec-id-1"}, None)
+        assert r1["data"]["deleted"] is True
+        other = _hold(actors, "另一桶正文")
+        with pytest.raises(IdempotencyConflict):
+            registry.invoke(actors["jiaming"], "memory.deletion.direct", {
+                "memory_id": other["memory_id"],
+                "operation_id": "rec-id-1"}, None)

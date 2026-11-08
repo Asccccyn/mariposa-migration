@@ -255,3 +255,25 @@ class TestDecideDestructiveIdempotency:
         pkg = boot.get("jiaming", "cc", "cc")
         assert pkg["instruction_authority"] == "none"
         assert pkg["content_role"] == "bootstrap_memory_package"
+
+class TestDirectDeleteAtomicReceipt:
+    def test_direct_delete_atomic_receipt_proof(self, actors):
+        """Codex 审计待补组④-b：直删业务与回执同事务（atomic_write）——
+        同 key 重放同一结果、审计恰一次。载具按现行 memory.deletion.direct。"""
+        from mariposa.capabilities import registry
+        out = _hold(actors, "直删原子回执正文")
+        mid = out["memory_id"]
+        args = {"memory_id": mid, "operation_id": "dd-idem-1"}
+        r1 = registry.invoke(actors["jiaming"], "memory.deletion.direct",
+                              args, None)
+        assert r1["data"]["deleted"] is True
+        r2 = registry.invoke(actors["jiaming"], "memory.deletion.direct",
+                              dict(args), None)
+        assert r2["data"]["deleted"] is True
+        assert r2["data"].get("idempotent_replay") is True
+        with db.formal() as conn:
+            n = conn.execute(
+                "SELECT COUNT(*) c FROM audit_events WHERE"
+                " event_type='memory.deleted' AND resource_id=?",
+                (mid,)).fetchone()["c"]
+        assert n == 1

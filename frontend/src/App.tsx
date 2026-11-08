@@ -1123,7 +1123,12 @@ function RelationPage({ focus, setFocus, buckets, byId, onOpen, onSource, onRela
         scope_id: 'primary', states: ['OPEN', 'QUIESCENT'], limit: 20, ...(append && next ? { cursor: next } : {}) })
       if (request !== sequence.current) return
       setEpisodes(previous => append ? [...previous, ...data.episodes] : data.episodes); setNext(data.next_cursor || null)
-    } catch (e) { if (request === sequence.current) setError(errorMessage(e)) }
+    } catch (e) {
+      if (request !== sequence.current) return
+      // CURSOR_STALE（排序升级后游标失效）：静默回第一页重读，不把旧游标续页当失败
+      if (e instanceof ApiError && e.code === 'CURSOR_STALE' && append) { setNext(null); await read(false); return }
+      setError(errorMessage(e))
+    }
     finally { if (request === sequence.current) setLoading(false) }
   }
   useEffect(() => { read(); return () => { sequence.current++ } }, [])

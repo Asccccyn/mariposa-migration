@@ -161,3 +161,50 @@ class TestCrossDomainConcurrency:
         t1.start(); t2.start(); t1.join(30); t2.join(30)
         return out
 
+class TestLinkVsDeleteNoOrphanCurrent:
+    def _barrier_pair(self, fn_a, fn_b):
+        import threading
+        results = {}
+        barrier = threading.Barrier(2)
+        def run(key, fn):
+            barrier.wait()
+            try:
+                r = fn()
+                results[key] = ("ok", r)
+            except Exception as e:  # noqa: BLE001
+                results[key] = ("err", e)
+        ts = [threading.Thread(target=run, args=(k, f)) for k, f in (("a", fn_a), ("b", fn_b))]
+        for t in ts: t.start()
+        for t in ts: t.join()
+        return results
+
+    def test_link_vs_delete_no_orphan(self, actors):
+        """Codex 审计待补组④-c：新建关系 vs 删桶并发——不留下指向已删桶的
+        有效关系，恰一方成功。载具按现行 memory.deletion.direct。"""
+        a = _hold(actors, "并发A")
+        b = _hold(actors, "并发B")
+        def do_link():
+            return registry.invoke(
+                actors["jiaming"], "memory.relations.link",
+                {"from_memory": a["memory_id"], "to_memory": b["memory_id"],
+                 "relation_type": "related_to"}, None)
+        def do_delete():
+            return registry.invoke(
+                actors["jiaming"], "memory.deletion.direct",
+                {"memory_id": b["memory_id"], "operation_id": "cc-del"},
+                None)
+        out = self._barrier_pair(do_link, do_delete)
+        statuses = {k: v[0] for k, v in out.items()}
+        with db.formal() as conn:
+            b_alive = bool(conn.execute(
+                "SELECT 1 FROM memories WHERE memory_id=?",
+                (b["memory_id"],)).fetchone())
+            orphans = conn.execute(
+                "SELECT COUNT(*) c FROM memory_relations WHERE"
+                " from_memory=? OR to_memory=?",
+                (a["memory_id"], b["memory_id"])).fetchone()["c"]
+        assert list(statuses.values()).count("ok") == 1, out
+        if not b_alive:
+            assert orphans == 0, f"删除留下孤儿关系：{orphans}"
+        else:
+            assert orphans == 1

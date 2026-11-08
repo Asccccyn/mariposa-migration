@@ -134,3 +134,25 @@ def test_worker_cannot_use_recall_runtime(c, actors):
     # worker 无业务 profile 绑定：传输层拒绝或工具错误，二选一都算拒绝
     assert body.get("error", {}).get("code") == -32002 or \
         body.get("result", {}).get("isError") is True
+
+def test_session02_http_mcp_same_semantics_recall_event_channel(c, seeded):
+    """Codex 审计待补组④-d：HTTP 与 MCP 同能力同结果（等权入口）——
+    按现行 memory.recall.start（event 通道两入口一致命中我们的话）。"""
+    def norm(cands):
+        return [{k: v for k, v in c.items()
+                 if k not in ("version_receipt", "judge")}
+                for c in cands]
+    plan = {"original_request": "窗帘", "channels": ["event"],
+            "lexical_terms": ["窗帘"]}
+    http = c.post("/api/capability/memory.recall.start",
+                  json={"arguments": {"operation_id": "op-par-s2-http",
+                                      "query_plan": plan}},
+                  headers={"Authorization": f"Bearer {TOKENS['jiaming']}"}
+                  ).json()["data"]
+    mcp = tool(c, "jiaming", "mariposa_memory_recall_start", {
+        "operation_id": "op-par-s2-mcp", "query_plan": plan})
+    from mariposa.capabilities.model_output import project
+    model_http = project('memory.recall.start', http, {"query_plan": plan})
+    assert norm(model_http["candidates"]) == norm(mcp["candidates"])
+    assert http["instruction_authority"] == "none"
+    assert mcp["candidates"], "WIDE 六入口应含我们的话（HTTP/MCP 一致）"
