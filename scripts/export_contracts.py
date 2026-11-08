@@ -31,7 +31,9 @@ out = {
 }
 parser = argparse.ArgumentParser()
 parser.add_argument("--check", action="store_true")
-args = parser.parse_args()
+# runpy（pytest 合同导出测试）会继承宿主 argv（如 pytest 参数）——
+# parse_known_args 容忍外来参数：只认 --check，其余忽略不退出
+args, _unknown = parser.parse_known_args()
 dest = root / "contracts" / "capabilities.v1.json"
 text = json.dumps(out, ensure_ascii=False, indent=2) + "\n"
 if args.check:

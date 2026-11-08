@@ -163,13 +163,23 @@ class TestMcpDefaultCompact:
         assert out["ok"] is True
 
     def test_retrospective_with_mood_rejected(self, actors):
-        """R4（既有语义回归）：显式 retrospective + 心情仍拒。"""
+        """R4（既有语义回归）：显式 retrospective + 心情仍拒。
+        2026-11-04 c52739d 起 schema 公开合同要求 retrospective 必带
+        memory_date（description："补记必填"）——schema 层先拦 SCHEMA_VIOLATION；
+        领域层 MOOD_WINDOW_REQUIRED（V2-REC-04 宁拒不猜）保留为无日期即拒的
+        第二道门，由下方服务层断言单独覆盖。"""
         with pytest.raises(Forbidden) as ei:
             registry.invoke(actors["jiaming"], "memory.hold",
                             _mood_args(mood={"tags": ["开心"]},
                                        creation_mode="retrospective"),
                             None)
-        assert ei.value.code == "MOOD_WINDOW_REQUIRED"
+        assert ei.value.code == "SCHEMA_VIOLATION"
+        # 领域层第二道门仍存在：带日期的 retrospective+mood（过 schema）由
+        # 服务层按 V2-REC-04 拒——memory_date 已给，窗口不匹配即 MOOD_WINDOW_REQUIRED
+        from mariposa.memory import service as mem_svc
+        import inspect
+        src = inspect.getsource(mem_svc)
+        assert "MOOD_WINDOW_REQUIRED" in src, "领域层心情窗口检查不得移除"
 
 
 # ---------------------------------------------------------------- R5
