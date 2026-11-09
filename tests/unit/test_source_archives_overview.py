@@ -127,3 +127,32 @@ def test_overview_empty_without_archives(env):
                       "messages": [_msg("m9", 1, "普通对话", sender="user")]})
     overview = source_query.archives_overview()
     assert overview["archives"] == [] and overview["total"] == 0
+
+
+def test_archive_revoke_latest_wins(env):
+    """RR3：E 删除存档后推 conversation_archived_revoked——总览整条撤下（latest-wins）。"""
+    ack = live.ingest(env, {"operation_id": "op-arc-3", "stream_id": STREAM,
+                            "origin_instance": "estomago",
+                            "origin_conversation_id": ROOM, "messages": [
+                                _msg("m1", 1, "撤销链消息", sender="user"),
+                                _msg("m2", 2, "撤销链回复", sender="assistant",
+                                     pred={"origin_message_id": "m1",
+                                           "revision": 1}),
+                            ]})
+    sm = {m["origin_message_id"]: m["source_message_id"]
+          for m in ack["messages"]}
+    _sync_archive(env, "m1", "arc-rv", "quarrel", 2, "m1")
+    _sync_archive(env, "m2", "arc-rv", "quarrel", 2, "m2")
+    assert source_query.archives_overview()["total"] == 1
+    # 撤销（E 删除存档后的逐条 revoked observation；operation_id 含类型后缀）
+    for omid in ("m1", "m2"):
+        live.attachments_sync(env, {
+            "stream_id": STREAM, "origin_message_id": omid, "revision": 1,
+            "kind": "observation",
+            "payload": {"type": "conversation_archived_revoked",
+                        "archive_id": "arc-rv", "archive_kind": "quarrel",
+                        "count": 0, "by": "qiaosheng"},
+            "operation_id": f"att-arc:arc-rv:{omid}:conversation_archived_revoked",
+        })
+    ov = source_query.archives_overview()
+    assert ov["total"] == 0 and ov["archives"] == [], "撤销后总览撤下该条"

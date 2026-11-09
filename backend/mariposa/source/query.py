@@ -844,16 +844,28 @@ def archives_overview(limit: int = 50) -> dict:
             " WHERE m.kind = 'observation'"
             " ORDER BY m.created_at DESC, m.rowid DESC LIMIT 400").fetchall()
     entries: dict[str, dict] = {}
+    revoked: set[str] = set()
     order: list[str] = []
     for r in rows:
         try:
             payload = json.loads(r["payload_json"])
         except (ValueError, TypeError):
             continue
-        if not isinstance(payload, dict) or payload.get("type") != "conversation_archived":
+        if not isinstance(payload, dict) or payload.get("type") not in (
+                "conversation_archived", "conversation_archived_revoked"):
             continue
         archive_id = str(payload.get("archive_id") or "")
         if not archive_id:
+            continue
+        # RR3：latest-wins——rows 按时间倒序，本存档首见行即最新事实；首见=撤销
+        # （E 删除存档后逐条推 conversation_archived_revoked）则整条不再展示。
+        if archive_id in revoked:
+            continue
+        if payload.get("type") == "conversation_archived_revoked":
+            revoked.add(archive_id)
+            if archive_id in entries:
+                del entries[archive_id]
+                order.remove(archive_id)
             continue
         seq = r["sequence"] if r["sequence"] is not None else 1 << 30
         e = entries.get(archive_id)
