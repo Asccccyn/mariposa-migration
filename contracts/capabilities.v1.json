@@ -1,12 +1,12 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "4ed1547719dbc08e0f024c047e777e12c77d9ffb",
+  "source_commit": "d21908abab84596863c08dc816b352f906fbc23e",
   "source_files": {
-    "backend/mariposa/capabilities/registry.py": "8b45d123f56df9e0ad2222a3d710ecdc95180477644fcf194ea26b0ec999cf1c",
-    "backend/mariposa/capabilities/input_schemas.py": "b7ca5b5a681d24cc219949efdd36026377f9a6a1649214823142f9e65e4591f5",
+    "backend/mariposa/capabilities/registry.py": "c4bd42ab6f7d4d98a4bfa6c288c24fc9542c70f7c2fa4e2692aae08e058b589c",
+    "backend/mariposa/capabilities/input_schemas.py": "8978ea8f8ba8c0a96ee3659e67dfada0a92b91c173f67dccaa31a0a4f300e294",
     "backend/mariposa/memory/categories.py": "cbc96a59341f6c58ed2ac452457ae40bab87cffec1e05965cd5010e03215a88d",
-    "backend/mariposa/memory/service.py": "7df8ba21c80704bfac203a2d97dc958cdccb655f3d053d1073d23da4360395c5",
+    "backend/mariposa/memory/service.py": "163c9d6885ae776619fc8a8049ae989ba701509747601fa30e8bf20d4cb8c9dd",
     "backend/mariposa/memory/relations.py": "437a58ae6603f572e2519db6db6c828aa42eda7746bb6a7cfe5e39aebdfdd527",
     "backend/mariposa/recall/models.py": "fd3a0a88db062f5e7634a41ee124029e4a263dbf4fe3ae72cd6bc9b23686f43a",
     "backend/mariposa/retrieval/query_plan.py": "aeeb426055278665f23dcf74a02f38f8ba7f3d86ec1038c9045d8e7fd8d0d8e8",
@@ -5186,6 +5186,14 @@
           },
           "date_to": {
             "type": "string"
+          },
+          "include_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "description": "候选限定在给定 source_messages.id 集内（对话存档检索限定存档消息集）；空数组=无候选"
           }
         }
       }
