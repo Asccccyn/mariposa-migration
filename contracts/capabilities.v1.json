@@ -1,7 +1,7 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "d21908abab84596863c08dc816b352f906fbc23e",
+  "source_commit": "8d13f656fbd0c5b6e974672e48d5799041e780f7",
   "source_files": {
     "backend/mariposa/capabilities/registry.py": "67a3858285031e03a8974046ea09fac21cea0e099725f4a4daac2bd8fcc67df8",
     "backend/mariposa/capabilities/input_schemas.py": "aab140fb487d338baf9eb8599af197b0bf76756e5808f4f88366b33a38ef546f",
