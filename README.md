@@ -1,6 +1,6 @@
 # mariposa
 
-当前源码基线为 `main`；本轮已部署功能/制品基线 `db3669f`，共享规则源 `c52739d`，交付索引 `e043905`。`fix/autonomous-tools-20261104` 已验收提交同步回 `main`。现行语义见 [CURRENT](docs/memory_runtime/CURRENT.md)；`docs/memory_runtime/BASELINE.md` 仅是 2026-09-26 历史快照。配套 E 的源码分支为 `unified-main-20261102`，已部署 `8bbb246`；源码提交、部署版本和模型行为证据分别核对。
+当前源码基线为 `main`；本轮已部署基线 `37a94be`（发布目录 `~/Projects/mariposa-releases/album-master-37a94be`，含 PLAN_NOT_FOUND 契约修 `af0ed5b`、相册整改配套 `bc025a6`/`d21908a`、语音进 M 唯一正本与白名单 +audio/webm）；共享规则源 `c52739d`，交付索引 `e043905`。`fix/autonomous-tools-20261104` 已验收提交同步回 `main`。现行语义见 [CURRENT](docs/memory_runtime/CURRENT.md)；`docs/memory_runtime/BASELINE.md` 仅是 2026-09-26 历史快照。配套 E 的源码分支为 `unified-main-20261102`，已部署 `b78b170`；源码 HEAD `df509bf`（source R1 复审 attachments_meta）未部署。源码提交、部署版本和模型行为证据分别核对。
 
 - 2026-11-06（四仓复审三批，已部署——G4 批 `unified-20261107-7c16a8e`，现随 `af0ed5b` 在线）：RM01（`f1f6908`）I 写链身份载荷唯一实现收进领域（create/revise/restore `*_payload_from_request`，content strip 只在此发生）——业务写入与 transport 崩溃恢复共用同一份，真实 SIGKILL+60 秒 stale 门后同请求恢复原成功（不再 409 误报）；MT-05 同批暂存启动收尾（lifespan 出口回收失主字节，重启即回收不等 TTL）。RM02（`7c16a8e`）合同重生成（I 三写 schema 含 operation_id，export --check 过）并同步 E 副本。
 
