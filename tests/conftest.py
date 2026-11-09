@@ -188,6 +188,9 @@ FORMAL_TABLES = [
     # manifest（子表在前）
     "source_live_revisions", "source_stream_grants",
     "memory_source_binding_members",
+    # R6 存档投影（2026-11-09）：附属元数据表此前漏清——跨用例残留令
+    # archives_overview/attachments_meta 断言互相污染
+    "source_message_attachments_meta",
 ]
 WORKSPACE_TABLES = []
 

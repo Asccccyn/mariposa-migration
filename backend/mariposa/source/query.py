@@ -728,6 +728,13 @@ def get_conversation(conversation_id: str, after_seq=None,
             msgs = rows[:limit]
         from .scope import references_for_messages
         references = references_for_messages([m["id"] for m in msgs], conn=conn)
+        # R1（复审 2026-11-08）：列表消息附 attachments_meta（前端图片渲染器消费形状，
+        # 与 get_message 同源 helper）。读取必须在连接存活期内完成——原实现把这两行
+        # 留在 with 块外，conn 已关闭，get_conversation 一调用即崩（R6 会话标记链
+        # 首次真实调用抓到；df509bf 引入，随本批修正）。
+        serialized = [_serialize(r) for r in msgs]
+        for r, message in zip(msgs, serialized):
+            message["attachments_meta"] = _attachments_meta_for(conn, r["id"], _base_attachment_refs(r))
         conn.execute("COMMIT")
     # 存储聚合由不同导入路径维护；读取时以正文的可见投影为唯一口径。
     summary = _conv_summary(conv)
@@ -736,13 +743,9 @@ def get_conversation(conversation_id: str, after_seq=None,
                    last_message_at=_fmt_min(aggregate["last_message_at"]))
     first = msgs[0] if msgs else None
     last = msgs[-1] if msgs else None
-    serialized = [_serialize(r) for r in msgs]
-    for r, message in zip(msgs, serialized):
+    for message in serialized:
         message["conversation_id"] = conv["id"]
         message["memories_referencing"] = references.get(message["message_id"], [])
-        # R1（复审 2026-11-08）：列表消息附 attachments_meta（前端图片渲染器消费形状，
-        # 与 get_message 同源 helper）
-        message["attachments_meta"] = _attachments_meta_for(conn, r["id"], _base_attachment_refs(r))
     _attach_thinking(serialized, conv["id"])
     return {
         "conversation": summary,
@@ -823,6 +826,56 @@ def conversations_list(limit: int = 50, offset: int = 0,
     return {"conversations": [_conv_summary(r) for r in rows[:limit]],
             "total": total, "has_more": len(rows) > limit, "limit": limit,
             "offset": offset}
+
+
+def archives_overview(limit: int = 50) -> dict:
+    """R6/A65（复审 2026-11-08）：无截图存档总览——E 存档事实经
+    source.attachments.sync(kind=observation, type=conversation_archived)
+    落附属元数据；本查询按 archive_id 归并为存档条目（类型/条数/操作者/
+    时间），跳转锚点=该存档已同步消息中 sequence 最小的一条（前端跳
+    原文用）。只读投影，不复制存档正本（正本在 E content）。"""
+    limit = max(1, min(int(limit), 100))
+    with db.formal() as conn:
+        rows = conn.execute(
+            "SELECT m.payload_json, m.created_at, m.source_message_id,"
+            " s.conversation_id, s.sequence"
+            " FROM source_message_attachments_meta m"
+            " LEFT JOIN source_messages s ON s.id = m.source_message_id"
+            " WHERE m.kind = 'observation'"
+            " ORDER BY m.created_at DESC, m.rowid DESC LIMIT 400").fetchall()
+    entries: dict[str, dict] = {}
+    order: list[str] = []
+    for r in rows:
+        try:
+            payload = json.loads(r["payload_json"])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict) or payload.get("type") != "conversation_archived":
+            continue
+        archive_id = str(payload.get("archive_id") or "")
+        if not archive_id:
+            continue
+        seq = r["sequence"] if r["sequence"] is not None else 1 << 30
+        e = entries.get(archive_id)
+        if e is None:
+            order.append(archive_id)
+            e = entries[archive_id] = {
+                "archive_id": archive_id,
+                "archive_kind": str(payload.get("archive_kind") or ""),
+                "archived_by": str(payload.get("by") or ""),
+                "message_count": int(payload.get("count") or 0),
+                "conversation_id": r["conversation_id"],
+                "anchor_message_id": r["source_message_id"],
+                "anchor_sequence": seq,
+                "archived_at": _fmt_min(r["created_at"]),
+            }
+        # 锚点取 sequence 最小的成员（rows 倒序遍历，先见后见都比对）
+        if seq < e["anchor_sequence"]:
+            e["anchor_sequence"] = seq
+            e["anchor_message_id"] = r["source_message_id"]
+            e["conversation_id"] = r["conversation_id"]
+    return {"archives": [entries[a] for a in order[:limit]],
+            "total": len(order), "has_more": len(order) > limit}
 
 
 # ---------------------------------------------------------------- 内部

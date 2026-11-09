@@ -269,6 +269,9 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                                     "order": {"type": "string",
                                                               "enum": [
         "updated_desc", "first_asc", "first_desc"]}}},
+    "source.archives.list": {"type": "object",
+                             "additionalProperties": False,
+                             "properties": {"limit": {}}},
     "source.memory.open": {"type": "object", "required": ["memory_id"],
                             "additionalProperties": False,
                             "properties": {"memory_id": {"type": "string",

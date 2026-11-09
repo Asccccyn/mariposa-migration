@@ -1245,7 +1245,7 @@ type SrcMsg = {
   sequence: number
   memories_referencing?: ConvBinding[]
   attachments?: unknown[]
-  attachments_meta?: Array<{ kind?: string; payload?: { sha?: string; mime?: string; ref?: string } }>
+  attachments_meta?: Array<{ kind?: string; payload?: { sha?: string; mime?: string; ref?: string; type?: string; archive_id?: string; archive_kind?: string; count?: number } }>
 }
 type ConvBinding = { binding_id: string; memory_id: string }
 type SourceJump = EvidenceTarget | { conversation_id: string; around_seq?: number; around_message_id?: string }
@@ -1281,6 +1281,8 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
   const [bindings, setBindings] = useState<ConvBinding[]>([])
   const [importing, setImporting] = useState('')
   const [importBusy, setImportBusy] = useState(false)
+  // R6/A65：无截图存档总览（E 推送的存档事实投影；空=不渲染该区）
+  const [archives, setArchives] = useState<Array<{ archive_id: string; archive_kind: string; archived_by: string; message_count: number; conversation_id: string | null; anchor_message_id: string | null; archived_at: string | null }>>([])
   const importLock = useRef(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const listRequest = useRef(0)
@@ -1308,6 +1310,9 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
   }
   useEffect(() => {
     loadConvs()
+    api<{ archives?: Array<{ archive_id: string; archive_kind: string; archived_by: string; message_count: number; conversation_id: string | null; anchor_message_id: string | null; archived_at: string | null }> }>('source.archives.list', { limit: 50 })
+      .then((d) => setArchives(d.archives ?? []))
+      .catch(() => setArchives([])) // 总览缺位不阻塞原文页（投影是尽力而为）
     return () => { listRequest.current++; viewRequest.current++; searchRequest.current++ }
   }, [])
 
@@ -1439,6 +1444,13 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
               className={`mb-7 space-y-7 ${messages[0].memories_referencing?.length ? 'border-l-2 border-[#d9b44a] pl-3' : ''}`}>
               {messages.map((m) => {
                 const references = m.memories_referencing || []
+                // R6/R31/A44 双标记：已存档（E 推送的 observation 投影）与已绑定记忆
+                // （memories_referencing）各自独立渲染——一类关系一个标记，不互相推定。
+                const archivedMarks = [...new Map(
+                  (m.attachments_meta || [])
+                    .filter((x) => x.kind === 'observation' && x.payload?.type === 'conversation_archived' && x.payload?.archive_id)
+                    .map((x) => [x.payload!.archive_id!, x.payload!]),
+                ).values()]
                 const isHuman = m.normalized_sender === 'human'
                 const isMain = isHuman || m.normalized_sender === 'assistant'
                 const time = (fmtTime(m.created_at) || '').slice(5, 16)
@@ -1457,6 +1469,16 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
                         <span className="w-1.5 h-1.5 rounded-full bg-[#d9b44a]" />
                         已收入记忆《{bucketTitle(sb.memory_id)}》↗
                       </button>
+                    ))}
+                    {archivedMarks.map((p) => (
+                      <span
+                        key={p.archive_id}
+                        title={`存档 ${p.archive_id}`}
+                        className={`inline-flex items-center gap-1.5 mb-2 mr-1 px-2 py-1 rounded-full text-[11.5px] ${p.archive_kind === 'quarrel' ? 'bg-[#f7e3df] text-[#b3554d]' : 'bg-[#f0e6d2] text-[#8a6d1f]'}`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${p.archive_kind === 'quarrel' ? 'bg-[#b3554d]' : 'bg-[#8a6d1f]'}`} />
+                        已存档（{p.archive_kind === 'quarrel' ? '争吵' : '甜蜜'}{typeof p.count === 'number' ? ` · ${p.count} 条` : ''}）
+                      </span>
                     ))}
                     {isMain ? (
                       <div className={isHuman
@@ -1538,6 +1560,21 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
       {importing && <p className="text-[11.5px] text-[#7a5d14]">{importing}</p>}
 
       <div className="border-t border-[#e6dcc3]">
+        {archives.length > 0 && (
+          <div className="border-b border-[#e6dcc3] py-2">
+            <p className="px-1 pb-1.5 text-[11px] text-[#7d8aa8]">对话存档（{archives.length}）——点开跳到存档选中的原文</p>
+            {archives.map((a) => (
+              <button key={a.archive_id} disabled={loading || !a.conversation_id}
+                onClick={() => a.conversation_id && openConv(a.conversation_id, undefined, a.anchor_message_id ?? undefined)}
+                className="block w-full text-left px-1 py-1.5 rounded-lg hover:bg-[#f5ead0]/50 transition-colors">
+                <span className={`mr-2 rounded-full px-2 py-0.5 text-[11px] ${a.archive_kind === 'quarrel' ? 'bg-[#f7e3df] text-[#b3554d]' : 'bg-[#f0e6d2] text-[#8a6d1f]'}`}>
+                  {a.archive_kind === 'quarrel' ? '争吵' : '甜蜜'}存档
+                </span>
+                <span className="text-[12px] text-[#4a5675]">{a.message_count} 条 · {a.archived_by === 'qiaosheng' ? '乔乔' : 'char'} · {a.archived_at}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {convs.map((c) => (
           <button key={c.id} disabled={loading || importBusy} onClick={() => openConv(c.id)}
             className="block w-full text-left py-2.5 border-b border-[#e6dcc3] hover:bg-[#f5ead0]/50 transition-colors">

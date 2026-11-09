@@ -218,6 +218,9 @@ def _register() -> dict[str, Capability]:
         description="按页码或 (sequence, id) 游标分页读原文会话（超长会话不整段拉取）")
     add("source.conversations.list", _source_conversations_list, _owners(),
         False, description="原文会话列表（标题/时间/条数）")
+    add("source.archives.list", _source_archives_list, _owners(), False,
+        description="对话存档总览（R6/A65：E 推送的存档事实投影，"
+                    "无截图存档条目+原文跳转锚点）")
     add("source.binding.bind", _source_bind, _owners(), True,
         description="把 memory 绑定到原文消息区间（可叠加多个 range；"
                     "默认消息边界，句内片段用可选 char offset）")
@@ -962,6 +965,11 @@ def _source_conversations_list(principal: Principal, a: dict) -> dict:
     return source_query.conversations_list(
         _int_arg(a, "limit", 50, 1, 200), _int_arg(a, "offset", 0, 0, 100000),
         a.get("provider"), a.get("order"), a.get("titled"))
+
+
+def _source_archives_list(principal: Principal, a: dict) -> dict:
+    return source_query.archives_overview(
+        _int_arg(a, "limit", 50, 1, 100))
 
 
 def _source_bind(principal: Principal, a: dict) -> dict:
