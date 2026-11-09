@@ -148,6 +148,40 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
                         "默认只含已发布（成功批次）数据"}
 
 
+def _attachments_meta_for(conn, source_message_id: str, base_refs: set) -> list:
+    """附属元数据读取（ALB-03/R1 复审 2026-11-08）：get_message 与 conversation 列表
+    共用同一形状——kind=media 的 sha 供前端渲染实际图片；与基础 attachments 引用
+    去重（asset_ref 键）；≤20 行有界。"""
+    meta_rows = conn.execute(
+        "SELECT operation_id, kind, payload_json, revision, created_at"
+        " FROM source_message_attachments_meta WHERE source_message_id=?"
+        " ORDER BY rowid LIMIT 20",
+        (source_message_id,)).fetchall()
+    out = []
+    for m in meta_rows:
+        try:
+            payload = json.loads(m["payload_json"])
+        except (ValueError, TypeError):
+            payload = None
+        if not isinstance(payload, dict):
+            out.append({"operation_id": m["operation_id"], "kind": m["kind"],
+                        "revision": m["revision"], "payload_unreadable": True})
+            continue
+        if m["kind"] == "media" and str(payload.get("asset_ref") or "") in base_refs:
+            continue
+        out.append({"operation_id": m["operation_id"], "kind": m["kind"],
+                    "revision": m["revision"], "payload": payload,
+                    "recorded_at": _fmt_min(m["created_at"])})
+    return out
+
+
+def _base_attachment_refs(row) -> set:
+    try:
+        return {a for a in json.loads(row["attachments"] or "[]") if isinstance(a, str)}
+    except (ValueError, TypeError):
+        return set()
+
+
 def get_message(message_id: str | None = None,
                 provider_message_id: str | None = None,
                 context: int = 5, include_content: bool = False,
@@ -703,9 +737,12 @@ def get_conversation(conversation_id: str, after_seq=None,
     first = msgs[0] if msgs else None
     last = msgs[-1] if msgs else None
     serialized = [_serialize(r) for r in msgs]
-    for message in serialized:
+    for r, message in zip(msgs, serialized):
         message["conversation_id"] = conv["id"]
         message["memories_referencing"] = references.get(message["message_id"], [])
+        # R1（复审 2026-11-08）：列表消息附 attachments_meta（前端图片渲染器消费形状，
+        # 与 get_message 同源 helper）
+        message["attachments_meta"] = _attachments_meta_for(conn, r["id"], _base_attachment_refs(r))
     _attach_thinking(serialized, conv["id"])
     return {
         "conversation": summary,

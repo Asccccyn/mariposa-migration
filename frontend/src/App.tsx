@@ -1245,6 +1245,7 @@ type SrcMsg = {
   sequence: number
   memories_referencing?: ConvBinding[]
   attachments?: unknown[]
+  attachments_meta?: Array<{ kind?: string; payload?: { sha?: string; mime?: string; ref?: string } }>
 }
 type ConvBinding = { binding_id: string; memory_id: string }
 type SourceJump = EvidenceTarget | { conversation_id: string; around_seq?: number; around_message_id?: string }
