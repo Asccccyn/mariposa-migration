@@ -447,14 +447,13 @@ def _ingest_one(conn, principal, grant, batch_id: str, conv_id: str,
                     ensure_ascii=False),
          json.dumps(m["assets"], ensure_ascii=False),
          m["conversation_sequence"], batch_id, m["content_hash"]))
-    # 检索投影只保留最新有效修订：新修订落库 → 旧修订 doc 撤下
+    # F2（复审 2026-11-09 二轮）：文本投影（source_search_docs/source_fts）保留
+    # 历史修订——旧修订行不再随新修订落库删除；默认查询仍按 live_superseded=0
+    # 只看当前版（query.search），只有显式 include_ids 固定集合（E 按存档钉住
+    # 修订解析）能检索到旧版。旧实现删行导致存档 v1 的词永远搜不到。
+    # live_superseded 标记照旧（换代退出默认投影）；未发布失败批次的清理规则
+    # 不变（importer._purge_failed_batch_artifacts）。
     if prior is not None:
-        conn.execute(
-            "DELETE FROM source_search_docs WHERE message_id=?",
-            (prior["source_message_id"],))
-        conn.execute(
-            "DELETE FROM source_fts WHERE message_id=?",
-            (prior["source_message_id"],))
         conn.execute(
             "UPDATE source_messages SET live_superseded=1 WHERE id=?",
             (prior["source_message_id"],))

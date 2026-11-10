@@ -1246,6 +1246,7 @@ type SrcMsg = {
   memories_referencing?: ConvBinding[]
   attachments?: unknown[]
   attachments_meta?: Array<{ kind?: string; payload?: { sha?: string; mime?: string; ref?: string; type?: string; archive_id?: string; archive_kind?: string; count?: number } }>
+  archived_marks?: Array<{ archive_id: string; archive_kind: string; count?: number }>
 }
 type ConvBinding = { binding_id: string; memory_id: string }
 type SourceJump = EvidenceTarget | { conversation_id: string; around_seq?: number; around_message_id?: string }
@@ -1446,15 +1447,10 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
                 const references = m.memories_referencing || []
                 // R6/R31/A44 双标记：已存档（E 推送的 observation 投影）与已绑定记忆
                 // （memories_referencing）各自独立渲染——一类关系一个标记，不互相推定。
-                // RR3：同 archive_id latest-wins——末行是撤销（E 删档后推 revoked）则不显示。
-                const archiveMeta = new Map<string, { type?: string; archive_id?: string; archive_kind?: string; count?: number }>()
-                for (const x of m.attachments_meta || []) {
-                  if (x.kind === 'observation' && x.payload?.archive_id &&
-                    (x.payload.type === 'conversation_archived' || x.payload.type === 'conversation_archived_revoked')) {
-                    archiveMeta.set(x.payload.archive_id, x.payload)
-                  }
-                }
-                const archivedMarks = [...archiveMeta.values()].filter((p) => p.type === 'conversation_archived')
+                // F3（复审 2026-11-09 二轮）：标记读后端派生的 archived_marks——撤销对
+                // archive_id 是终态（不按 observation 到达顺序复活），与存档总览同一
+                // 折叠规则；前端不再自行按到达顺序 latest-wins 折叠。
+                const archivedMarks = m.archived_marks || []
                 const isHuman = m.normalized_sender === 'human'
                 const isMain = isHuman || m.normalized_sender === 'assistant'
                 const time = (fmtTime(m.created_at) || '').slice(5, 16)

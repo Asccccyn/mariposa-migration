@@ -66,8 +66,14 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
     where, params = _base_filters(provider, conversation_id,
                                   date_from, date_to)
     # 自审③：当前投影不含换代旧修订（检索投影文档只维护最新版，此处
-    # 过滤是第二道——evidence_like 通道不走 FTS 文档）
-    where.append("m.published=1 AND m.live_superseded=0")
+    # 过滤是第二道——evidence_like 通道不走 FTS 文档）。
+    # F2（复审 2026-11-09 二轮）：include_ids=显式固定 source_message_id 集（E 按
+    # 存档钉住修订解析）——集合内允许这些已发布的历史修订（ingest 不再删旧版
+    # FTS 行）；普通无 include_ids 查询仍只看当前版。
+    if include_ids is None:
+        where.append("m.published=1 AND m.live_superseded=0")
+    else:
+        where.append("m.published=1")
     ex_ids = sorted({x for x in (exclude_ids or [])
                      if isinstance(x, str) and x.startswith("sm_")})
     if ex_ids:
@@ -77,6 +83,7 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
     # 相册重构 ALB-13（2026-11-08）：include_ids=候选限定在给定 source_messages.id
     # 集内（FTS5 排序即 BM25；对话存档文本检索限定存档消息集）。空集=无候选；
     # 上限 500 防 IN 膨胀。与 exclude_ids 同一校验口径（仅 sm_ 前缀）。
+    # F2：固定集合内的已发布历史修订同样可见（E 侧按存档修订精确解析）。
     in_ids = sorted({x for x in (include_ids or [])
                      if isinstance(x, str) and x.startswith("sm_")})[:500]
     if include_ids is not None:
@@ -241,6 +248,8 @@ def get_message(message_id: str | None = None,
             " FROM source_message_attachments_meta WHERE source_message_id=?"
             " ORDER BY rowid LIMIT 20",
             (row["id"],)).fetchall()
+        # F3：锚点消息的存档标记（撤销终态折叠，与列表/总览同一规则）
+        anchor_marks = _archived_marks_for(conn, [row["id"]])
     base_refs = set()
     try:
         for _a in json.loads(row["attachments"] or "[]"):
@@ -269,7 +278,10 @@ def get_message(message_id: str | None = None,
                                  "payload": payload,
                                  "recorded_at": _fmt_min(m["created_at"])})
     return {
-        "message": _serialize(row, include_content=include_content),
+        "message": {
+            **_serialize(row, include_content=include_content),
+            "archived_marks": anchor_marks.get(row["id"], []),
+        },
         "context_before": [_serialize(r) for r in reversed(prev)],
         "context_after": [_serialize(r) for r in nxt],
         "conversation": _conv_summary(conv),
@@ -735,6 +747,8 @@ def get_conversation(conversation_id: str, after_seq=None,
         serialized = [_serialize(r) for r in msgs]
         for r, message in zip(msgs, serialized):
             message["attachments_meta"] = _attachments_meta_for(conn, r["id"], _base_attachment_refs(r))
+        # F3：消息级存档标记（撤销终态折叠；不经 20 行展示截面，M 端不再自行折叠）
+        page_marks = _archived_marks_for(conn, [m["id"] for m in msgs])
         conn.execute("COMMIT")
     # 存储聚合由不同导入路径维护；读取时以正文的可见投影为唯一口径。
     summary = _conv_summary(conv)
@@ -746,6 +760,7 @@ def get_conversation(conversation_id: str, after_seq=None,
     for message in serialized:
         message["conversation_id"] = conv["id"]
         message["memories_referencing"] = references.get(message["message_id"], [])
+        message["archived_marks"] = page_marks.get(message["message_id"], [])
     _attach_thinking(serialized, conv["id"])
     return {
         "conversation": summary,
@@ -828,24 +843,16 @@ def conversations_list(limit: int = 50, offset: int = 0,
             "offset": offset}
 
 
-def archives_overview(limit: int = 50) -> dict:
-    """R6/A65（复审 2026-11-08）：无截图存档总览——E 存档事实经
-    source.attachments.sync(kind=observation, type=conversation_archived)
-    落附属元数据；本查询按 archive_id 归并为存档条目（类型/条数/操作者/
-    时间），跳转锚点=该存档已同步消息中 sequence 最小的一条（前端跳
-    原文用）。只读投影，不复制存档正本（正本在 E content）。"""
-    limit = max(1, min(int(limit), 100))
-    with db.formal() as conn:
-        rows = conn.execute(
-            "SELECT m.payload_json, m.created_at, m.source_message_id,"
-            " s.conversation_id, s.sequence"
-            " FROM source_message_attachments_meta m"
-            " LEFT JOIN source_messages s ON s.id = m.source_message_id"
-            " WHERE m.kind = 'observation'"
-            " ORDER BY m.created_at DESC, m.rowid DESC LIMIT 400").fetchall()
-    entries: dict[str, dict] = {}
+def _fold_archive_observations(rows) -> tuple[list[dict], int]:
+    """F3（复审 2026-11-09 二轮）：存档 observation 折叠（总览与消息标记共用）。
+
+    规则=**撤销终态**：同 archive_id 存在任一 conversation_archived_revoked 即
+    整条撤销（当前业务没有恢复同一 archive_id 的入口），不按 observation 到达
+    顺序复活（旧 latest-wins 会被迟到的创建投影复活）。先按存档归并**全部**
+    observation 再分页/限额——不先截任意 N 行原始事件后算状态。原始 observation
+    历史保留，当前标记读取时派生。"""
+    folded: dict[str, dict] = {}
     revoked: set[str] = set()
-    order: list[str] = []
     for r in rows:
         try:
             payload = json.loads(r["payload_json"])
@@ -857,21 +864,15 @@ def archives_overview(limit: int = 50) -> dict:
         archive_id = str(payload.get("archive_id") or "")
         if not archive_id:
             continue
-        # RR3：latest-wins——rows 按时间倒序，本存档首见行即最新事实；首见=撤销
-        # （E 删除存档后逐条推 conversation_archived_revoked）则整条不再展示。
-        if archive_id in revoked:
-            continue
         if payload.get("type") == "conversation_archived_revoked":
             revoked.add(archive_id)
-            if archive_id in entries:
-                del entries[archive_id]
-                order.remove(archive_id)
+            continue
+        if archive_id in revoked:
             continue
         seq = r["sequence"] if r["sequence"] is not None else 1 << 30
-        e = entries.get(archive_id)
+        e = folded.get(archive_id)
         if e is None:
-            order.append(archive_id)
-            e = entries[archive_id] = {
+            folded[archive_id] = e = {
                 "archive_id": archive_id,
                 "archive_kind": str(payload.get("archive_kind") or ""),
                 "archived_by": str(payload.get("by") or ""),
@@ -879,15 +880,85 @@ def archives_overview(limit: int = 50) -> dict:
                 "conversation_id": r["conversation_id"],
                 "anchor_message_id": r["source_message_id"],
                 "anchor_sequence": seq,
-                "archived_at": _fmt_min(r["created_at"]),
+                "_first_at": r["created_at"],
             }
-        # 锚点取 sequence 最小的成员（rows 倒序遍历，先见后见都比对）
+        # 锚点取 sequence 最小的成员（跳转原文用）
         if seq < e["anchor_sequence"]:
             e["anchor_sequence"] = seq
             e["anchor_message_id"] = r["source_message_id"]
             e["conversation_id"] = r["conversation_id"]
-    return {"archives": [entries[a] for a in order[:limit]],
-            "total": len(order), "has_more": len(order) > limit}
+    entries = [e for aid, e in folded.items() if aid not in revoked]
+    entries.sort(key=lambda e: (e["_first_at"] or "", e["archive_id"]),
+                 reverse=True)
+    return entries, len(entries)
+
+
+def archives_overview(limit: int = 50) -> dict:
+    """R6/A65（复审 2026-11-08）：无截图存档总览——E 存档事实经
+    source.attachments.sync(kind=observation, type=conversation_archived)
+    落附属元数据；本查询按 archive_id 归并为存档条目（类型/条数/操作者/
+    时间），跳转锚点=该存档已同步消息中 sequence 最小的一条（前端跳
+    原文用）。只读投影，不复制存档正本（正本在 E content）。
+    F3：折叠规则与分页顺序见 _fold_archive_observations。"""
+    limit = max(1, min(int(limit), 100))
+    with db.formal() as conn:
+        rows = conn.execute(
+            "SELECT m.payload_json, m.created_at, m.source_message_id,"
+            " s.conversation_id, s.sequence"
+            " FROM source_message_attachments_meta m"
+            " LEFT JOIN source_messages s ON s.id = m.source_message_id"
+            " WHERE m.kind = 'observation'"
+            " ORDER BY m.created_at ASC, m.rowid ASC").fetchall()
+    entries, total = _fold_archive_observations(rows)
+    page = [{**{k: v for k, v in e.items() if k != "_first_at"},
+             "archived_at": _fmt_min(e["_first_at"])}
+            for e in entries[:limit]]
+    return {"archives": page, "total": total,
+            "has_more": total > limit}
+
+
+def _archived_marks_for(conn, source_message_ids: list[str]) -> dict:
+    """F3：消息级存档标记（撤销终态折叠，与总览同一规则）。
+
+    读取不经 _attachments_meta_for 的 ≤20 行展示截面——直接按 observation
+    全集折叠（每消息返回当前有效存档条目），多附件消息的标记不因行截断
+    丢撤销事实。"""
+    if not source_message_ids:
+        return {}
+    marks = ",".join("?" * len(source_message_ids))
+    rows = conn.execute(
+        f"SELECT source_message_id, payload_json FROM"
+        f" source_message_attachments_meta WHERE kind='observation'"
+        f" AND source_message_id IN ({marks})",
+        source_message_ids).fetchall()
+    revoked: set[str] = set()
+    live: dict[str, dict[str, dict]] = {}
+    for r in rows:
+        try:
+            payload = json.loads(r["payload_json"])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(payload, dict) or payload.get("type") not in (
+                "conversation_archived", "conversation_archived_revoked"):
+            continue
+        archive_id = str(payload.get("archive_id") or "")
+        if not archive_id:
+            continue
+        if payload.get("type") == "conversation_archived_revoked":
+            revoked.add(archive_id)
+            continue
+        live.setdefault(r["source_message_id"], {})[archive_id] = {
+            "archive_id": archive_id,
+            "archive_kind": str(payload.get("archive_kind") or ""),
+            "count": int(payload.get("count") or 0),
+        }
+    out: dict[str, list[dict]] = {}
+    for sm_id, by_archive in live.items():
+        entries = [v for aid, v in by_archive.items()
+                   if aid not in revoked]
+        if entries:
+            out[sm_id] = entries
+    return out
 
 
 # ---------------------------------------------------------------- 内部

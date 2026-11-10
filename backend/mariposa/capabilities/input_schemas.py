@@ -317,7 +317,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                        "include_ids": {"type": "array",
                                                         "items": {"type": "string"},
                                                         "maxItems": 500,
-                                                        "description": "候选限定在给定 source_messages.id 集内（对话存档检索限定存档消息集）；空数组=无候选"}}},
+                                                        "description": "候选限定在给定 source_messages.id 集内（对话存档检索限定存档钉住的修订集；集合内的已发布历史修订同样可见）；空数组=无候选"}}},
     "time.context": {"type": "object", "additionalProperties": False,
                       "properties": {}},
     "time.now": {"type": "object", "additionalProperties": False,

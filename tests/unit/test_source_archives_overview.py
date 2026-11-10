@@ -156,3 +156,98 @@ def test_archive_revoke_latest_wins(env):
         })
     ov = source_query.archives_overview()
     assert ov["total"] == 0 and ov["archives"] == [], "撤销后总览撤下该条"
+
+
+def test_archive_revoke_terminal_not_revived_by_late_creation(env):
+    """F3（复审 2026-11-09 二轮）：撤销对 archive_id 是终态——迟到的创建投影
+    observation 不按到达顺序复活（旧 latest-wins：撤销先到、创建事实后到时，
+    总览为空而原文页显示"已存档"，两个读面规则不一致）。"""
+    ack = live.ingest(env, {"operation_id": "op-arc-4", "stream_id": STREAM,
+                            "origin_instance": "estomago",
+                            "origin_conversation_id": ROOM,
+                            "messages": [_msg("m1", 1, "迟到创建链", sender="user")]})
+    sm = {m["origin_message_id"]: m["source_message_id"]
+          for m in ack["messages"]}
+    conv_id = ack["messages"][0]["source_conversation_id"]
+    # 撤销先到（E 删除流先收口），创建 observation 后到（投影恢复链晚到）
+    live.attachments_sync(env, {
+        "stream_id": STREAM, "origin_message_id": "m1", "revision": 1,
+        "kind": "observation",
+        "payload": {"type": "conversation_archived_revoked",
+                    "archive_id": "arc-late", "archive_kind": "sweet",
+                    "count": 0, "by": "qiaosheng"},
+        "operation_id": "att-arc:arc-late:m1:conversation_archived_revoked",
+    })
+    _sync_archive(env, "m1", "arc-late", "sweet", 1, "m1")
+    ov = source_query.archives_overview()
+    assert ov["total"] == 0 and ov["archives"] == [], "撤销终态：迟到创建不复活"
+    conv = source_query.get_conversation(conv_id)
+    assert conv["messages"][0]["archived_marks"] == [], "原文标记与总览同一规则"
+
+
+def test_archived_marks_derived_per_message(env):
+    """F3：消息级标记读后端派生 archived_marks（撤销终态折叠；不经 20 行展示截面）——
+    前端不再自行按到达顺序折叠 attachments_meta。"""
+    ack = live.ingest(env, {"operation_id": "op-arc-5", "stream_id": STREAM,
+                            "origin_instance": "estomago",
+                            "origin_conversation_id": ROOM, "messages": [
+                                _msg("m1", 1, "标记链消息", sender="user"),
+                                _msg("m2", 2, "标记链回复", sender="assistant",
+                                     pred={"origin_message_id": "m1",
+                                           "revision": 1}),
+                            ]})
+    sm = {m["origin_message_id"]: m["source_message_id"]
+          for m in ack["messages"]}
+    conv_id = ack["messages"][0]["source_conversation_id"]
+    _sync_archive(env, "m1", "arc-mk", "quarrel", 2, "m1")
+    _sync_archive(env, "m2", "arc-mk", "quarrel", 2, "m2")
+    _sync_archive(env, "m2", "arc-mk2", "sweet", 1, "m2")
+    conv = source_query.get_conversation(conv_id)
+    by_text = {m["text"]: m for m in conv["messages"]}
+    mk1 = by_text["标记链消息"]["archived_marks"]
+    assert [x["archive_id"] for x in mk1] == ["arc-mk"]
+    assert mk1[0]["archive_kind"] == "quarrel" and mk1[0]["count"] == 2
+    mk2 = sorted(x["archive_id"] for x in
+                 by_text["标记链回复"]["archived_marks"])
+    assert mk2 == ["arc-mk", "arc-mk2"], "一条消息可属多个存档，各自独立标记"
+    # 精确读同形：锚点消息也带派生标记
+    opened = source_query.get_message(message_id=sm["m1"])
+    assert [x["archive_id"] for x in opened["message"]["archived_marks"]] == ["arc-mk"]
+    # 撤销 arc-mk2：只撤下它，arc-mk 标记不受影响
+    live.attachments_sync(env, {
+        "stream_id": STREAM, "origin_message_id": "m2", "revision": 1,
+        "kind": "observation",
+        "payload": {"type": "conversation_archived_revoked",
+                    "archive_id": "arc-mk2", "archive_kind": "sweet",
+                    "count": 0, "by": "qiaosheng"},
+        "operation_id": "att-arc:arc-mk2:m2:conversation_archived_revoked",
+    })
+    conv2 = source_query.get_conversation(conv_id)
+    by_text2 = {m["text"]: m for m in conv2["messages"]}
+    assert sorted(x["archive_id"] for x in
+                  by_text2["标记链回复"]["archived_marks"]) == ["arc-mk"]
+    assert source_query.archives_overview()["total"] == 1, "总览同步只剩 arc-mk"
+
+
+def test_overview_folds_all_observations_before_pagination(env):
+    """F3：先按存档归并**全部** observation 再分页——撤销事实不因任何预截断面丢失。"""
+    ack = live.ingest(env, {"operation_id": "op-arc-6", "stream_id": STREAM,
+                            "origin_instance": "estomago",
+                            "origin_conversation_id": ROOM,
+                            "messages": [_msg("m1", 1, "分页折叠链", sender="user")]})
+    for i in range(3):
+        _sync_archive(env, "m1", f"arc-pg{i}", "sweet", 1, "m1")
+    assert source_query.archives_overview()["total"] == 3
+    # 撤销最早的一条（旧实现按 created_at DESC 预截 400 行——本量级不触发，
+    # 但折叠先行保证任何撤销事实都计入状态，不依赖行序）
+    live.attachments_sync(env, {
+        "stream_id": STREAM, "origin_message_id": "m1", "revision": 1,
+        "kind": "observation",
+        "payload": {"type": "conversation_archived_revoked",
+                    "archive_id": "arc-pg0", "archive_kind": "sweet",
+                    "count": 0, "by": "qiaosheng"},
+        "operation_id": "att-arc:arc-pg0:m1:conversation_archived_revoked",
+    })
+    pg = source_query.archives_overview(limit=1)
+    assert pg["total"] == 2 and pg["has_more"] is True
+    assert {e["archive_id"] for e in pg["archives"]} <= {"arc-pg1", "arc-pg2"}
