@@ -1234,8 +1234,11 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             # （E 经 source_sync_receipts 解析的 sm id；可选，缺省=无边界）。
             # excluded=历史证据资格（触发消息及修订/回声，自动+主动共用）；
             # in_context=自动补充去重（当前有效输入已有原文，仅自动路径）。
+            # RR4-W2e（林石见 2026-11-10 修正稿）：排除资格是正确性约束，不做条数
+            # 上限（旧 maxItems=64 使封存集增长后 E 无法完整下推）。SQL 层按块执行，
+            # 单次逻辑检索仍对完整集合排除。
             "excluded_source_ids": {
-                "type": "array", "maxItems": 64,
+                "type": "array",
                 "items": {"type": "string", "minLength": 1}},
             "in_context_source_ids": {
                 "type": "array", "maxItems": 128,

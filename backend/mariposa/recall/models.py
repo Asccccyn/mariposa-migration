@@ -37,7 +37,7 @@ NEGATIVE_FIELDS_BY_CHANNEL = {
 }
 
 SPEAKERS = ("jiaming", "qiaosheng")
-EXCLUDED_SOURCE_LIMIT = 64
+# RR4-W2e：excluded_source_ids 不再有规范化前上限（旧 64 截断移除）。
 DATE_RANGE_KEYS = ("from", "to")
 CHANNEL_INTENTS = {"event": "recall_event", "words": "find_words", "mixed": "mixed"}
 
@@ -120,7 +120,6 @@ def query_plan_schema(*, require_original: bool = True) -> dict:
     props["original_request"].update(minLength=1, pattern=r"[\s\S]*\S")
     props["channels"]["items"]["enum"] = list(CHANNELS)
     props["alternate_queries"]["maxItems"] = config.RECALL_ALTERNATE_PER_BURST
-    props["excluded_source_ids"]["x-limit-before-normalization"] = EXCLUDED_SOURCE_LIMIT
     props["delivery_limit"]["x-clamp"] = [0, config.RECALL_DELIVERY_LIMIT]
     props["explicit_constraints"]["x-fields-by-channel"] = {k: sorted(v) for k, v in CONSTRAINT_FIELDS_BY_CHANNEL.items()}
     props["explicit_negative_constraints"]["x-fields-by-channel"] = {k: sorted(v) for k, v in NEGATIVE_FIELDS_BY_CHANNEL.items()}
@@ -333,12 +332,14 @@ def validate_query_plan(plan: dict, *, inherit_excluded_from: dict | None = None
 
 def _validated_excluded_ids(value) -> list[str]:
     """RECALL_SOURCE_BOUNDARY（2026-11-01）：来源身份排除集的规范化
-    （sm_/source_msg:sm_ 两形态归一为 sm_ id；上限 64）。非字符串/未知
-    形态条目丢弃（fail-open 于旧记忆缺字段场景），不整单拒绝。"""
+    （sm_/source_msg:sm_ 两形态归一为 sm_ id）。RR4-W2e（林石见 2026-11-10
+    修正稿）：**不截断**——排除资格是正确性约束，先截断再把截断结果当完整
+    集合会让封存内容回流；SQL 层分块执行，逻辑上按完整集合排除。非字符串/
+    未知形态条目丢弃（fail-open 于旧记忆缺字段场景），不整单拒绝。"""
     out: list[str] = []
     if not isinstance(value, list):
         return out
-    for x in value[:EXCLUDED_SOURCE_LIMIT]:
+    for x in value:
         if not isinstance(x, str) or not x:
             continue
         sid = x.split(":", 1)[1] if x.startswith("source_msg:") else x

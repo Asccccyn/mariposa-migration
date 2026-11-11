@@ -77,9 +77,13 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
     ex_ids = sorted({x for x in (exclude_ids or [])
                      if isinstance(x, str) and x.startswith("sm_")})
     if ex_ids:
-        marks = ",".join("?" * len(ex_ids))
-        where.append(f"m.id NOT IN ({marks})")
-        params += ex_ids
+        # RR4-W2e（林石见 2026-11-10 修正稿）：完整集合分块执行（SQLite 参数上界内
+        # 500/块），AND 连接——逻辑上仍是全集 NOT IN；不截断（封存排除是正确性约束）。
+        for i in range(0, len(ex_ids), 500):
+            chunk = ex_ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            where.append(f"m.id NOT IN ({marks})")
+            params += chunk
     # 相册重构 ALB-13（2026-11-08）：include_ids=候选限定在给定 source_messages.id
     # 集内（FTS5 排序即 BM25；对话存档文本检索限定存档消息集）。空集=无候选；
     # 上限 500 防 IN 膨胀。与 exclude_ids 同一校验口径（仅 sm_ 前缀）。
@@ -918,11 +922,14 @@ def archives_overview(limit: int = 50) -> dict:
 
 
 def _archived_marks_for(conn, source_message_ids: list[str]) -> dict:
-    """F3：消息级存档标记（撤销终态折叠，与总览同一规则）。
+    """F3/RR4-W4（林石见 2026-11-10 修正稿）：消息级存档标记——撤销事实按
+    **存档粒度**对全部成员消息生效；页码只决定展示哪些消息。
 
-    读取不经 _attachments_meta_for 的 ≤20 行展示截面——直接按 observation
-    全集折叠（每消息返回当前有效存档条目），多附件消息的标记不因行截断
-    丢撤销事实。"""
+    两步：①按本页消息取各存档的 live observation；②对这些 archive_id 在**任意
+    消息**上查撤销行（json_extract 匹配，分块 ≤500）——部分撤销推送（E 逐条推、
+    首败即停）期间，撤销事实落在任一成员上即整档撤下，本页其他成员不再显示
+    "已存档"（旧实现只看本页消息的行：翻页改变标记、与总览不一致）。
+    读取不经 _attachments_meta_for 的 ≤20 行展示截面。"""
     if not source_message_ids:
         return {}
     marks = ",".join("?" * len(source_message_ids))
@@ -931,27 +938,39 @@ def _archived_marks_for(conn, source_message_ids: list[str]) -> dict:
         f" source_message_attachments_meta WHERE kind='observation'"
         f" AND source_message_id IN ({marks})",
         source_message_ids).fetchall()
-    revoked: set[str] = set()
     live: dict[str, dict[str, dict]] = {}
+    archive_ids: set[str] = set()
     for r in rows:
         try:
             payload = json.loads(r["payload_json"])
         except (ValueError, TypeError):
             continue
-        if not isinstance(payload, dict) or payload.get("type") not in (
-                "conversation_archived", "conversation_archived_revoked"):
-            continue
+        if not isinstance(payload, dict) or payload.get("type") != "conversation_archived":
+            continue  # 撤销行由第②步按存档粒度统一处理
         archive_id = str(payload.get("archive_id") or "")
         if not archive_id:
             continue
-        if payload.get("type") == "conversation_archived_revoked":
-            revoked.add(archive_id)
-            continue
+        archive_ids.add(archive_id)
         live.setdefault(r["source_message_id"], {})[archive_id] = {
             "archive_id": archive_id,
             "archive_kind": str(payload.get("archive_kind") or ""),
             "count": int(payload.get("count") or 0),
         }
+    revoked: set[str] = set()
+    if archive_ids:
+        ids = sorted(archive_ids)
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            amarks = ",".join("?" * len(chunk))
+            for rr in conn.execute(
+                    f"SELECT DISTINCT json_extract(payload_json,'$.archive_id') AS aid"
+                    f" FROM source_message_attachments_meta"
+                    f" WHERE kind='observation'"
+                    f" AND json_extract(payload_json,'$.type')='conversation_archived_revoked'"
+                    f" AND json_extract(payload_json,'$.archive_id') IN ({amarks})",
+                    chunk).fetchall():
+                if rr["aid"]:
+                    revoked.add(str(rr["aid"]))
     out: dict[str, list[dict]] = {}
     for sm_id, by_archive in live.items():
         entries = [v for aid, v in by_archive.items()

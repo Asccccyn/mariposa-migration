@@ -251,3 +251,45 @@ def test_overview_folds_all_observations_before_pagination(env):
     pg = source_query.archives_overview(limit=1)
     assert pg["total"] == 2 and pg["has_more"] is True
     assert {e["archive_id"] for e in pg["archives"]} <= {"arc-pg1", "arc-pg2"}
+
+
+def test_revoke_fact_is_archive_scoped_across_pages(env):
+    """RR4-W4：撤销事实按存档粒度对全部成员生效——撤销行只落在 m2 时，
+    只含 m1 的分页也不显示"已存档"（旧实现只看本页消息的行：翻页改变标记）。"""
+    ack = live.ingest(env, {"operation_id": "op-arc-w4", "stream_id": STREAM,
+                            "origin_instance": "estomago",
+                            "origin_conversation_id": ROOM, "messages": [
+                                _msg("m1", 1, "跨页撤销甲", sender="user"),
+                                _msg("m2", 2, "跨页撤销乙", sender="assistant",
+                                     pred={"origin_message_id": "m1",
+                                           "revision": 1}),
+                            ]})
+    sm = {m["origin_message_id"]: m["source_message_id"]
+          for m in ack["messages"]}
+    conv_id = ack["messages"][0]["source_conversation_id"]
+    _sync_archive(env, "m1", "arc-xpg", "sweet", 2, "m1")
+    _sync_archive(env, "m2", "arc-xpg", "sweet", 2, "m2")
+    full = source_query.get_conversation(conv_id)
+    assert all(m["archived_marks"] for m in full["messages"]), "前提：两成员都有标记"
+    # 撤销 observation 只落在 m2（E 逐条推送首败即停的部分送达形态）
+    live.attachments_sync(env, {
+        "stream_id": STREAM, "origin_message_id": "m2", "revision": 1,
+        "kind": "observation",
+        "payload": {"type": "conversation_archived_revoked",
+                    "archive_id": "arc-xpg", "archive_kind": "sweet",
+                    "count": 0, "by": "qiaosheng"},
+        "operation_id": "att-arc:arc-xpg:m2:conversation_archived_revoked",
+    })
+    # 只含 m1 的分页（page=1, limit=1）：撤销事实在 m2 上，m1 也必须撤下
+    page1 = source_query.get_conversation(conv_id, page=1, limit=1)
+    assert [m["message_id"] for m in page1["messages"]] == [sm["m1"]]
+    assert page1["messages"][0]["archived_marks"] == [], \
+        "撤销按存档粒度生效——页码只决定展示谁，不改变该档状态"
+    page2 = source_query.get_conversation(conv_id, page=2, limit=1)
+    assert page2["messages"][0]["archived_marks"] == []
+    # 总览同口径：整档撤下
+    ov = source_query.archives_overview()
+    assert all(e["archive_id"] != "arc-xpg" for e in ov["archives"])
+    # 精确读锚点（m1）同样不带标记
+    opened = source_query.get_message(message_id=sm["m1"])
+    assert opened["message"]["archived_marks"] == []

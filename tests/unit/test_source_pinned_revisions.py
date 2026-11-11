@@ -94,3 +94,35 @@ def test_superseded_revision_searchable_only_via_pinned_include(env):
     assert pinned_new["hits"] == []
     # 空集=无候选（既有合同不变）
     assert source_query.search(query="月饼", include_ids=[])["hits"] == []
+
+
+def test_exclusion_full_set_beyond_64(env):
+    """RR4-W2e：排除集 >64 仍完整生效（合同 maxItems 64 已移除；规范化不截断；
+    SQL 分块 NOT IN）——70 条全排除不可见，未排除的无关消息正常可检。"""
+    messages = []
+    for i in range(1, 71):
+        messages.append(_msg(f"ex{i}", i, f"排除样本{i}号 铃兰花",
+                             sender="user" if i % 2 else "assistant",
+                             pred=None if i == 1 else {
+                                 "origin_message_id": f"ex{i-1}",
+                                 "revision": 1}))
+    messages.append(_msg("keep", 71, "唯一保留样本 蒲公英",
+                         sender="user",
+                         pred={"origin_message_id": "ex70", "revision": 1}))
+    # 服务端单批 <=50：按宿主同款分批（链跨批衔接）
+    sm: dict[str, str] = {}
+    for bi, batch in enumerate((messages[:50], messages[50:])):
+        ack = live.ingest(env, {"operation_id": f"op-ex-full-{bi}",
+                                "stream_id": STREAM,
+                                "origin_instance": "estomago",
+                                "origin_conversation_id": ROOM,
+                                "messages": batch})
+        sm.update({m["origin_message_id"]: m["source_message_id"]
+                   for m in ack["messages"]})
+    excluded = [sm[f"ex{i}"] for i in range(1, 71)]
+    assert len(excluded) > 64, "前提：超过旧合同上限"
+    hits = source_query.search(query="铃兰花", exclude_ids=excluded, limit=100)
+    assert hits["hits"] == [], "70 条排除项（>64）全部不可见——分块 NOT IN 全集生效"
+    kept = source_query.search(query="蒲公英", exclude_ids=excluded, limit=10)
+    assert [h["message_id"] for h in kept["hits"]] == [sm["keep"]], \
+        "未排除的无关、合格消息正常可检（超量不再是暂停条件）"
