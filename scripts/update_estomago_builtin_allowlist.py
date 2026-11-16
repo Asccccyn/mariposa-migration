@@ -52,6 +52,8 @@ ALLOWLIST = [
     # —— 订正/关系面 ——
     "memory.relations.correct", "memory.relations.link", "memory.relations.list",
     "relations.corrections.list", "source.binding.correct",
+    # 包2 批C BIND-05：午夜来源绑定写入（E SourceBindingService→M 领域服务；2026-11-16 首批 31 条 FORBIDDEN 根因）
+    "source.binding.bind",
     "memory.our_words.source.correct",
     # —— 原话（recollections）面 ——
     "memory.recollections.append", "memory.recollections.list", "memory.recollections.revise",
