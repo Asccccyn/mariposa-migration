@@ -45,8 +45,10 @@ ALLOWLIST = [
     "i.get", "i.versions.read",
     "i.items.list", "i.item.get",
     "i.item.create", "i.item.revise", "i.item.restore", "i.item.history",
-    # —— 计划面 ——
+    # —— 计划面（包2 DBG-02 2026-11-16：补 complete/cancel——M 领域早已实现、E 工具面
+    #    已接，此前生产绑定缺这两项导致模型无法完成/取消计划）——
     "plan.create", "plan.update", "plan.list", "plan.get",
+    "plan.complete", "plan.cancel",
     # —— 订正/关系面 ——
     "memory.relations.correct", "memory.relations.link", "memory.relations.list",
     "relations.corrections.list", "source.binding.correct",

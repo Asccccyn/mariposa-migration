@@ -59,6 +59,7 @@ ALLOWLIST = [
     "i.get", "i.versions.read", "i.items.list", "i.item.get",
     "i.item.create", "i.item.revise", "i.item.restore", "i.item.history",
     "plan.create", "plan.update", "plan.list", "plan.get",
+    "plan.complete", "plan.cancel",  # 包2 DBG-02：与热更新脚本保持一致的发币基线
     "memory.relations.correct", "memory.relations.link", "memory.relations.list",
     "relations.corrections.list", "source.binding.correct",
     "memory.our_words.source.correct",
