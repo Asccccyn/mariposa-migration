@@ -160,3 +160,48 @@ class TestBindAtomicGuards:
                                   expected_memory_version=1,
                                   expected_binding_ids=[])
         assert out["binding_id"]
+
+
+class TestBindIdempotentReplay:
+    """生命周期④（2026-11-17）：段操作身份走 M 既有幂等层——同 idempotency_key
+    重放返回**原回执**（同 binding_id，不双写）。这是回执丢失段找回的事实基础。"""
+
+    def test_same_key_replay_returns_original_binding(self, jiaming):
+        r = _hold(jiaming, text="幂等重放正文", title="幂等重放")
+        mid = r["memory_id"]
+        with db.formal() as conn:
+            conn.execute(
+                "INSERT INTO source_conversations(id, provider,"
+                " provider_conversation_id, message_count,"
+                " first_import_batch_id, last_import_batch_id)"
+                " VALUES ('sc_idem', 'estomago', 'room-idem', 1,"
+                " 'batch_idem', 'batch_idem')")
+            conn.execute(
+                "INSERT INTO source_messages(id, conversation_id,"
+                " provider, provider_conversation_id,"
+                " provider_message_id, normalized_sender, sequence,"
+                " published, content_hash, import_batch_id)"
+                " VALUES ('sm_idem_a', 'sc_idem', 'estomago',"
+                " 'room-idem', 'pm_idem_a', 'human', 1, 1, ?,"
+                " 'batch_idem')", ("h" * 64,))
+        args = {"memory_id": mid, "conversation_id": "sc_idem",
+                "start_message_id": "sm_idem_a", "end_message_id": "sm_idem_a"}
+        out1 = registry.invoke(jiaming, "source.binding.bind", args,
+                               "source-bind:testjob:0")
+        out2 = registry.invoke(jiaming, "source.binding.bind", args,
+                               "source-bind:testjob:0")
+        b1 = out1["data"]["binding_id"]
+        assert b1 and out2["data"]["binding_id"] == b1, \
+            "同操作键重放返回原回执（回执丢失找回的机制基础）"
+        with db.formal() as conn:
+            n = conn.execute(
+                "SELECT COUNT(*) n FROM memory_source_bindings"
+                " WHERE memory_id=?", (mid,)).fetchone()["n"]
+        assert n == 1, "重放不双写"
+        # expected 参数经正式 schema 放行（生命周期③）
+        out3 = registry.invoke(jiaming, "source.binding.bind", {
+            **args, "expected_memory_version": 1,
+            "expected_binding_ids": [b1],
+            "start_message_id": "sm_idem_a", "end_message_id": "sm_idem_a",
+            "conversation_id": "sc_idem"}, "source-bind:testjob:1")
+        assert out3["data"]["binding_id"]

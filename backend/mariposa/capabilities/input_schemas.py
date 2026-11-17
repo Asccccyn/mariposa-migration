@@ -686,7 +686,11 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             # RA-026（2026-10-02 复审 P2）：与 service/DB CHECK 统一
             # ——现行置信度为 exact/high/low（inferred 非现行值）
             "confidence": {"type": "string",
-                           "enum": ["exact", "high", "low"]}},
+                           "enum": ["exact", "high", "low"]},
+            # 三轮复审②/生命周期③（2026-11-17）：提交时原子核对判断快照——
+            # 旧版漏登记导致 E 携带即 SCHEMA_VIOLATION。均可选，手工入口不受影响。
+            "expected_memory_version": {"type": "integer"},
+            "expected_binding_ids": {"type": "array", "items": {"type": "string"}}},
     },
     "bootstrap.get": {
         # CB-045：与现行 handler/service 对齐——loaded_snapshot_id 是
