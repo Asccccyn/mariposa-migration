@@ -93,3 +93,70 @@ class TestBindingsOfMemory:
         rows = out2["data"]["bindings"]
         assert len(rows) == 1 and rows[0]["binding_id"] == "bnd_test_ofm"
         assert rows[0]["memory_id"] == mid
+
+
+class TestBindAtomicGuards:
+    """三轮复审②（2026-11-17）：bind 提交时原子核对判断快照——
+    expected_memory_version（版本移动→VersionConflict）与
+    expected_binding_ids（判断后新建绑定→EVENT_SOURCE_STATE_CHANGED）。"""
+
+    def _fixture(self, p):
+        r = _hold(p, text="原子核对正文", title="原子核对")
+        with db.formal() as conn:
+            conn.execute(
+                "INSERT INTO source_conversations(id, provider,"
+                " provider_conversation_id, message_count,"
+                " first_import_batch_id, last_import_batch_id)"
+                " VALUES ('sc_atom', 'estomago', 'room-atom', 2,"
+                " 'batch_atom', 'batch_atom')")
+            for i, smid in enumerate(("sm_atom_a", "sm_atom_b"), start=1):
+                conn.execute(
+                    "INSERT INTO source_messages(id, conversation_id,"
+                    " provider, provider_conversation_id,"
+                    " provider_message_id, normalized_sender, sequence,"
+                    " published, content_hash, import_batch_id)"
+                    " VALUES (?, 'sc_atom', 'estomago', 'room-atom', ?,"
+                    " 'human', ?, 1, ?, 'batch_atom')",
+                    (smid, f"pm_{smid}", i, "h" * 64))
+        return r["memory_id"]
+
+
+    def test_version_moved_rejected(self, jiaming):
+        from mariposa.source import binding as source_binding
+        mid = self._fixture(jiaming)
+        # 判断基于 v1；提交前正文升到 v2 → 旧判断被拒
+        update_text("jiaming", mid, expected_version=1, text="修订后正文")
+        with pytest.raises(VersionConflict):
+            source_binding.bind("jiaming", mid, "sc_atom",
+                                "sm_atom_a", "sm_atom_b",
+                                expected_memory_version=1,
+                                expected_binding_ids=[])
+
+    def test_new_binding_after_judgement_rejected(self, jiaming):
+        from mariposa.source import binding as source_binding
+        from mariposa.errors import Forbidden
+        mid = self._fixture(jiaming)
+        with db.formal() as conn:
+            conn.execute(
+                "INSERT INTO memory_source_bindings(binding_id, memory_id,"
+                " conversation_id, start_message_id, end_message_id,"
+                " bind_confidence, created_by, created_at)"
+                " VALUES ('bnd_atom_late', ?, 'sc_atom', 'sm_atom_a',"
+                " 'sm_atom_b', 'exact', 'jiaming',"
+                " '2026-11-17T01:00:00Z')", (mid,))
+        with pytest.raises(Forbidden) as ei:
+            source_binding.bind("jiaming", mid, "sc_atom",
+                                "sm_atom_a", "sm_atom_b",
+                                expected_memory_version=None,
+                                expected_binding_ids=[])
+        assert getattr(ei.value, "code", "") == "EVENT_SOURCE_STATE_CHANGED"
+
+    def test_matching_snapshot_passes(self, jiaming):
+        from mariposa.source import binding as source_binding
+        mid = self._fixture(jiaming)
+        # start==end（单条消息区间，无需 parent 链）；快照匹配 → 正常写入
+        out = source_binding.bind("jiaming", mid, "sc_atom",
+                                  "sm_atom_a", "sm_atom_a",
+                                  expected_memory_version=1,
+                                  expected_binding_ids=[])
+        assert out["binding_id"]

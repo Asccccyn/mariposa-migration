@@ -11,7 +11,7 @@ import uuid as _uuid
 from datetime import datetime, timezone
 
 from .. import audit, config, db
-from ..errors import Forbidden, NotFound
+from ..errors import Forbidden, NotFound, VersionConflict
 from . import query as source_query
 from . import scope as source_scope
 
@@ -25,7 +25,9 @@ def bind(principal_id: str, memory_id: str, conversation_id: str,
          start_char_offset: int | None = None,
          end_char_offset: int | None = None,
          confidence: str = "exact", conn=None,
-         members: list[dict] | None = None, event_scope: bool = False) -> dict:
+         members: list[dict] | None = None, event_scope: bool = False,
+         expected_memory_version: int | None = None,
+         expected_binding_ids: list[str] | None = None) -> dict:
     """把 memory 绑定到一个连续消息区间（可重复调用叠加多个 range）。
 
     conn 由纠错改绑传入：插入与纠错同事务（§5.4 原子操作）。
@@ -42,6 +44,32 @@ def bind(principal_id: str, memory_id: str, conversation_id: str,
         if not conn.execute("SELECT 1 FROM memories WHERE memory_id=?",
                             (memory_id,)).fetchone():
             raise NotFound("memory not found", memory_id=memory_id)
+        # 三轮复审②（2026-11-17）：提交时原子核对判断所依赖的快照——
+        # ①记忆正文版本（expected_memory_version：E 判断时观测，复核与提交之间
+        #   的修订在此拦截，VersionConflict）；②既有绑定集（expected_binding_ids：
+        #   提交时多出不在清单内的绑定=判断期间人工/他方新建，拒绝防追加）。
+        if expected_memory_version is not None:
+            row_v = conn.execute(
+                "SELECT current_version_no FROM memories WHERE memory_id=?",
+                (memory_id,)).fetchone()
+            if row_v is None or row_v["current_version_no"] != expected_memory_version:
+                raise VersionConflict(
+                    "memory version moved",
+                    memory_id=memory_id,
+                    expected=expected_memory_version,
+                    actual=None if row_v is None else row_v["current_version_no"])
+        if expected_binding_ids is not None:
+            allowed = set(expected_binding_ids)
+            extra = conn.execute(
+                "SELECT binding_id FROM memory_source_bindings"
+                " WHERE memory_id=?", (memory_id,)).fetchall()
+            unexpected = [r["binding_id"] for r in extra
+                          if r["binding_id"] not in allowed]
+            if unexpected:
+                raise Forbidden(
+                    "提交时发现判断之后新建的来源绑定，拒绝按旧判断追加",
+                    code="EVENT_SOURCE_STATE_CHANGED",
+                    unexpected_bindings=unexpected[:5])
         resolved = None
         if members is not None:
             # 自审⑤：成员校验内部已解析首→末区间（含路径序/偏移/钉

@@ -984,7 +984,9 @@ def _source_bind(principal: Principal, a: dict) -> dict:
             str(a.get("start_message_id", "")), str(a.get("end_message_id", "")),
             start_char_offset=a.get("start_char_offset"), end_char_offset=a.get("end_char_offset"),
             confidence=str(a.get("confidence", "exact")), conn=conn,
-            members=selection.get('members'), event_scope=a.get('event_scope', False))
+            members=selection.get('members'), event_scope=a.get('event_scope', False),
+            expected_memory_version=a.get("expected_memory_version"),
+            expected_binding_ids=a.get("expected_binding_ids"))
     with db.formal() as conn:
         conn.execute('BEGIN IMMEDIATE')
         try:
