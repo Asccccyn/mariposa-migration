@@ -226,6 +226,9 @@ def _register() -> dict[str, Capability]:
                     "默认消息边界，句内片段用可选 char offset）")
     add("source.memory.open", _source_memory_open, _owners(), False,
         description="按 memory 动态打开其绑定的原文区间（原文不复制进记忆）")
+    add("source.bindings.of_memory",
+        _source_bindings_of_memory, _owners(), False,
+        False, "按记忆列全部有效来源绑定（只读）")
     add("source.bindings.of_conversation",
         _source_bindings_of_conversation, _owners(), False,
         description="§6.1 反查（会话方向）：该会话被哪些记忆桶绑定、"
@@ -994,6 +997,13 @@ def _source_memory_open(principal: Principal, a: dict) -> dict:
     return source_binding.open_page(
         str(a.get("memory_id", "")), cursor=a.get("cursor"),
         include_content=bool(a.get("include_content")))
+
+
+def _source_bindings_of_memory(principal: Principal, a: dict) -> dict:
+    # 返修 P1-2（2026-11-17）：按**记忆**核对既有来源（会话方向查不到跨会话的
+    # 人工绑定——自动任务会在另一会话重复追加）；复用领域既有 ranges_of。
+    return {"bindings": source_binding.ranges_of(
+        str(a.get("memory_id", "")))}
 
 
 def _source_bindings_of_conversation(principal: Principal,

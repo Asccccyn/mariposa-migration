@@ -52,6 +52,7 @@ from mariposa import db, identity, schema  # noqa: E402
 # 不必重发币）；本清单保持与该脚本一致，供下次发币用。
 # 2026-11-16 她裁定（Codex 审计 P1-7）：与维护脚本同一批准集合（单一事实源），
 # 不再维护独立副本（旧副本 46 项曾缺绑定写入/媒体上传/存档搜索/计划终态等）。
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # 按文件路径加载本模块时（pytest importlib），同目录正本可达——调用者无需 PYTHONPATH
 from update_estomago_builtin_allowlist import ALLOWLIST  # noqa: E402  (同目录单一正本)
 _ = ALLOWLIST
 ENTRY_SOURCE = "estomago_builtin"

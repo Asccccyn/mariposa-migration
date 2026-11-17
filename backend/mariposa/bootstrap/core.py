@@ -309,6 +309,9 @@ def _memory_slim(conn, memory_id: str,
         "original_title": v["original_title"] if v else None,
         "representation": m["compression_state"],
         "representation_version": m["representation_state"],
+        # 返修 P2-5（她 2026-11-17 裁定批次）：正文当前版本号——E 开窗展示 vN 供
+        # memory_update.expected_version 直接使用（与 representation_version 语义分开）。
+        "version": m["current_version_no"],
         "categories": cats_mod.list_of(conn, memory_id),
     }
     # WP-06 6D-2（D-6，她 2026-10-09 裁定）：estomago 开窗近三日桶携带
