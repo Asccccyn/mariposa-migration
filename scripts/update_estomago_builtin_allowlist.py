@@ -39,7 +39,14 @@ ALLOWLIST = [
     "memory.hold", "memory.hold.status", "memory.mood.vocab",
     "bootstrap.get", "bootstrap.next",
     "memory.recall.start", "memory.recall.refine", "memory.recall.page",
-    "memory.recall.status", "memory.recall.accept", "memory.recall.reject",
+    # 2026-11-16 她裁定：清单与 E 调用面对齐、旧项退役——recall.status/accept
+    # E 客户端已零调用（Codex 审计反向对账），从清单移除；reject 仍在调用面保留。
+    "memory.recall.reject",
+    # 2026-11-16 她裁定（Codex 审计 P1-7）：E 既有调用面补齐——此前缺这 5 项导致
+    # 深搜/情绪上下文/计划关联纠错/I 关联纠错/关系追踪被 FORBIDDEN。
+    "memory.recall.round2", "emotion.context.get",
+    "plan.memory.correct", "i.item.relations.correct",
+    "memory.relations.trace",
     "episode.apply", "episode.get", "episode.list",
     # —— I 面（本次修复主目标：char自维护 I 条目）——
     "i.get", "i.versions.read",
