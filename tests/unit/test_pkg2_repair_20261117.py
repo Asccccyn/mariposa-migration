@@ -205,3 +205,31 @@ class TestBindIdempotentReplay:
             "start_message_id": "sm_idem_a", "end_message_id": "sm_idem_a",
             "conversation_id": "sc_idem"}, "source-bind:testjob:1")
         assert out3["data"]["binding_id"]
+
+
+class TestIngestEmptyText:
+    """归档死信根因（2026-11-17 生产）：E 对无转写的空正文消息按 B03 如实发
+    text=''，被 required 非空语义拒（SCHEMA_VIOLATION 死信 bb273899）。修后：
+    text 显式声明 minLength:0 时空串放行（缺席/null 仍拒）。"""
+
+    def test_empty_text_passes_absent_still_rejected(self):
+        from mariposa.capabilities.input_schemas import V2_INPUT_SCHEMAS as INPUT_SCHEMAS
+        schema = INPUT_SCHEMAS["source.ingest"]
+        base = {
+            "operation_id": "t-empty-1", "stream_id": "s",
+            "origin_instance": "estomago", "origin_conversation_id": "c",
+            "messages": [{
+                "origin_message_id": "m1", "revision": 1,
+                "conversation_sequence": 1, "sender": "user",
+                "published_kind": "chat_message", "text": "",
+                "assets": [], "content_hash": "h" * 64,
+            }],
+        }
+        from mariposa.capabilities.input_schemas import _matches
+        assert _matches(schema, base, schema) is True, "空串 text（声明 minLength:0）放行"
+        no_text = {**base}
+        no_text["messages"] = [{**base["messages"][0]}]
+        del no_text["messages"][0]["text"]
+        assert _matches(schema, no_text, schema) is False, "text 缺席仍拒"
+        null_text = {**base, "messages": [{**base["messages"][0], "text": None}]}
+        assert _matches(schema, null_text, schema) is False, "text null 仍拒"

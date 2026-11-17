@@ -95,7 +95,13 @@ def _matches(spec: dict, value, root: dict) -> bool:
                 if k not in sub_props:
                     return False
         for req in spec.get("required", []):
-            if req not in value or value[req] in (None, ""):
+            if req not in value:
+                return False
+            # 归档死信根因（2026-11-17 生产 bb273899）：required 字段空串默认视为缺失；
+            # 显式声明 minLength:0 的字段（如 source.ingest text——E 对无转写的空正文
+            # 消息按 B03 如实发空串）放行——缺席/null 仍拒。
+            empty_ok = _resolve(sub_props.get(req, {}), root).get("minLength") == 0
+            if value[req] in (None, "") and not empty_ok:
                 return False
         for k, sub in sub_props.items():
             if k in value and not _matches(sub, value[k], root):
@@ -659,7 +665,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                               {"type": "null"}]},
                     "published_at": {"anyOf": [{"type": "string"},
                                                {"type": "null"}]},
-                    "text": {"type": "string"},
+                    "text": {"type": "string", "minLength": 0},
                     "assets": {"type": "array",
                                "items": {"type": "string"}},
                     "content_hash": {"type": "string", "minLength": 64,
