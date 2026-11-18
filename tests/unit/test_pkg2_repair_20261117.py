@@ -162,6 +162,37 @@ class TestBindAtomicGuards:
         assert out["binding_id"]
 
 
+    def test_decision_rolls_back_then_replays_with_live_sources(self, jiaming):
+        from mariposa.errors import Forbidden, MariposaError
+        mid = self._fixture(jiaming)
+        def segment(suffix):
+            return {"conversation_id": "sc_atom", "members": [
+                {"source_message_id": "sm_atom_" + suffix, "content_hash": "x" * 64}]}
+        args = {"memory_id": mid, "expected_memory_version": 1, "expected_binding_ids": [],
+                "operation_id": "decision-1", "event_source_ranges": [segment("a"), segment("absent")]}
+        with db.formal() as conn:
+            current = conn.execute("SELECT content_hash FROM source_messages WHERE id='sm_atom_a'").fetchone()[0]
+        for item in args["event_source_ranges"]:
+            item["members"][0]["content_hash"] = current
+        def state():
+            return registry.invoke(jiaming, "source.bindings.of_memory",
+                                   {"memory_id": mid, "operation_id": "decision-1"}, None)["data"]
+        with pytest.raises(MariposaError):
+            registry.invoke(jiaming, "source.binding.bind", args, None)
+        assert state() == {"bindings": [], "receipt": None}
+        args["event_source_ranges"][1]["members"][0]["source_message_id"] = "sm_atom_b"
+        result = registry.invoke(jiaming, "source.binding.bind", args, None)["data"]
+        ids = result["binding_ids"]
+        assert len(ids) == len(set(ids)) == 2
+        assert state()["receipt"]["binding_ids"] == ids
+        assert registry.invoke(jiaming, "source.binding.bind", args, None)["data"]["binding_ids"] == ids
+        registry.invoke(jiaming, "source.binding.correct", {"binding_id": ids[0],
+                        "correction_action": "remove_wrong_binding", "operation_id": "clear-a"}, None)
+        with pytest.raises(Forbidden, match="撤销"):
+            registry.invoke(jiaming, "source.binding.bind", args, None)
+        assert [b["binding_id"] for b in state()["bindings"]] == [ids[1]]
+
+
 class TestBindIdempotentReplay:
     """生命周期④（2026-11-17）：段操作身份走 M 既有幂等层——同 idempotency_key
     重放返回**原回执**（同 binding_id，不双写）。这是回执丢失段找回的事实基础。"""
@@ -233,3 +264,17 @@ class TestIngestEmptyText:
         assert _matches(schema, no_text, schema) is False, "text 缺席仍拒"
         null_text = {**base, "messages": [{**base["messages"][0], "text": None}]}
         assert _matches(schema, null_text, schema) is False, "text null 仍拒"
+
+def test_calendar_uses_event_date_and_current_bucket(jiaming):
+    event_day = "2025-07-09"
+    result = memory.hold(jiaming, text="当天记忆", original_title="当天标题", categories=["daily"],
+                         creation_mode="retrospective", memory_date=event_day, raw_pending=False)
+    mid = result["memory_id"]
+    def calendar(period):
+        return registry.invoke(jiaming, "memory.calendar", {"period": period}, None)["data"]
+    assert calendar(event_day[:7])["days"] == [{"date":event_day, "total":1, "unbound":1}]
+    assert calendar(event_day)["items"] == [
+        {"memory_id":mid, "memory_date":event_day, "title":"当天标题", "source_count":0}]
+    from mariposa.deletion.service import direct_delete
+    direct_delete("jiaming", mid)
+    assert calendar(event_day)["items"] == []

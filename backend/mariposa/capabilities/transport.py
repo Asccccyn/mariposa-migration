@@ -145,6 +145,14 @@ def _revalidate_replayed_response(principal: Principal, capability: str,
     结构化 stale，不得重发旧正文或已失效票据（物理删除 ≠ 出站不可
     再取）。其他能力按需登记。
     """
+    if capability == "source.binding.bind":
+        ids = replay.get("binding_ids") or [replay.get("binding_id")]
+        with db.formal() as conn:
+            current = {r[0] for r in conn.execute(
+                "SELECT binding_id FROM memory_source_bindings WHERE memory_id=?", (replay.get("memory_id"),))}
+        if not set(ids).issubset(current):
+            raise StaleOperation("绑定已撤销或记忆已删除，原回执已失效", memory_id=replay.get("memory_id"))
+        return
     if capability != "memory.open":
         return
     mid = replay.get("memory_id")

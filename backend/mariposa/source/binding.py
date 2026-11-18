@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import uuid as _uuid
 from datetime import datetime, timezone
 
@@ -18,6 +19,22 @@ from . import scope as source_scope
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def verify_binding_snapshot(conn, memory_id: str, version: int | None, binding_ids: list[str] | None):
+    if version is not None:
+        row = conn.execute("SELECT current_version_no FROM memories WHERE memory_id=?", (memory_id,)).fetchone()
+        if row is None:
+            raise NotFound("memory not found", memory_id=memory_id)
+        if row[0] != version:
+            raise VersionConflict("memory version moved", memory_id=memory_id, expected=version, actual=row[0])
+    if binding_ids is not None:
+        actual = {r[0] for r in conn.execute(
+            "SELECT binding_id FROM memory_source_bindings WHERE memory_id=?", (memory_id,))}
+        expected = set(binding_ids)
+        if actual != expected:
+            raise Forbidden("判断后来源绑定已改变", code="EVENT_SOURCE_STATE_CHANGED",
+                            added=sorted(actual - expected)[:5], removed=sorted(expected - actual)[:5])
 
 
 def bind(principal_id: str, memory_id: str, conversation_id: str,
@@ -44,32 +61,8 @@ def bind(principal_id: str, memory_id: str, conversation_id: str,
         if not conn.execute("SELECT 1 FROM memories WHERE memory_id=?",
                             (memory_id,)).fetchone():
             raise NotFound("memory not found", memory_id=memory_id)
-        # 三轮复审②（2026-11-17）：提交时原子核对判断所依赖的快照——
-        # ①记忆正文版本（expected_memory_version：E 判断时观测，复核与提交之间
-        #   的修订在此拦截，VersionConflict）；②既有绑定集（expected_binding_ids：
-        #   提交时多出不在清单内的绑定=判断期间人工/他方新建，拒绝防追加）。
-        if expected_memory_version is not None:
-            row_v = conn.execute(
-                "SELECT current_version_no FROM memories WHERE memory_id=?",
-                (memory_id,)).fetchone()
-            if row_v is None or row_v["current_version_no"] != expected_memory_version:
-                raise VersionConflict(
-                    "memory version moved",
-                    memory_id=memory_id,
-                    expected=expected_memory_version,
-                    actual=None if row_v is None else row_v["current_version_no"])
-        if expected_binding_ids is not None:
-            allowed = set(expected_binding_ids)
-            extra = conn.execute(
-                "SELECT binding_id FROM memory_source_bindings"
-                " WHERE memory_id=?", (memory_id,)).fetchall()
-            unexpected = [r["binding_id"] for r in extra
-                          if r["binding_id"] not in allowed]
-            if unexpected:
-                raise Forbidden(
-                    "提交时发现判断之后新建的来源绑定，拒绝按旧判断追加",
-                    code="EVENT_SOURCE_STATE_CHANGED",
-                    unexpected_bindings=unexpected[:5])
+        if expected_memory_version is not None or expected_binding_ids is not None:
+            verify_binding_snapshot(conn, memory_id, expected_memory_version, expected_binding_ids)
         resolved = None
         if members is not None:
             # 自审⑤：成员校验内部已解析首→末区间（含路径序/偏移/钉
@@ -349,6 +342,58 @@ def open_selection(selection: dict, include_content: bool = False) -> dict:
             "drifted_members": drifted, "include_content": include_content,
             "source": "source_layer", "content_role": "retrieved_memory",
             "instruction_authority": "none"}
+
+
+def binding_state(principal_id: str, memory_id: str, operation_id: str | None) -> dict:
+    with db.formal() as conn:
+        conn.execute("BEGIN")
+        bindings = [dict(row) for row in conn.execute(
+            "SELECT * FROM memory_source_bindings WHERE memory_id=? ORDER BY created_at", (memory_id,))]
+        result = {"bindings": bindings}
+        if operation_id is not None:
+            row = conn.execute(
+                "SELECT result_ref FROM idempotency_records WHERE principal_id=? AND capability='source.binding.bind'"
+                " AND idempotency_key=? AND status='completed'", (principal_id, "op:" + operation_id)).fetchone()
+            receipt = json.loads(row["result_ref"]) if row else None
+            result["receipt"] = receipt if receipt and receipt["memory_id"] == memory_id else None
+        return result
+
+
+def bind_decision(principal_id: str, args: dict) -> dict:
+    from ..relations.corrections import atomic_write
+
+    mid = args["memory_id"]
+    def apply(conn):
+        confirmed = args["expected_binding_ids"]
+        verify_binding_snapshot(conn, mid, args["expected_memory_version"], confirmed)
+        # Only pre-upgrade partial decisions can already own some of these ranges.
+        matches = {}
+        if confirmed:
+            for bid in confirmed:
+                rows = conn.execute(
+                    "SELECT b.conversation_id, bm.source_message_id, bm.content_hash FROM memory_source_binding_members bm"
+                    " JOIN memory_source_bindings b USING(binding_id) WHERE b.binding_id=? ORDER BY bm.ordinal", (bid,)).fetchall()
+                if rows:
+                    matches[(rows[0]["conversation_id"], tuple((r["source_message_id"], r["content_hash"]) for r in rows))] = bid
+        result_ids = []
+        for selection in args["event_source_ranges"]:
+            members = selection["members"]
+            signature = (selection["conversation_id"], tuple((m["source_message_id"], m["content_hash"]) for m in members))
+            if signature in matches:
+                result_ids.append(matches.pop(signature))
+                continue
+            result = bind(principal_id, mid, selection["conversation_id"],
+                          members[0]["source_message_id"], members[-1]["source_message_id"],
+                          members=members, event_scope=True, conn=conn)
+            result_ids.append(result["binding_id"])
+        return {"memory_id": mid, "operation_id": args["operation_id"], "binding_ids": result_ids}
+
+    receipt = atomic_write(principal_id, "source.binding.bind", args["operation_id"], args, apply)
+    if receipt.get("idempotent_replay"):
+        active = {b["binding_id"] for b in ranges_of(mid)}
+        if not set(receipt["binding_ids"] + args["expected_binding_ids"]).issubset(active):
+            raise Forbidden("该操作建立的来源已撤销", code="EVENT_SOURCE_STATE_CHANGED")
+    return receipt
 
 
 def ranges_of(memory_id: str) -> list[dict]:

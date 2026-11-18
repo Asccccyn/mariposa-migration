@@ -54,6 +54,30 @@ def list_memories(state: str | None = None, limit: int = 50,
             "next_cursor": next_cursor}
 
 
+def calendar(period: str, after: str | None, limit: int) -> dict:
+    """月格与日卡共用 M 的有效桶和现存来源；翻页游标为最后返回的桶号。"""
+    try:
+        datetime.strptime(period, "%Y-%m" if len(period) == 7 else "%Y-%m-%d")
+    except ValueError:
+        raise Forbidden("无效日历日期", code="INVALID_ARGUMENT")
+    with db.formal() as conn:
+        if len(period) == 7:
+            rows = conn.execute(
+                "SELECT m.memory_date AS date, count(*) AS total,"
+                " sum(NOT EXISTS (SELECT 1 FROM memory_source_bindings b WHERE b.memory_id=m.memory_id)) AS unbound"
+                " FROM memories m WHERE m.visibility='active' AND m.memory_date BETWEEN ? AND ?"
+                " GROUP BY m.memory_date ORDER BY m.memory_date", (period + "-01", period + "-31"))
+            return {"days": [dict(row) for row in rows]}
+        rows = conn.execute(
+            "SELECT m.memory_id, m.memory_date, v.original_title AS title,"
+            " (SELECT count(*) FROM memory_source_bindings b WHERE b.memory_id=m.memory_id) AS source_count"
+            " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
+            " WHERE m.visibility='active' AND m.memory_date=? AND m.memory_id>? ORDER BY m.memory_id LIMIT ?",
+            (period, after or "", limit + 1)).fetchall()
+        return {"items": [dict(row) for row in rows[:limit]],
+                "next_cursor": rows[limit - 1]["memory_id"] if len(rows) > limit else None}
+
+
 def by_date(date_str: str, limit: int = 200) -> dict:
     """按事件发生日期直达（memory_date=真实发生日期，非写入日期）。
 

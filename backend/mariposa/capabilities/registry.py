@@ -335,6 +335,8 @@ def _register() -> dict[str, Capability]:
         description="完成上传（hash 去重）")
     add("media.list", _media_list, _owners(), False, description="媒体对象列表")
     add("media.get", _media_get_meta, _owners(), False, description="媒体元数据")
+    add("memory.calendar", _memory_calendar, _owners(), False,
+        description="上海日历的记忆桶数量、缺原文数和按日标题，仅读取当前有效桶")
     add("memory.list", _memory_list, _owners(), False,
         description="记忆倒序列表（历史 forgotten_summary 只给摘要表示）")
     add("maintenance.rebuild_index", _rebuild_index, _ops_maintainers(), True,
@@ -976,6 +978,8 @@ def _source_archives_list(principal: Principal, a: dict) -> dict:
 
 
 def _source_bind(principal: Principal, a: dict) -> dict:
+    if "event_source_ranges" in a:
+        return source_binding.bind_decision(principal.principal_id, a)
     def apply(conn):
         selection = source_binding.resolve_event_selection(conn, a) if a.get('event_scope') else a
         return source_binding.bind(
@@ -1004,8 +1008,8 @@ def _source_memory_open(principal: Principal, a: dict) -> dict:
 def _source_bindings_of_memory(principal: Principal, a: dict) -> dict:
     # 返修 P1-2（2026-11-17）：按**记忆**核对既有来源（会话方向查不到跨会话的
     # 人工绑定——自动任务会在另一会话重复追加）；复用领域既有 ranges_of。
-    return {"bindings": source_binding.ranges_of(
-        str(a.get("memory_id", "")))}
+    return source_binding.binding_state(principal.principal_id, a["memory_id"],
+                                        a.get("operation_id"))
 
 
 def _source_bindings_of_conversation(principal: Principal,
@@ -1395,6 +1399,10 @@ def _media_get_meta(principal: Principal, a: dict) -> dict:
 
 
 
+
+
+def _memory_calendar(principal: Principal, a: dict) -> dict:
+    return listing.calendar(a["period"], a.get("after"), a.get("limit", 50))
 
 
 def _memory_list(principal: Principal, a: dict) -> dict:

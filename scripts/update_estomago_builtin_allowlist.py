@@ -69,7 +69,7 @@ ALLOWLIST = [
     # —— 原话（recollections）面 ——
     "memory.recollections.append", "memory.recollections.list", "memory.recollections.revise",
     # —— 桶读/维护面 ——
-    "memory.open", "memory.get", "memory.update", "memory.view.confirm",
+    "memory.calendar", "memory.open", "memory.get", "memory.update", "memory.view.confirm",
     "memory.keep.revoke", "memory.keeps.list",
     # —— 删除评审面（char决定侧）——
     "memory.deletion.decide", "memory.deletion.get", "memory.deletion.list",

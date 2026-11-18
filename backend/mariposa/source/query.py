@@ -147,9 +147,8 @@ def search(query: str | None = None, *, senders: list[str] | None = None,
     with db.formal() as conn:
         rows = conn.execute(sql, params).fetchall()
     has_more = len(rows) > limit
-    hits = [_serialize(r, keyword=keyword, matched_by=matched_by,
-                       anchors=excerpt_anchors)
-            for r in rows[:limit]]
+    hits = [{**_serialize(r, keyword=keyword, matched_by=matched_by, anchors=excerpt_anchors),
+             "content_hash": r["content_hash"]} for r in rows[:limit]]
     return {"hits": hits, "has_more": has_more, "limit": limit,
             "offset": offset, "senders": sender_filter,
             "source": "source_layer",

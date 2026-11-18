@@ -1488,3 +1488,31 @@ _event_endpoints = {'type': 'object', 'additionalProperties': False,
 V2_INPUT_SCHEMAS['memory.hold']['properties']['event_source_ranges']['items'] = {
     'anyOf': [_copy_schema(_event_range['items']), _event_endpoints]}
 V2_INPUT_SCHEMAS['source.range.open']['properties']['for_binding'] = {'type': 'boolean'}
+
+# The automatic writer commits the whole decision. The original single-range
+# contract stays available to the manual binding tool.
+_single_bind = V2_INPUT_SCHEMAS["source.binding.bind"]
+_batch_bind = {
+    "type": "object", "additionalProperties": False,
+    "required": ["memory_id", "expected_memory_version", "expected_binding_ids",
+                 "event_source_ranges", "operation_id"],
+    "properties": {
+        "memory_id": {"type": "string", "minLength": 1},
+        "expected_memory_version": {"type": "integer", "minimum": 1},
+        "expected_binding_ids": _single_bind["properties"]["expected_binding_ids"],
+        "event_source_ranges": {**_event_range, "minItems": 1, "maxItems": 100},
+        "operation_id": {"type": "string", "minLength": 1, "maxLength": 200},
+    },
+}
+V2_INPUT_SCHEMAS["source.binding.bind"] = {"type": "object", "anyOf": [_single_bind, _batch_bind]}
+V2_INPUT_SCHEMAS["source.bindings.of_memory"] = {
+    "type": "object", "additionalProperties": False, "required": ["memory_id"],
+    "properties": {"memory_id": {"type": "string", "minLength": 1},
+                   "operation_id": _batch_bind["properties"]["operation_id"]},
+}
+V2_INPUT_SCHEMAS["memory.calendar"] = {
+    "type": "object", "additionalProperties": False, "required": ["period"],
+    "properties": {"period": {"type": "string", "pattern": r"^\d{4}-\d{2}(-\d{2})?$"},
+                   "after": {"type": "string", "minLength": 1},
+                   "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+}
