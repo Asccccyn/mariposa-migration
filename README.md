@@ -1,8 +1,8 @@
 # mariposa
 
-当前源码分支为 `main`。生产 M 运行 `~/Projects/mariposa-releases/recallfix-9c53bb7`（太平洋时间 2026-11-18 04:37，Qwen 已就绪），配套 E host 运行 `recallfix-1e44ced`，E 源码分支为 `unified-main-20261102`。共享规则源为 `c52739d`，交付索引为 `e043905`。现行记忆语义见 [CURRENT](docs/memory_runtime/CURRENT.md)，`docs/memory_runtime/BASELINE.md` 保存 2026-09-26 的历史快照。
+当前源码分支为 `main`。生产 M 运行 `~/Projects/mariposa-releases/recallreview-8889d97`（太平洋时间 2026-11-18 05:30，Qwen 已就绪），配套 E host 运行 `recallreview-b7a5295`，E 源码分支为 `unified-main-20261102`。共享规则源为 `c52739d`，交付索引为 `e043905`。现行记忆语义见 [CURRENT](docs/memory_runtime/CURRENT.md)，`docs/memory_runtime/BASELINE.md` 保存 2026-09-26 的历史快照。
 
-- 2026-11-18（召回复审四项修复，本地提交，待成对部署）。E 实现 `9c2582e`，M 实现 `8ee5596`。存词可定位获准读取的原始消息，以来源版本和范围判断覆盖。不同消息的同字邻句按各自说话人和来源进入判断。预算跳过的原话记为 incomplete，事件已在窗时仍可为原话缺项签发绑定目标和窗口的回执。原仓 223 项定向测试通过，5 项因缺历史评估材料跳过。 复审包 8 组反例与对照均经真实 E 回合、隔离 M 和最终确认信封核实，110 项能力合同一致。生产仍为 E `recallfix-1e44ced`、M `recallfix-9c53bb7`。本批真实供应商请求为 0。
+- 2026-11-18（召回复审四项修复，已成对部署）。E 实现 `9c2582e`，M 实现 `8ee5596`。存词可定位获准读取的原始消息，以来源版本和范围判断覆盖。不同消息的同字邻句按各自说话人和来源进入判断。预算跳过的原话记为 incomplete，事件已在窗时仍可为原话缺项签发绑定目标和窗口的回执。原仓 223 项定向测试通过，5 项因缺历史评估材料跳过。复审包 8 组反例与对照均经真实 E 回合、隔离 M 和最终确认信封核实，110 项能力合同一致。太平洋时间 05:30:27 核实 E 运行 `recallreview-b7a5295`、M 运行 `recallreview-8889d97`。切换前在途回合为 0，切换后 E live/ready 与 M health 均为 HTTP 200。Qwen 就绪，启动回填 0 个事件、0 条存词。生产未写入测试数据，本次部署未发起付费模型调用。
 
 - 2026-11-18（包 3 召回修复，已成对部署）。M 实现 `97dca38`，运行 `recallfix-9c53bb7`，配套 E 运行 `recallfix-1e44ced`。太平洋时间 04:37:43 已核对两端生产进程目录、M health、E live/ready 及 110 项生成合同。M 复用现有 Qwen 权重，启动预热就绪，回填 0 个事件、0 条存词。生产验证期间未发送测试消息，未调用付费模型。
 
