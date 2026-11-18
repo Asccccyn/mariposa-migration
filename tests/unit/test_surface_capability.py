@@ -85,8 +85,8 @@ def _prepare_args(actors, text="7.9记忆库做成了"):
         "recent_dialogue": [],
         "plan": {"purpose": "找用户当前提到的往事证据",
                  "route": "event", "breadth": "single",
-                 "queries": [{"semantic": text, "keywords": []}],
-                 "time_hint": None, "speaker": None},
+                 "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": text, "keywords": []}],
+                 },
     }
 
 
@@ -121,7 +121,7 @@ class TestGates:
         _policy_on(monkeypatch)
         args = _prepare_args(actors)
         args["plan"]["queries"] = [
-            {"semantic": f"方向{i}", "keywords": []} for i in range(4)]
+            {"need_kind": "event", "need": "找到相关历史事件证据", "semantic": f"方向{i}", "keywords": []} for i in range(4)]
         # registry 面：schema maxItems=3 结构性先拦（v5：查询方向上限）
         with pytest.raises(Forbidden) as ei:
             _invoke(actors, "memory.surfacing.prepare", args)

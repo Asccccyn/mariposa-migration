@@ -1,16 +1,19 @@
 """Qwen3-Embedding-4B（MLX 4bit-DWQ）本地语义 provider。
 
-2026-09-30 宿主用户批准部署 4B。纯本地推理：不联网、不外发文本。
+2026-09-30 宿主用户批准部署 4B；2026-11-16（包3 SOL_R31）定为唯一
+文字语义模型并补启动就绪/单实例互斥/增量索引接线。
 
 - 权重：mlx-community/Qwen3-Embedding-4B-4bit-DWQ（约 2.5GB）
 - 查询侧带官方 instruct 检索模板；文档（语料）侧原样编码
 - 输出 2560 维全维 + L2 归一化（余弦=点积）
 - last-token 池化（官方语义）；批量编码控峰值内存
-- 懒加载：首次 embed 时载入（常驻约 2.5GB 统一内存）
+- 加载：进程内单实例互斥（D02：并发初始化共享锁与结果，只加载一次）；
+  状态机 idle/loading/ready/failed 供 readiness 只读探测（不冷加载）
 """
 from __future__ import annotations
 
 import os
+import threading
 
 MODEL_DIRNAME = "qwen3-embedding-4b-4bit"
 DIM = 2560
@@ -21,14 +24,31 @@ BATCH = 8
 INSTRUCT = ("Given a web search query, retrieve relevant passages "
             "that answer the query")
 
-_state = {"model": None, "tokenizer": None, "model_root": None}
+#: 进程内单实例状态（LOCK 互斥；status 只读不触发加载）
+_state = {"model": None, "tokenizer": None, "model_root": None,
+          "status": "idle", "error": None}
+_LOCK = threading.RLock()
+
+
+def status() -> str:
+    """只读就绪状态：idle / loading / ready / failed（不触发加载）。"""
+    with _LOCK:
+        if _state["model"] is not None and _state["status"] != "failed":
+            # 已加载且目录一致才是 ready；目录变化视为未就绪
+            if _state["model_root"] == model_root():
+                return "ready"
+        return _state["status"]
+
+
+def last_error() -> str | None:
+    with _LOCK:
+        return _state["error"]
 
 
 def is_resident() -> bool:
     """**只读**：本进程是否已加载模型，且加载目录与当前配置一致（P2，
     她 1020：仅 _state['model'] 非空不代表身份一致）。不触发加载。"""
-    return (_state["model"] is not None and _state["tokenizer"] is not None
-            and _state["model_root"] == model_root())
+    return status() == "ready"
 
 
 def model_root() -> str:
@@ -50,15 +70,57 @@ def available() -> bool:
 
 
 def _load():
-    if _state["model"] is not None:
-        return
-    import mlx.core as mx
-    from mlx_lm import load
-    model, tokenizer = load(model_root())
-    model.eval()
-    _state["model"] = model
-    _state["tokenizer"] = tokenizer
-    _state["model_root"] = model_root()
+    # RLock：_encode 嵌套调用安全；真正加载只发生一次，重复调用直接返回
+    with _LOCK:
+        if (_state["model"] is not None
+                and _state["model_root"] == model_root()
+                and _state["status"] != "failed"):
+            return
+        _state["status"] = "loading"
+        _state["error"] = None
+        try:
+            import mlx.core as mx
+            from mlx_lm import load
+            model, tokenizer = load(model_root())
+            model.eval()
+            _state["model"] = model
+            _state["tokenizer"] = tokenizer
+            _state["model_root"] = model_root()
+            _state["status"] = "ready"
+        except BaseException as exc:  # 含 KeyboardInterrupt：不留半载状态
+            _state["model"] = None
+            _state["tokenizer"] = None
+            _state["model_root"] = None
+            _state["status"] = "failed"
+            _state["error"] = f"{type(exc).__name__}: {exc}"[:200]
+            raise
+
+
+def warmup() -> dict:
+    """真实就绪校验（D03）：加载后消费一条极小无私人信息的合成文本，
+    核对非空/有限/维度。只下载、只建 generator、CLI 加载后退出都不算。"""
+    import numpy as np
+    _load()
+    vec = embed(["就绪探测"])
+    arr = vec[0]
+    ok = (arr.shape == (DIM,)
+          and bool(np.isfinite(arr).all())
+          and float(np.abs(arr).max()) > 0.0)
+    if not ok:
+        raise RuntimeError("qwen warmup vector invalid")
+    return {"status": "ready", "dim": DIM}
+
+
+def wait_ready(timeout_s: float = 0.0) -> bool:
+    """只读等待（不触发加载）：另一线程预热期间的状态同步。"""
+    import time
+    deadline = time.monotonic() + max(0.0, timeout_s)
+    while True:
+        if status() in ("ready", "failed", "idle"):
+            return status() == "ready"
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
 
 
 def _last_token_pool(hidden, attention_mask):

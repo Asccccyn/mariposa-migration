@@ -205,8 +205,8 @@ class FakeTransport:
 
 _PLAN = {"purpose": "找用户提到的往事证据", "route": "event",
          "breadth": "single",
-         "queries": [{"semantic": "7.9记忆库做成了", "keywords": []}],
-         "time_hint": None, "speaker": None}
+         "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "7.9记忆库做成了", "keywords": []}],
+         }
 _SOURCE = {"message_id": "m", "revision": 1, "text": "7.9记忆库做成了",
            "body_hash": "b" * 64}
 
@@ -254,7 +254,7 @@ class TestSurfaceJudge:
                   "body_hash": "b" * 64}
         decision = sj.judge_prepare(
             source, [],
-            {**_PLAN, "queries": [{"semantic": "那件事", "keywords": []}]},
+            {**_PLAN, "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "那件事", "keywords": []}]},
             [_pool_entry()])
         a = decision.assessments[0]
         assert a.verdict == "uncertain"
@@ -280,7 +280,7 @@ class TestSurfaceJudge:
                   "body_hash": "b" * 64}
         decision = sj.judge_prepare(
             source, [],
-            {**_PLAN, "queries": [{"semantic": "x", "keywords": []}]},
+            {**_PLAN, "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "x", "keywords": []}]},
             [_pool_entry()])
         a = decision.assessments[0]
         assert a.verdict == "uncertain"
@@ -301,9 +301,9 @@ class TestSurfaceJudge:
         source = {"message_id": "m", "revision": 1,
                   "text": "7.9结婚纪念日，也是记忆库完成", "body_hash": "b" * 64}
         plan = {"purpose": "找那两件事", "route": "event", "breadth": "related",
-                "queries": [{"semantic": "结婚纪念日", "keywords": []},
-                            {"semantic": "记忆库完成", "keywords": []}],
-                "time_hint": None, "speaker": None}
+                "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "结婚纪念日", "keywords": []},
+                            {"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "记忆库完成", "keywords": []}],
+                }
         pool = [_pool_entry("memory:m1", hypotheses=["q_1", "q_2"])]
         decision = sj.judge_prepare(source, [], plan, pool)
         assert len(decision.event_groups) == 2

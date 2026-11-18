@@ -22,18 +22,24 @@ from . import contract
 
 def choose_winners(groups: list[dict], assessments: list[dict],
                    pool: list[dict],
-                   plan: dict | None = None) -> tuple[list[dict], dict]:
+                   plan: dict | None = None,
+                   locked_refs: set[str] | None = None) -> tuple[list[dict], dict]:
     """按 Sol plan 的 breadth 选择证据规模，返回 (winners, abstain)。
 
     breadth=single：每个分区至多一份证据；仅当同分区出现**多个被锚定的
     不同桶**（真实定位歧义）时弃权该分区。breadth=related：同分区所有
     合格互补证据都保留，未知竞争者不否决；总量由 related 预算裁剪
     （排序后取前 N，不虚构"只有 N 件历史"）。
+
+    locked_refs（SOL_R31/R04）：原文补查后的重选不得推翻已满足需要
+    的赢家——锁定者原样保留（不重新竞争、不被预算裁掉、不因新来源
+    候选高分让位）；竞争只对未满足需要的分区与候选开放。
     """
     by_ref = {c["resource_ref"]: c for c in pool}
     related = bool(plan and plan.get("breadth") == "related")
     budget = int((plan or {}).get("_related_budget")
                  or config.SURFACE_RELATED_DELIVERY_BUDGET)
+    locked = set(locked_refs or ())
     abstain: dict[str, str] = {}
     winners: list[dict] = []
     for g in groups:
@@ -64,7 +70,13 @@ def choose_winners(groups: list[dict], assessments: list[dict],
                     cand["resource_ref"])
 
         eligible = sorted(eligible, key=sort_key)
-        if related:
+        # R04：该分区已有锁定赢家（补查前已满足的需要）→ 原样保留，
+        # 不与补查新增候选重新竞争
+        locked_here = [a for a in eligible
+                       if a["candidate_ref"] in locked]
+        if locked_here:
+            picked = locked_here
+        elif related:
             # related：全部合格互补证据入选（跨分区去重后仍受总预算约束）
             picked = eligible
         else:
@@ -96,9 +108,15 @@ def choose_winners(groups: list[dict], assessments: list[dict],
         by_winner_ref[ref] = w
         merged.append(w)
     if related and len(merged) > budget:
-        # 预算裁剪（排序优先级已定）：保留前 budget 条；这是工程预算，
-        # 不是"历史只有 N 件"的业务裁定（docs/02 §4）
-        merged = merged[:budget]
+        # 预算裁剪（排序优先级已定）：锁定者永不裁掉，其余保留至预算；
+        # 这是工程预算，不是"历史只有 N 件"的业务裁定（docs/02 §4）
+        kept = [w for w in merged if w["resource_ref"] in locked]
+        for w in merged:
+            if len(kept) >= budget:
+                break
+            if w["resource_ref"] not in locked:
+                kept.append(w)
+        merged = kept
     return merged, abstain
 
 

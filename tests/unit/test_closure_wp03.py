@@ -133,14 +133,18 @@ class TestCorpusGeneration:
         """S07：旧 model 身份（无 corpus generation）的向量整体失效。
         """
         from mariposa import config as cfg
-        from mariposa.retrieval import semantic
+        from mariposa.retrieval import qwen_embed, semantic
         import numpy as np
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
 
         def fake(texts):
-            return [np.asarray([1.0, 0.0], dtype=np.float32)
-                    for _ in texts]
-        monkeypatch.setattr(semantic, "embed", fake)
+            return [np.asarray([1.0, 0.0] + [0.0] * 2558,
+                               dtype=np.float32) for _ in texts]
+        monkeypatch.setattr(qwen_embed, "embed", fake)
+        monkeypatch.setattr(qwen_embed, "embed_query",
+                            lambda q: fake([q])[0])
+        monkeypatch.setattr(qwen_embed, "status", lambda: "ready")
+        monkeypatch.setattr(qwen_embed, "is_resident", lambda: True)
         out = hold(actors["jiaming"], "世代绑定的海岸线正文")
         mid = out["memory_id"]
         with db.formal() as conn:
@@ -152,8 +156,8 @@ class TestCorpusGeneration:
             conn.execute(
                 "INSERT OR REPLACE INTO memory_embeddings(memory_id,"
                 " model, dim, projection_hash, vector, created_at)"
-                " VALUES(?, 'BAAI/bge-small-zh-v1.5', 512, 'legacy',"
-                " ?, 't')", (mid, vec))
+                " VALUES(?, 'Qwen/Qwen3-Embedding-4B-legacy', 2560,"
+                " 'legacy', ?, 't')", (mid, vec))
             hits = semantic.semantic_search(conn, "海岸线", 5)
         # 命中来自当前 MODEL_KEY 向量；旧身份行不参与
         assert any(h.get("memory_id") == mid
@@ -162,5 +166,5 @@ class TestCorpusGeneration:
             rows = {r["model"] for r in conn.execute(
                 "SELECT model FROM memory_embeddings WHERE memory_id=?",
                 (mid,))}
-        assert "BAAI/bge-small-zh-v1.5|eventbody-v1" in rows
-        assert "BAAI/bge-small-zh-v1.5" in rows, "迟到旧行未安装（保留）"
+        assert "Qwen/Qwen3-Embedding-4B-4bit-DWQ|eventbody-v1" in rows
+        assert "Qwen/Qwen3-Embedding-4B-legacy" in rows, "迟到旧行未安装（保留）"

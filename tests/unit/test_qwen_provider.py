@@ -53,6 +53,9 @@ def _fake_qwen(monkeypatch, hit_word):
 
     monkeypatch.setattr(qwen_embed, "embed", fake_embed)
     monkeypatch.setattr(qwen_embed, "embed_query", fake_query)
+    # 单元测试的 fake 世界里：就绪探测同样指向 fake（真加载不可用）
+    monkeypatch.setattr(qwen_embed, "status", lambda: "ready")
+    monkeypatch.setattr(qwen_embed, "is_resident", lambda: True)
 
 
 class TestQwenProviderWiring:
@@ -60,13 +63,15 @@ class TestQwenProviderWiring:
         assert "qwen3e4b" in semantic.LOCAL_PROVIDERS
 
     def test_qwen_threshold_independent(self, monkeypatch):
+        """SOL_R31：Qwen 是唯一模型——阈值恒取 QWEN_COSINE_THRESHOLD
+        （BGE 分支已退役，provider 值不再改变阈值）。"""
         monkeypatch.setattr(semantic, "QWEN_COSINE_THRESHOLD", 0.35,
                             raising=False)
         from mariposa import config as cfg
         monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
         assert semantic._active_threshold() == 0.35
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-        assert semantic._active_threshold() == semantic.COSINE_THRESHOLD
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "")
+        assert semantic._active_threshold() == 0.35
 
     def test_qwen_full_chain_recall(self, actors, monkeypatch):
         from mariposa import config as cfg
@@ -90,39 +95,28 @@ class TestQwenProviderWiring:
                 (out["memory_id"],)).fetchone()
         assert row is not None and row["dim"] == 2560
 
-    def test_provider_switch_invalidates_vectors(self, actors,
-                                                 monkeypatch):
-        """换 provider = 换向量身份：旧向量不命中（S07 generation）。"""
-        import numpy as np
+    def test_model_identity_switch_invalidates_vectors(self, actors,
+                                                       monkeypatch):
+        """换代 = 换向量身份：model key 绑定模型名/generation，旧向量
+        不命中、按新身份重嵌（S07 generation；SOL_R31 后唯一模型内换代
+        依同机制，BGE 分支已退役）。"""
         from mariposa import config as cfg
         from mariposa.retrieval import qwen_embed
-
-        def bge_like(texts):
-            return [np.asarray([1.0, 0.0], dtype=np.float32)
-                    for _ in texts]
-        real_embed = semantic.embed
-        monkeypatch.setattr(semantic, "embed", bge_like)
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-        out = hold(actors["jiaming"], "灯塔正文",
-                  "2026-09-10")
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
+        _fake_qwen(monkeypatch, "灯塔")
+        out = hold(actors["jiaming"], "灯塔正文", "2026-09-10")
+        with db.formal() as conn:
+            row = conn.execute(
+                "SELECT model FROM memory_embeddings WHERE memory_id=?",
+                (out["memory_id"],)).fetchone()
+        assert row is not None and row["model"].startswith("Qwen/")
+        # 模型身份换代：改名后同对象按新 model key 重嵌，旧键向量不命中
+        monkeypatch.setattr(semantic, "QWEN_MODEL_NAME",
+                            "Qwen/Qwen3-Embedding-4B-8bit-DWQ")
+        semantic._provider = None
         with db.formal() as conn:
             semantic.reindex(conn, out["memory_id"])
-            bge_model = conn.execute(
-                "SELECT model FROM memory_embeddings WHERE memory_id=?",
-                (out["memory_id"],)).fetchone()["model"]
-        assert bge_model.startswith("BAAI/")
-        # 切到 qwen：恢复真实 embed（reindex 走 qwen adapter）
-        monkeypatch.setattr(semantic, "embed", real_embed)
-        _fake_qwen(monkeypatch, "灯塔")
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
-        r = registry.invoke(actors["jiaming"], "memory.recall.start",
-                            { "operation_id": "op-auto-test_q-0","query_plan": {
-                                "original_request": "找灯塔",
-                                "channels": ["event"],
-                                "semantic_query": "那座灯塔",
-                                "lexical_terms": ["qqqxyz"]}}, None)
-        with db.formal() as conn:
             rows = {x["model"] for x in conn.execute(
                 "SELECT model FROM memory_embeddings WHERE memory_id=?",
                 (out["memory_id"],))}
-        assert any(m.startswith("Qwen/") for m in rows), "按新身份重嵌"
+        assert any("8bit" in m for m in rows), "按新身份重嵌"

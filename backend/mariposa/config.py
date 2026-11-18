@@ -210,12 +210,16 @@ SURFACE_ENABLED = _flag("MARIPOSA_SURFACE_ENABLED", "")
 # ——升版使 v6 在途 run 在 validate 处失效、判断缓存换键，不误投旧结果。
 SURFACE_POLICY_REVISION = 7
 SURFACE_POLICY_VERSION = "surface-v7-budget-excerpt"
-SURFACE_PROMPT_PREPARE = "surface_prepare_v5"
-SURFACE_PROMPT_DELIVERY = "surface_delivery_v5"
+# SOL_R31（2026-11-16）：判断/交付模板合入用途级满足、已读增量、互补、
+# 短句背景与连续情绪边界（03 包 prompts/JEV_PURPOSE_RULES R3.1）——
+# 标签进合同指纹，旧判断缓存按身份隔离失效。
+SURFACE_PROMPT_PREPARE = "surface_prepare_v6_r31"
+SURFACE_PROMPT_DELIVERY = "surface_delivery_v6_r31"
 # 判断 schema 版本（judge-decision.schema.json 的 schema_version const）
 SURFACE_JUDGE_SCHEMA_VERSION = "surface-judge-v3"
 # 用途判断规则版本（prompts/JEV_PURPOSE_RULES 合入）：进合同指纹
-SURFACE_PURPOSE_RULES_VERSION = "purpose-v1"
+# R3.1 升版：查询级 need_kind/need、需要级停止、already_in_context 增量
+SURFACE_PURPOSE_RULES_VERSION = "purpose-v2-r31"
 # 确定性硬校验规则版本（facts.py）；进合同指纹与 policy 快照
 SURFACE_FACTS_RULES_VERSION = "facts-v2"
 # P2（她 2026-10-20 二批复）：召回词项/强事件身份规则与确定性准入规则版本，

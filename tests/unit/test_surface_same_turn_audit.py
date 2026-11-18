@@ -32,8 +32,8 @@ def prepare_args():
             "source_input": src, "recent_dialogue": [],
             "plan": {"purpose": "找用户当前提到的往事证据",
                      "route": "event", "breadth": "single",
-                     "queries": [{"semantic": src["text"], "keywords": []}],
-                     "time_hint": None, "speaker": None}}
+                     "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": src["text"], "keywords": []}],
+                     }}
 
 
 def invoke(actors, name, args):
@@ -127,8 +127,9 @@ def test_explicit_dates_are_real_constraints_not_ignored():
     # v5：日期约束来自完整源消息原话 + plan.time_hint 的显式日期
     text = "2026年7月9日记忆库建成，也是结婚纪念日。"
     plan = {"purpose": "找那天的往事", "route": "event", "breadth": "single",
-            "queries": [{"semantic": "记忆库建成那天", "keywords": []}],
-            "time_hint": "2026年7月9日", "speaker": None}
+            "queries": [{"need_kind": "event", "need": "找到相关历史事件证据",
+                     "semantic": "记忆库建成那天", "keywords": [],
+                     "time_hint": "2026年7月9日", "speaker": None}]}
     groups = judge.plan_groups({"text": text}, plan)
     constraint = groups[0].constraints
     assert constraint["dates"] == [{"year": 2026, "month": 7, "day": 9}]
@@ -140,7 +141,8 @@ def test_relative_time_hint_cannot_manufacture_a_date():
     # 相对措辞（"那天/前几年"）不得凭空造出显式日期；无年份不猜年份
     text = "我们当初约定好的那件事，你还记得吗？"
     plan = {"purpose": "找那次约定", "route": "event", "breadth": "single",
-            "queries": [{"semantic": "当初的约定", "keywords": []}],
-            "time_hint": "那天", "speaker": None}
+            "queries": [{"need_kind": "event", "need": "找到相关历史事件证据",
+                     "semantic": "当初的约定", "keywords": [],
+                     "time_hint": "那天", "speaker": None}]}
     groups = judge.plan_groups({"text": text}, plan)
     assert not groups[0].constraints["dates"]

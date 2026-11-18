@@ -127,6 +127,13 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
         except Exception:
             conn.execute("ROLLBACK")
             raise
+    # SOL_R31/D3（M06）：提交后增量索引接线（事务外、幂等有界；失败
+    # 不回滚写入，缺失向量由 pending 哨兵如实暴露待回填）
+    try:
+        from ..retrieval import semantic as _semantic
+        _semantic.after_write()
+    except Exception:
+        pass
     return {"memory_id": memory_id, "version": new_version,
             "word_ids": word_ids}
 

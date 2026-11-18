@@ -14,62 +14,47 @@ import sqlite3
 from .. import config
 from . import projection
 
-try:  # 与 semantic.py 同源复用（同一模型/预处理）
-    from .semantic import MODEL_NAME, embed, _cache_path  # noqa: F401
-except ImportError:  # pragma: no cover
-    embed = None
+from .semantic import embed  # 与 semantic.py 同源复用（同一模型/预处理）
 
 CORPUS_GENERATION = "wordbody-v1"
 
 
 def _active_model_key() -> str:
-    """复审#6：model key 绑定实际 provider 模型身份——BGE/Qwen 换代
-    时旧向量整体失效，512/2560 维缓存不混用。"""
-    from .. import config
-    from .semantic import (LOCAL_PROVIDERS, MODEL_NAME, QWEN_MODEL_NAME)
-    if config.SEMANTIC_PROVIDER == "qwen3e4b":
-        return f"{QWEN_MODEL_NAME}|{CORPUS_GENERATION}"
-    return f"{MODEL_NAME}|{CORPUS_GENERATION}"
+    """复审#6：model key 绑定实际 provider 模型身份——换代时旧向量
+    整体失效，不同维度缓存不混用。"""
+    from .semantic import QWEN_MODEL_NAME
+    return f"{QWEN_MODEL_NAME}|{CORPUS_GENERATION}"
 
 
 def _active_dim() -> int:
-    from .. import config
-    from .semantic import QWEN_MODEL_DIM, MODEL_DIM
-    return (QWEN_MODEL_DIM
-            if config.SEMANTIC_PROVIDER == "qwen3e4b" else MODEL_DIM)
+    from .semantic import QWEN_MODEL_DIM
+    return QWEN_MODEL_DIM
 
 
 def _embed_texts(texts: list[str]):
-    """按当前 provider 编码文档侧（无 instruct）。"""
-    from .. import config
-    if config.SEMANTIC_PROVIDER == "qwen3e4b":
-        from . import qwen_embed
-        return qwen_embed.embed(list(texts))
-    return embed(list(texts))
+    """文档侧编码（无 instruct；Qwen 唯一）。"""
+    from . import qwen_embed
+    return qwen_embed.embed(list(texts))
 
 
 def _embed_query(query: str):
-    """查询侧：BGE 前缀 / Qwen 官方 instruct。"""
-    from .. import config
-    if config.SEMANTIC_PROVIDER == "qwen3e4b":
-        from . import qwen_embed
-        return qwen_embed.embed_query(query)
-    from . import projection as _pj
-    from .semantic import QUERY_PREFIX
-    return embed([QUERY_PREFIX + _pj.normalize_search_text(query)])[0]
+    """查询侧编码（Qwen 官方 instruct）。"""
+    from . import qwen_embed
+    return qwen_embed.embed_query(query)
 
 
 def _provider_active() -> bool:
     from .. import config
     from .semantic import LOCAL_PROVIDERS
-    return (config.SEMANTIC_PROVIDER in LOCAL_PROVIDERS
-            and embed is not None)
+    return config.SEMANTIC_PROVIDER in LOCAL_PROVIDERS
 #: S08：words 相似度阈值独立配置——当前为工程初值，专项评测后校准
 WORDS_COSINE_THRESHOLD = float(
     __import__("os").environ.get("MARIPOSA_WORDS_SEMANTIC_THRESHOLD",
                                  "0.51"))
+# SOL_R31/D3：查询路径零隐式补嵌（与 semantic.REINDEX_BUDGET 同步）；
+# words 向量写入归显式索引维护（semantic.backfill_missing / warmup）。
 WORDS_REINDEX_BUDGET = int(
-    __import__("os").environ.get("MARIPOSA_WORDS_REINDEX_BUDGET", "20"))
+    __import__("os").environ.get("MARIPOSA_WORDS_REINDEX_BUDGET", "0"))
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:

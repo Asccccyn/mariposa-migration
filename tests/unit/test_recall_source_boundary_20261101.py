@@ -235,9 +235,9 @@ def _prepare_words_args(text, excluded, op="surf-op-1"):
     args["operation_id"] = op
     args["plan"] = {"purpose": "寻找用户过去对口欲期心情的描述",
                     "route": "words", "breadth": "single",
-                    "queries": [{"semantic": text,
+                    "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "semantic": text,
                                  "keywords": ["口欲期", "咬"]}],
-                    "time_hint": None, "speaker": None}
+                    }
     if excluded:
         args["excluded_source_ids"] = excluded
     return args

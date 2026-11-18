@@ -62,7 +62,54 @@ async def lifespan(app: FastAPI):
     #（"重启放弃未完成上传"合同——内存 token 记录已随重启消失，均为无主）。
     from .media import service as _media_service
     _media_service.sweep_staging_on_startup()
+    # SOL_R31/D1（2026-11-16 包3）：语义模型启动就绪——真正处理查询的
+    # Qwen 实例由后台线程预热（加载 + 极小合成向量校验），ready 后把
+    # 缺失/失效向量（事件+words）分批回填到补完；服务本身不等待预热
+    # 完成（期间 dense 如实 skipped_cold，FTS/词法检索不受影响）。
+    # 未配置 provider 时如实跳过，不静默回退其它模型。
+    _semantic_thread = _start_semantic_warmup()
     yield
+    if _semantic_thread is not None:
+        _semantic_thread.join(timeout=1.0)
+
+
+def _start_semantic_warmup():
+    import sys
+    import threading
+
+    def _run():
+        try:
+            from . import config as _config
+            from .retrieval import semantic as _semantic
+            if _config.SEMANTIC_PROVIDER not in _semantic.LOCAL_PROVIDERS:
+                sys.stderr.write(
+                    "[semantic] provider not configured; skip warmup\n")
+                return
+            from .retrieval import qwen_embed
+            if not qwen_embed.available():
+                sys.stderr.write(
+                    "[semantic] model weights missing; skip warmup\n")
+                return
+            qwen_embed.warmup()
+            sys.stderr.write("[semantic] qwen ready\n")
+            # 回填缺失/失效向量：分批直到补完（每批独立连接与提交，
+            # 可恢复、不重复计算——同对象同投影 hash 已有向量即跳过）
+            for _ in range(10000):
+                with _semantic.db_formal() as conn:
+                    stats = _semantic.backfill_missing(conn, limit=64)
+                done = stats.get("events_done", 0) + stats.get("words_done", 0)
+                if not done:
+                    break
+            sys.stderr.write(
+                f"[semantic] backfill done: {stats.get('events_done', 0)}e/"
+                f"{stats.get('words_done', 0)}w\n")
+        except Exception as exc:
+            # 预热失败如实留痕：dense 保持 skipped_cold/failed，服务继续
+            sys.stderr.write(f"[semantic] warmup failed: {exc!r}\n")
+
+    th = threading.Thread(target=_run, name="semantic-warmup", daemon=True)
+    th.start()
+    return th
 
 
 app = FastAPI(title="mariposa", version="0.1.0", lifespan=lifespan)

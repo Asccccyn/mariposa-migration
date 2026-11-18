@@ -167,9 +167,9 @@ def test_words_route_delivers_real_speaker_and_quote(actors, monkeypatch):
     surface_judge.set_transport_for_tests(transport)
     plan = {"purpose": "找中秋那晚对方说过的月亮原话",
             "route": "words", "breadth": "single",
-            "queries": [{"semantic": "中秋说过的月亮那句话",
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "中秋说过的月亮那句话",
                          "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": "jiaming"}
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("中秋那天你说你是我的月亮", plan))
     assert out["data"]["status"] == "prepared", out["data"]
@@ -204,9 +204,9 @@ def test_words_zero_falls_back_to_raw_source_delivery(actors, monkeypatch):
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
     plan = {"purpose": "找中秋那晚说过的月亮原话", "route": "words",
             "breadth": "single",
-            "queries": [{"semantic": "中秋说过的月亮原话",
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "中秋说过的月亮原话",
                          "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": "jiaming"}
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("中秋那天你说你是我的月亮", plan,
                                 op="v5-raw-prep"))
@@ -234,8 +234,8 @@ def test_raw_probe_not_triggered_when_disabled(actors, monkeypatch):
         ("sm-x", "assistant", 1, "月亮原话存在于原文层")])
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
     plan = {"purpose": "找原话", "route": "words", "breadth": "single",
-            "queries": [{"semantic": "月亮原话", "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "月亮原话", "keywords": ["月亮"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("你说过月亮原话吗", plan, op="v5-raw2"))
     tiers = out["data"]["coverage"]["tiers"]["ev_1"]
@@ -258,8 +258,8 @@ def test_words_winner_carries_bounded_source_context(actors, monkeypatch):
     transport = PurposeTransport(0.95)
     surface_judge.set_transport_for_tests(transport)
     plan = {"purpose": "找那句话", "route": "words", "breadth": "single",
-            "queries": [{"semantic": "月亮那句话", "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": "jiaming"}
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "月亮那句话", "keywords": ["月亮"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("那句话怎么说来着", plan, op="v5-ctx"))
     assert out["data"]["status"] == "prepared", out["data"]
@@ -288,9 +288,9 @@ def test_related_delivers_complementary_events_beyond_old_top3(
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
     plan = {"purpose": "把这件事一路做过的经历串起来",
             "route": "event", "breadth": "related",
-            "queries": [{"semantic": "项目做成的一路经历",
+            "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "项目做成的一路经历",
                          "keywords": ["项目"]}],
-            "time_hint": None, "speaker": None}
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("把我们围绕这件事一路做过的那些都串起来看看吧",
                                 plan))
@@ -309,8 +309,8 @@ def test_related_budget_is_engineering_cap(actors, monkeypatch):
               original_title=f"第{i}件")
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
     plan = {"purpose": "多条互补经历", "route": "event", "breadth": "related",
-            "queries": [{"semantic": "一起做的往事", "keywords": ["往事"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "一起做的往事", "keywords": ["往事"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("把那些都拿来看看", plan))
     assert out["data"]["status"] == "prepared", out["data"]
@@ -325,8 +325,8 @@ def test_single_picks_one_unit_among_many_qualified(actors, monkeypatch):
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
     plan = {"purpose": "找一件我们一起开心的小事", "route": "event",
             "breadth": "single",
-            "queries": [{"semantic": "一起开心的往事", "keywords": ["开心"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "一起开心的往事", "keywords": ["开心"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("讲一件我们开心的小事吧", plan))
     assert out["data"]["status"] == "prepared", out["data"]
@@ -370,9 +370,9 @@ def test_words_all_rejected_triggers_post_judgment_supplement(
     surface_judge.set_transport_for_tests(transport)
     plan = {"purpose": "找中秋那晚对方说过的月亮原话", "route": "words",
             "breadth": "single",
-            "queries": [{"semantic": "中秋那晚的月亮原话",
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "中秋那晚的月亮原话",
                          "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": "jiaming"}
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("中秋那天你说你是我的月亮", plan,
                                 op="v5-sup1"))
@@ -407,8 +407,8 @@ def test_supplement_incomplete_when_budget_short(actors, monkeypatch):
     surface_judge.set_transport_for_tests(
         SelectiveTransport({"月亮很圆"}))
     plan = {"purpose": "找原话", "route": "words", "breadth": "single",
-            "queries": [{"semantic": "月亮原话", "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "月亮原话", "keywords": ["月亮"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("那句话怎么说来着", plan, op="v5-sup2"))
     assert out["data"]["status"] == "blocked"
@@ -427,8 +427,8 @@ def test_supplement_blocked_records_real_reason(actors, monkeypatch):
     surface_judge.set_transport_for_tests(
         SelectiveTransport({"月亮很圆"}))
     plan = {"purpose": "找原话", "route": "words", "breadth": "single",
-            "queries": [{"semantic": "月亮原话", "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "月亮原话", "keywords": ["月亮"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("那句话怎么说来着", plan, op="v5-sup3"))
     assert out["data"]["status"] == "blocked"
@@ -445,14 +445,14 @@ def test_event_all_rejected_ends_without_resupplement(actors, monkeypatch):
     surface_judge.set_transport_for_tests(
         SelectiveTransport({"合成往事0", "合成往事1"}))
     plan = {"purpose": "找往事", "route": "event", "breadth": "single",
-            "queries": [{"semantic": "往事", "keywords": ["往事"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "往事", "keywords": ["往事"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("讲件往事吧", plan, op="v5-sup4"))
     assert out["data"]["status"] == "empty"
     tiers = out["data"]["coverage"]["tiers"]["ev_1"]
     assert tiers["raw_probe"] == {"ran": False,
-                                  "reason": "not_words_route"}
+                                  "reason": "not_words_need"}
     assert "quote_supplement" not in out["data"]["coverage"]
     assert out["data"]["reason_code"] != "SURFACE_SUPPLEMENT_INCOMPLETE"
 
@@ -465,8 +465,8 @@ def test_related_items_carry_distinct_resource_refs(actors, monkeypatch):
         _hold(actors, i, text=f"项目做到第{i}步的合成往事")
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
     plan = {"purpose": "项目一路的经历", "route": "event", "breadth": "related",
-            "queries": [{"semantic": "项目经历", "keywords": ["项目"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "项目经历", "keywords": ["项目"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("把我们项目一路做的串起来", plan, op="v5-f3"))
     assert out["data"]["status"] == "prepared"
@@ -493,8 +493,8 @@ def test_source_only_deep_read_via_existing_reader(actors, monkeypatch):
     ])
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
     plan = {"purpose": "找月亮原话", "route": "words", "breadth": "single",
-            "queries": [{"semantic": "月亮原话", "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": "jiaming"}
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "月亮原话", "keywords": ["月亮"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("那句月亮原话", plan, op="v5-dr"))
     assert out["data"]["status"] == "prepared"
@@ -525,8 +525,8 @@ def test_retrieval_provider_error_is_blocked_not_empty(actors, monkeypatch):
     monkeypatch.setattr(cand, "raw_source_candidates", broken_probe)
     surface_judge.set_transport_for_tests(PurposeTransport(0.95))
     plan = {"purpose": "找原话", "route": "words", "breadth": "single",
-            "queries": [{"semantic": "唯一合成词xyz", "keywords": ["xyzzy"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "唯一合成词xyz", "keywords": ["xyzzy"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("那个xyzzy原话", plan, op="v5-f6"))
     assert out["data"]["status"] == "blocked", out["data"]
@@ -561,8 +561,8 @@ def test_same_source_not_rejudged_across_representations(actors, monkeypatch):
 
     surface_judge.set_transport_for_tests(transport)
     plan = {"purpose": "找月亮原话", "route": "words", "breadth": "single",
-            "queries": [{"semantic": "月亮", "keywords": ["月亮"]}],
-            "time_hint": None, "speaker": "jiaming"}
+            "queries": [{"need_kind": "words", "need": "找到可追溯的原话", "time_hint": None, "speaker": "jiaming", "semantic": "月亮", "keywords": ["月亮"]}],
+            }
     out = _invoke(actors, "memory.surfacing.prepare",
                   _prepare_args("月亮那句", plan, op="v5-f9"))
     # words 候选被拒 → 补查命中同一条来源消息；其 source 表示与 words

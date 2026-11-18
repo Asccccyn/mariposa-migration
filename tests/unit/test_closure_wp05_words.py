@@ -20,6 +20,37 @@ def actors():
     }
 
 
+
+
+def _fake_qwen_world(monkeypatch, hit_word):
+    """SOL_R31：Qwen 唯一——结构测试不加载真实模型，文档/查询/就绪
+    探测全部指向确定性 2560 维假向量；向量写入经显式回填（查询路径
+    零隐式补嵌）。"""
+    import numpy as np
+    from mariposa.retrieval import qwen_embed
+
+    def fake(texts):
+        return [np.asarray(
+            [1.0, 0.0] + [0.0] * 2558
+            if hit_word in t.replace(" ", "") else
+            [0.0, 1.0] + [0.0] * 2558, dtype=np.float32)
+            for t in texts]
+
+    def fake_query(q):
+        return np.asarray([1.0, 0.0] + [0.0] * 2558, dtype=np.float32)
+
+    monkeypatch.setattr(qwen_embed, "embed", fake)
+    monkeypatch.setattr(qwen_embed, "embed_query", fake_query)
+    monkeypatch.setattr(qwen_embed, "status", lambda: "ready")
+    monkeypatch.setattr(qwen_embed, "is_resident", lambda: True)
+
+
+def _backfill_words():
+    from mariposa.retrieval import semantic
+    with db.formal() as conn:
+        return semantic.backfill_missing(conn)
+
+
 def hold_words(principal, words):
     return memory.hold(principal, text="普通事件正文",
                        memory_date="2026-09-25", date_confidence="exact",
@@ -32,20 +63,13 @@ class TestWordsDense:
     def test_dense_recalls_paraphrased_word(self, actors, monkeypatch):
         """S08：词义近邻召回（fake embedder：语义查询 ↔ 话语改述）。"""
         from mariposa import config as cfg
-        from mariposa.retrieval import semantic, words_semantic
-        import numpy as np
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-
-        def fake(texts):
-            return [np.asarray(
-                [1.0, 0.0] if "海边的风" in t.replace(" ", "")
-                else [0.0, 1.0], dtype=np.float32) for t in texts]
-        monkeypatch.setattr(semantic, "embed", fake)
-        monkeypatch.setattr(words_semantic, "embed", fake)
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
+        _fake_qwen_world(monkeypatch, "海边的风")
 
         hold_words(actors["jiaming"], [
             {"speaker": "qiaosheng", "text": "海边的风好大啊",
              "expression_kind": "verbatim"}])
+        _backfill_words()
         p = recall_service.words_recall(actors["jiaming"], {
             "query": "zzz不命中的词",
             "semantic_query": "海边的风"})
@@ -58,22 +82,14 @@ class TestWordsDense:
     def test_dense_separate_space_from_event(self, actors, monkeypatch):
         """S08/#6：word 向量独立空间且 model 身份绑定当前 provider。"""
         from mariposa import config as cfg
-        from mariposa.retrieval import words_semantic
-        import numpy as np
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-        # CB-054：结构测试不加载真实模型——文档/查询两侧都走假
-        # 512 维向量（与 provider 维度一致）
-        monkeypatch.setattr(
-            words_semantic, "embed",
-            lambda texts: [np.asarray([1.0, 0.0] + [0.0] * 510,
-                                      dtype=np.float32)
-                           for _ in texts])
-        # 触发一次 words dense 建表建向量
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
+        # CB-054：结构测试不加载真实模型——文档/查询/就绪都走假向量
+        _fake_qwen_world(monkeypatch, "空间身份")
+        # 显式回填建表建向量（查询路径零隐式补嵌）
         hold_words(actors["jiaming"], [
             {"speaker": "qiaosheng", "text": "空间身份测试话语",
              "expression_kind": "verbatim"}])
-        recall_service.words_recall(actors["jiaming"], {
-            "query": "qqqxyz", "semantic_query": "空间身份"})
+        _backfill_words()
         with db.formal() as conn:
             models = {r["model"] for r in conn.execute(
                 "SELECT DISTINCT model FROM word_embeddings")}
@@ -89,23 +105,13 @@ class TestWordsDense:
     def test_fingerprint_invalidates_on_edit(self, actors, monkeypatch):
         """S18/S08：话语编辑/来源变化 → 旧向量失效重嵌。"""
         from mariposa import config as cfg
-        from mariposa.retrieval import semantic, words_semantic
-        import numpy as np
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-        calls = []
-
-        def fake(texts):
-            calls.append(list(texts))
-            return [np.asarray([1.0, 0.0], dtype=np.float32)
-                    for _ in texts]
-        monkeypatch.setattr(semantic, "embed", fake)
-        monkeypatch.setattr(words_semantic, "embed", fake)
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
+        _fake_qwen_world(monkeypatch, "初版话语内容")
         m = hold_words(actors["jiaming"], [
             {"speaker": "jiaming", "text": "初版话语内容",
              "expression_kind": "verbatim"}])
-        # 先跑一次建立向量，再取基线指纹
-        recall_service.words_recall(actors["jiaming"], {
-            "query": "zzz", "semantic_query": "初版话语内容"})
+        # 显式回填建立向量，再取基线指纹
+        _backfill_words()
         with db.formal() as conn:
             wid = conn.execute(
                 "SELECT word_id FROM memory_our_words WHERE memory_id=?",
@@ -118,8 +124,7 @@ class TestWordsDense:
             conn.execute(
                 "UPDATE memory_our_words SET text='二版话语内容'"
                 " WHERE word_id=?", (wid,))
-        recall_service.words_recall(actors["jiaming"], {
-            "query": "zzz", "semantic_query": "二版话语内容"})
+        _backfill_words()
         with db.formal() as conn:
             fp2 = conn.execute(
                 "SELECT word_fingerprint FROM word_embeddings"
@@ -132,20 +137,14 @@ class TestUnifiedEntries:
     def test_speaker_filter_applies_to_dense_too(self, actors,
                                                  monkeypatch):
         from mariposa import config as cfg
-        from mariposa.retrieval import semantic, words_semantic
-        import numpy as np
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-
-        def fake(texts):
-            return [np.asarray([1.0, 0.0], dtype=np.float32)
-                    for _ in texts]
-        monkeypatch.setattr(semantic, "embed", fake)
-        monkeypatch.setattr(words_semantic, "embed", fake)
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
+        _fake_qwen_world(monkeypatch, "晚风")
         hold_words(actors["jiaming"], [
             {"speaker": "jiaming", "text": "晚风说话者甲",
              "expression_kind": "verbatim"},
             {"speaker": "qiaosheng", "text": "晚风说话者乙",
              "expression_kind": "verbatim"}])
+        _backfill_words()
         p = recall_service.words_recall(actors["jiaming"], {
             "query": "zzz", "semantic_query": "晚风",
             "explicit_constraints": {"speaker": "qiaosheng"}})

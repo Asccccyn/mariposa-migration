@@ -228,8 +228,8 @@ class _Transport:
 def _plan_for(queries, **kw):
     p = {"purpose": "找用户当前提到的往事证据", "route": "event",
          "breadth": "single",
-         "queries": [{"semantic": q, "keywords": []} for q in queries],
-         "time_hint": None, "speaker": None}
+         "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": q, "keywords": []} for q in queries],
+         }
     p.update(kw)
     return p
 
@@ -338,8 +338,8 @@ class TestContractIdentity:
         assert p["positive_threshold"] == 0.80
         assert p["facts_rules_version"] == "facts-v2"
         assert p["judge_schema_version"] == "surface-judge-v3"
-        assert p["purpose_rules_version"] == "purpose-v1"
-        assert p["prompt_prepare"] == "surface_prepare_v5"
+        assert p["purpose_rules_version"] == "purpose-v2-r31"
+        assert p["prompt_prepare"] == "surface_prepare_v6_r31"
         # R8（2026-11-03）：delivery_same_occurrence/union_cap/256KiB 已出快照
         assert "delivery_same_occurrence_threshold" not in p
         assert "candidate_union_cap" not in p

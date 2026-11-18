@@ -84,8 +84,8 @@ def _prepare(actors, text, hyps, op):
             "recent_dialogue": [],
             "plan": {"purpose": "找用户当前提到的往事证据",
                      "route": "event", "breadth": "single",
-                     "queries": [{"semantic": text, "keywords": []}],
-                     "time_hint": None, "speaker": None}}
+                     "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": text, "keywords": []}],
+                     }}
     return registry.invoke(actors["jiaming"], "memory.surfacing.prepare", args, None)["data"]
 
 

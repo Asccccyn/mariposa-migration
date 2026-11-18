@@ -1269,6 +1269,12 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                         "occurred_at": {"anyOf": [{"type": "null"},
                                                     {"type": "string"}]}}},
             },
+            # SOL_R31（2026-11-16）：用途下沉到查询级——每个 query 声明
+            # need_kind(event/words) 与 need(尚缺什么)；time_hint/speaker
+            # 从计划级移到各 query 且仅约束该查询方向（计划级旧字段退役，
+            # 不双份保存）。route 与各 query 的 need_kind 一致性由
+            # _check_surface_prepare_plan 跨字段校验（02§2：JSON 合法只是
+            # 格式条件，联动无效=失败，不改 none）。
             "plan": {
                 "type": "object",
                 "required": ["purpose", "route", "breadth", "queries"],
@@ -1282,9 +1288,13 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                         "type": "array", "minItems": 1, "maxItems": 3,
                         "items": {
                             "type": "object",
-                            "required": ["semantic", "keywords"],
+                            "required": ["need_kind", "need",
+                                         "semantic", "keywords"],
                             "additionalProperties": False,
                             "properties": {
+                                "need_kind": {"enum": ["event", "words"]},
+                                "need": {"type": "string", "minLength": 1,
+                                         "maxLength": 240},
                                 "semantic": {"type": "string",
                                              "minLength": 1,
                                              "maxLength": 300},
@@ -1293,18 +1303,25 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                     "items": {"type": "string",
                                               "minLength": 1,
                                               "maxLength": 48}},
+                                # 查询级可空约束（缺席=null；仅约束本查询）
+                                "time_hint": {"anyOf": [
+                                    {"type": "null"},
+                                    {"type": "string", "maxLength": 80}]},
+                                "speaker": {"anyOf": [
+                                    {"type": "null"},
+                                    {"type": "string", "maxLength": 80}]},
                             },
                         },
                     },
-                    # time_hint / speaker 允许 null（同 occurred_at 方言）
-                    "time_hint": {"anyOf": [
-                        {"type": "null"},
-                        {"type": "string", "maxLength": 80}]},
-                    "speaker": {"anyOf": [
-                        {"type": "null"},
-                        {"type": "string", "maxLength": 80}]},
                 },
             },
+            # SOL_R31：E 下传的本窗口实际已读内容最小投影（有界摘要行；
+            # 可选——缺席=宿主未提供，判断不依赖）。供 Sol/JEV 按用途评
+            # 估信息增量；进入 JEV 语境与缓存身份，不落第二份已读库。
+            "covered_context": {
+                "type": "array", "maxItems": 16,
+                "items": {"type": "string", "minLength": 1,
+                          "maxLength": 320}},
         },
     },
     "memory.surfacing.validate": {
@@ -1420,6 +1437,35 @@ def schema_for(capability: str) -> dict | None:
     return V2_INPUT_SCHEMAS.get(capability)
 
 
+def _check_surface_prepare_plan(a: dict) -> None:
+    """SOL_R31（02§2）：route 与各 query need_kind 的跨字段联动。
+
+    JSON 结构合法不等于语义有效；route 必须与查询用途一致，mixed 必须确有
+    两类未满足需要。违规按 SCHEMA_VIOLATION 失败，不静默降级成旧计划。
+    """
+    plan = a.get("plan") or {}
+    route = plan.get("route")
+    kinds = [q.get("need_kind") for q in plan.get("queries") or []]
+    if route == "event" and any(k != "event" for k in kinds):
+        raise Forbidden("route=event 但存在非 event 查询",
+                        code="SCHEMA_VIOLATION",
+                        capability="memory.surfacing.prepare")
+    if route == "words" and any(k != "words" for k in kinds):
+        raise Forbidden("route=words 但存在非 words 查询",
+                        code="SCHEMA_VIOLATION",
+                        capability="memory.surfacing.prepare")
+    if route == "mixed" and not ("event" in kinds and "words" in kinds):
+        raise Forbidden("route=mixed 须同时含 event 与 words 查询",
+                        code="SCHEMA_VIOLATION",
+                        capability="memory.surfacing.prepare")
+
+
+#: 能力级跨字段校验（validate() 通用规则之后执行）
+_CROSS_FIELD_CHECKS = {
+    "memory.surfacing.prepare": _check_surface_prepare_plan,
+}
+
+
 def validate(capability: str, arguments: dict) -> None:
     """按规格 schema 严格校验；违规抛 FORBIDDEN(SCHEMA_VIOLATION)。"""
     sch = schema_for(capability)
@@ -1465,6 +1511,9 @@ def validate(capability: str, arguments: dict) -> None:
             raise Forbidden(f"field {k} does not match schema",
                             code="SCHEMA_VIOLATION", capability=capability,
                             field=k)
+    cross = _CROSS_FIELD_CHECKS.get(capability)
+    if cross is not None:
+        cross(arguments)
 
 
 # Event ranges share the existing source member contract, but never quote offsets.

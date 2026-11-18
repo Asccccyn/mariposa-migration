@@ -132,21 +132,27 @@ def _log_stage(stage: str, op_key: str, started: float, deadline: float, **facts
 
 
 def _plan_from_args(a: dict) -> dict:
-    """Sol plan 的服务端规范化（schema 已保证形状；这里统一类型与缺省）。"""
+    """Sol plan 的服务端规范化（schema 已保证形状；这里统一类型与缺省）。
+
+    SOL_R31：need_kind/need/time_hint/speaker 为查询级字段；缺席的
+    time_hint/speaker 规范化为 None（方言 required 不容 null）。
+    """
     p = a["plan"]
     queries = []
     for q in p.get("queries") or []:
         queries.append({
+            "need_kind": str(q["need_kind"]),
+            "need": str(q["need"]),
             "semantic": str(q["semantic"]),
             "keywords": [str(k) for k in (q.get("keywords") or [])],
+            "time_hint": q.get("time_hint"),
+            "speaker": q.get("speaker"),
         })
     return {
         "purpose": str(p["purpose"]),
         "route": str(p["route"]),
         "breadth": str(p["breadth"]),
         "queries": queries,
-        "time_hint": p.get("time_hint"),
-        "speaker": p.get("speaker"),
     }
 
 
@@ -290,10 +296,16 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 "body_hash": source["body_hash"],
                 "occurred_at": source.get("occurred_at")}
     groups = judge_mod.plan_groups(src_dict, plan, a.get("recent_dialogue") or [])
+    # SOL_R31：E 下传的本窗口实际已读内容最小投影（可选）。进入 JEV 语境
+    # 与缓存身份（_context_hash），供按用途评估信息增量；不落第二份已读库。
+    covered_ctx = [str(x) for x in (a.get("covered_context") or [])
+                   if isinstance(x, str) and x.strip()][:16]
     now_year = _source_year(source)
     route = plan["route"]
-    run_event = route in ("event", "mixed")
-    run_words = route in ("words", "mixed")
+    # 通道开关按**查询用途**决定（route 只是计划级摘要；跨字段校验已保证
+    # 一致）：event 查询走事件桶，words 查询走我们的话/合法原文。
+    run_event = any(q["need_kind"] == "event" for q in plan["queries"])
+    run_words = any(q["need_kind"] == "words" for q in plan["queries"])
 
     # —— 分级检索（Tier0–2 event + words 通道）+ 事实 + 确定性准入 ——
     retrieval: dict[str, dict] = {}
@@ -304,9 +316,11 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         for i, g in enumerate(groups):
             _before_deadline(deadline)
             query = plan["queries"][i]
+            want_event = query["need_kind"] == "event"
+            want_words = query["need_kind"] == "words"
             r: dict = {"tiers": {"dense": {"status": "not_requested",
                                            "hits": 0}}}
-            if run_event:
+            if want_event:
                 r = cand_mod.tiered_partition_retrieval(
                     conn, query, g.hypothesis_ids[0], g.constraints,
                     now_year)
@@ -323,9 +337,10 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 deterministic[g.event_id] = contract.admit_deterministic(
                     r["candidates"], g.constraints, r["completeness"],
                     policy)
-            if run_words:
+            if want_words:
                 w = cand_mod.words_candidates(
-                    conn, query, g.hypothesis_ids[0], plan.get("speaker"),
+                    conn, query, g.hypothesis_ids[0],
+                    query.get("speaker"),
                     excluded_ids=blocked_ids)
                 _before_deadline(deadline)
                 for e in w["candidates"]:
@@ -346,7 +361,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                         _before_deadline(deadline)
                         probe = _run_raw_probe(
                             conn, query, g.hypothesis_ids[0],
-                            plan.get("speaker"), excluded_ids=blocked_ids)
+                            query.get("speaker"), excluded_ids=blocked_ids)
                         r["candidates"] = list(r.get("candidates") or []) + \
                             probe["candidates"]
                         r["tiers"]["raw_probe"] = {
@@ -365,12 +380,12 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             else:
                 r["tiers"]["words"] = {"ran": False, "hits": 0}
                 r["tiers"]["raw_probe"] = {"ran": False,
-                                           "reason": "not_words_route"}
+                                           "reason": "not_words_need"}
             retrieval[g.event_id] = r
         dense_budget = int(policy["dense_queries_per_job"])
         for i, g in enumerate(groups):
-            if not run_event:
-                break
+            if plan["queries"][i]["need_kind"] != "event":
+                continue
             _before_deadline(deadline)
             if deterministic.get(
                     g.event_id) and deterministic[g.event_id].outcome in contract.CONFIRMED_OUTCOMES:
@@ -464,14 +479,16 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         coverage["words"] = words_cov
     if degraded:
         coverage["degraded"] = degraded
-    for r in retrieval.values():
+    for i, g in enumerate(groups):
+        r = retrieval[g.event_id]
         raw = r["tiers"].get("raw_probe") or {}
         if raw.get("coverage") == "provider_error":
             return {**base, "surface_run_id": "", "status": "blocked",
                     "candidate_snapshot_ref": None, "selected_count": 0,
                     "coverage": coverage, "expires_at": None,
                     "reason_code": "SURFACE_UNKNOWN_OUTCOME"}
-        if run_words and raw.get("reason") not in (None, "our_words_hit"):
+        if plan["queries"][i]["need_kind"] == "words" and \
+                raw.get("reason") not in (None, "our_words_hit"):
             return {**base, "surface_run_id": "", "status": "blocked",
                     "candidate_snapshot_ref": None, "selected_count": 0,
                     "coverage": coverage, "expires_at": None,
@@ -497,7 +514,8 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         if judge_pool:
             decision = judge.judge_prepare(
                 src_dict, a.get("recent_dialogue") or [], plan,
-                judge_pool, groups=groups, skip_events=skip)
+                judge_pool, groups=groups, skip_events=skip,
+                covered_context=covered_ctx)
         else:
             decision = judge_mod.JudgeDecision(
                 schema_version=config.SURFACE_JUDGE_SCHEMA_VERSION,
@@ -521,7 +539,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
          "identity_anchored": True}
         for ev, d in deterministic.items() if d and ev in skip]
 
-    def _select(pool_arg):
+    def _select(pool_arg, locked_refs: set[str] | None = None):
         return sel_mod.choose_winners(
             [{"event_id": g.event_id, "hypothesis_ids": g.hypothesis_ids}
              for g in groups],
@@ -531,19 +549,27 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                  "checks": x.checks,
                  "rank_signal": x.rank_signal, "reason_code": x.reason_code,
                  "identity_anchored": x.identity_anchored}
-                for x in decision.assessments], pool_arg, plan)
+                for x in decision.assessments], pool_arg, plan,
+            locked_refs=locked_refs)
 
     winners, abstain = _select(selection_pool)
 
-    # —— R3 裁定①：找原话（words/mixed）首轮正常完成但需要未满足 →
+    # —— R3 裁定①：找原话（words 查询）首轮正常完成但需要未满足 →
     #    保留至多一轮必要来源补查。普通 event 全拒绝即结束，不强制重搜。
     #    已有可靠来源绑定的候选已定向读窗口（attach_source_window）；
     #    无绑定可用时才做有界原文探查。预算/许可不足=必要路径未完成，
     #    不冒充"完整检索后未找到"。
+    #    SOL_R31/R04：补查只针对未满足的 words 需要；已满足需要（含 event
+    #    赢家）锁定保留，补查后不做全池来源赛马、不重开已满足部分。
     quote_stage: dict[str, dict] = {}
     supplement_candidates: list[dict] = []
+    locked_refs: set[str] = set()
     if run_words:
+        locked_refs = {w["resource_ref"] for w in winners
+                       if not w.get("skipped_reason")}
         for i, g in enumerate(groups):
+            if plan["queries"][i]["need_kind"] != "words":
+                continue
             satisfied = any(
                 w.get("kind") in ("words", "source")
                 and not w.get("skipped_reason")
@@ -580,7 +606,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             with db.formal() as conn:
                 probe = _run_raw_probe(
                     conn, plan["queries"][i], g.hypothesis_ids[0],
-                    plan.get("speaker"), excluded_ids=blocked_ids)
+                    plan["queries"][i].get("speaker"), excluded_ids=blocked_ids)
             retrieval[g.event_id]["tiers"]["raw_probe"] = {
                 "ran": True, "hits": probe["hits"],
                 "coverage": probe["coverage"],
@@ -627,9 +653,10 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             _before_deadline(deadline)
             added_decision = judge.judge_prepare(
                 src_dict, a.get("recent_dialogue") or [], plan,
-                supplement_candidates, groups=groups, skip_events=skip)
+                supplement_candidates, groups=groups, skip_events=skip,
+                covered_context=covered_ctx)
             decision.assessments.extend(added_decision.assessments)
-            winners, abstain = _select(selection_pool)
+            winners, abstain = _select(selection_pool, locked_refs=locked_refs)
 
     store.record_judge_requests(
         op_key, "prepare", jp["provider"], judge.request_count,
@@ -663,8 +690,11 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
 
     snapshot = {
         "winners": [_snapshot_winner(w) for w in winners],
-        "judgment_context": judge_mod._context_hash("prepare", src_dict, a.get("recent_dialogue") or [], plan=plan),
+        "judgment_context": judge_mod._context_hash(
+            "prepare", src_dict, a.get("recent_dialogue") or [], plan=plan,
+            covered=covered_ctx),
         "plan": plan,
+        "covered_context": covered_ctx,
         "source_input": {"message_id": source["message_id"],
                          "revision": source["revision"],
                          "body_hash": source["body_hash"]},
@@ -870,8 +900,10 @@ def _validate_inner(principal, a: dict) -> dict:
     judge = SurfaceJudge(jp["provider"], policy,
                          deadline_monotonic=deadline, operation_key=op_key, phase="delivery")
     constraints_by_event = run["snapshot"].get("constraints") or {}
+    _covered_ctx = run["snapshot"].get("covered_context") or []
     same_context = run["snapshot"].get("judgment_context") == judge_mod._context_hash(
-        "prepare", target, a.get("recent_dialogue") or [], plan=run["snapshot"].get("plan"))
+        "prepare", target, a.get("recent_dialogue") or [],
+        plan=run["snapshot"].get("plan"), covered=_covered_ctx)
     try:
         decision = judge.judge_delivery(
             {"message_id": source_input["message_id"],
@@ -879,7 +911,8 @@ def _validate_inner(principal, a: dict) -> dict:
              "body_hash": source_input["body_hash"]},
             a.get("recent_dialogue") or [], a["target_input"],
             run["snapshot"].get("plan"), winners,
-            constraints_by_event, reuse_prepare=same_context)
+            constraints_by_event, reuse_prepare=same_context,
+            covered_context=_covered_ctx)
     except SurfaceBlocked as sb:
         store.record_judge_requests(op_key, "delivery", jp["provider"],
                                     judge.request_count, None, "blocked")

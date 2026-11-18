@@ -78,8 +78,8 @@ def _prepare(actors, text, op="op-1", occurred_at=None):
         "recent_dialogue": [],
         "plan": {"purpose": "找用户当前提到的往事证据",
                  "route": "event", "breadth": "single",
-                 "queries": [{"semantic": text, "keywords": []}],
-                 "time_hint": None, "speaker": None},
+                 "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": text, "keywords": []}],
+                 },
     }
     out = registry.invoke(actors["jiaming"], "memory.surfacing.prepare", args, None)
     return out["data"]
@@ -165,7 +165,7 @@ def test_04_yearless_date_cross_year_competition_not_unique(actors, monkeypatch)
     assert det2["candidate_ref"].startswith("memory:")
 
 
-class _FakeTextEmbedding:  # 类名即 dense_ready 对 bge 的只读判据
+class _FakeTextEmbedding:  # 已退役（SOL_R31：dense_ready 判据=qwen residency）
     pass
 
 
@@ -176,8 +176,10 @@ def test_05_insufficient_bm25_with_dense_ready_runs_dense_within_budget(actors, 
     _policy_on(monkeypatch)
     _hold(actors, "7月9日，我们一起去了海边", title="去海边")
     surface_judge.set_transport_for_tests(Transport(0.5))
-    monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "local_bge_zh")
-    monkeypatch.setattr(semantic, "_provider", _FakeTextEmbedding())
+    monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "qwen3e4b")
+    from mariposa.retrieval import qwen_embed
+    monkeypatch.setattr(qwen_embed, "status", lambda: "ready")
+    monkeypatch.setattr(qwen_embed, "is_resident", lambda: True)
     assert semantic.dense_ready() is True
     calls = []
 

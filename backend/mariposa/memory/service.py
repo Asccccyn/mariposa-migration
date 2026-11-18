@@ -259,6 +259,14 @@ def hold(
                 creation_mode=creation_mode,
                 occurred_start=occurred_start, occurred_end=occurred_end)
             conn.execute("COMMIT")
+            # SOL_R31/D3（M06）：提交后增量索引接线——事务外尽力补嵌
+            # （幂等有界；模型未就绪/失败不回滚写入，缺失向量由
+            # __pending_vectors__ 如实暴露，启动回填/手动 warmup 恢复）
+            try:
+                from ..retrieval import semantic as _semantic
+                _semantic.after_write()
+            except Exception:
+                pass  # 索引失败不影响已提交写入
             return out
         except Exception:
             conn.execute("ROLLBACK")

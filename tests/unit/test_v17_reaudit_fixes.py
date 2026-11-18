@@ -634,9 +634,9 @@ class TestP102DenseWiring:
 
     def _enable_dense(self, monkeypatch):
         from mariposa import config as cfg
-        from mariposa.retrieval import semantic
+        from mariposa.retrieval import qwen_embed
 
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
 
         def fake_embed(texts):
             import numpy as np
@@ -644,11 +644,17 @@ class TestP102DenseWiring:
             for t in texts:
                 # 伪向量：含目标词 → [1, 0]；查询含目标词 → [1, 0]
                 compact = t.replace(" ", "")
-                v = [1.0, 0.0] if "极光" in compact else [0.0, 1.0]
+                v = [1.0, 0.0] + [0.0] * 2558 if "极光" in compact else \
+                    [0.0, 1.0] + [0.0] * 2558
                 out.append(np.asarray(v, dtype=np.float32))
             return out
 
-        monkeypatch.setattr(semantic, "embed", fake_embed)
+        monkeypatch.setattr(qwen_embed, "embed", fake_embed)
+        monkeypatch.setattr(
+            qwen_embed, "embed_query",
+            lambda q: fake_embed([q])[0])
+        monkeypatch.setattr(qwen_embed, "status", lambda: "ready")
+        monkeypatch.setattr(qwen_embed, "is_resident", lambda: True)
 
 
     def test_dense_card_has_version_field_and_evidence(self, actors,

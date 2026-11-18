@@ -1,10 +1,13 @@
-"""语义检索：本地真实 provider（ONNX bge-small-zh-v1.5，512 维）。
+"""语义检索：本地真实 provider（Qwen3-Embedding-4B，MLX 4bit，2560 维）。
 
-规则（§8.3）：
+SOL_R31（2026-11-16 包3）：Qwen3-Embedding-4B 是唯一文字语义模型——
+BGE 执行分支已完整退役（无静默回退、无双栈）；provider 未配置时 dense
+整体显式 degraded，不伪造相似度。
+
+规则（§8.3，沿用）：
 - 仅对**当前有效投影**建立/使用向量；projection_hash 与投影不一致即失效，
   不存在"旧正文向量残留命中"的通道；
-- 遗忘桶的向量由批准摘要生成（旧正文向量在投影替换时失效）；
-- provider 未配置时全部路径显式 degraded，不伪造相似度。
+- 遗忘桶的向量由批准摘要生成（旧正文向量在投影替换时失效）。
 """
 from __future__ import annotations
 
@@ -15,16 +18,14 @@ from pathlib import Path
 from .. import config
 from . import projection
 
-MODEL_NAME = "BAAI/bge-small-zh-v1.5"
-MODEL_DIM = 512
-#: Qwen3-Embedding-4B（MLX，2026-09-30 授权）：独立身份与维度
+#: 唯一文字语义模型（2026-09-30 授权部署；2026-11-16 定为终态唯一）
 QWEN_MODEL_NAME = "Qwen/Qwen3-Embedding-4B-4bit-DWQ"
 QWEN_MODEL_DIM = 2560
 # S07/WP03：向量身份绑定语料 generation——corpus 规则升级时旧向量
 # 整体失效重嵌（本值进入 memory_embeddings.model 身份与校验）
 CORPUS_GENERATION = "eventbody-v1"
-#: 本地语义 provider 集合（S07：provider 白名单集中定义）
-LOCAL_PROVIDERS = frozenset({"local_bge_zh", "qwen3e4b"})
+#: 本地语义 provider 集合（S07：provider 白名单集中定义；终态仅 Qwen）
+LOCAL_PROVIDERS = frozenset({"qwen3e4b"})
 
 #: Qwen3-Embedding-4B 相似度阈值（2026-09-30 合成对校准：同义改写
 #: 0.42-0.65、无关 0.17-0.29、间隔 +0.13 → 中点 0.35；后续用真实
@@ -34,68 +35,48 @@ QWEN_COSINE_THRESHOLD = float(os.environ.get(
 
 
 def _active_threshold() -> float:
-    return (QWEN_COSINE_THRESHOLD
-            if config.SEMANTIC_PROVIDER == "qwen3e4b"
-            else COSINE_THRESHOLD)
-# 阈值实测分布（bge-small-zh + query 前缀 + 双侧投影规范化，ONNX 确定性推理）：
-#   有效语义改写 >= 0.535；跨话题泛化误召回 <= 0.504；无关 < 0.40
+    return QWEN_COSINE_THRESHOLD
 # 阈值版本化可配（policy 变更入审计）；返回始终带 score 供调用方再筛。
 def _active_model_name() -> str:
-    return (QWEN_MODEL_NAME if config.SEMANTIC_PROVIDER == "qwen3e4b"
-            else MODEL_NAME)
+    return QWEN_MODEL_NAME
 
 
 def _active_model_dim() -> int:
-    return (QWEN_MODEL_DIM
-            if config.SEMANTIC_PROVIDER == "qwen3e4b" else MODEL_DIM)
+    return QWEN_MODEL_DIM
 
 
 def _active_model_key() -> str:
     return f"{_active_model_name()}|{CORPUS_GENERATION}"
-
-
-MODEL_KEY = f"{MODEL_NAME}|{CORPUS_GENERATION}"
-COSINE_THRESHOLD = float(os.environ.get("MARIPOSA_SEMANTIC_THRESHOLD", "0.51"))
-REINDEX_BUDGET = int(os.environ.get("MARIPOSA_SEMANTIC_REINDEX_BUDGET", "20"))
+# SOL_R31/D3：查询路径零隐式补嵌——向量写入只归显式索引维护
+# （启动预热回填、写入提交后的 after_write、maintenance.semantic.warmup、
+# 迁移脚本）。查询遇到的缺失/失效向量以 __pending_vectors__ 哨兵如实
+# 报告（调用方标 coverage 不完整），不在请求中做重型嵌入。
+REINDEX_BUDGET = int(os.environ.get("MARIPOSA_SEMANTIC_REINDEX_BUDGET", "0"))
 RELATIVE_WINDOW = 0.06
-QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："  # BGE 官方检索用法
-
 _provider = None
 
 
 class _QwenEmbeddingAdapter:
-    """mlx-lm 主干作为 fastembed 兼容 provider（embed 接口同形）。"""
+    """mlx-lm 主干作为 embed 接口同形的 provider（唯一实现）。"""
 
     def embed(self, texts: list[str]):
         from . import qwen_embed
         return qwen_embed.embed(list(texts))
 
 
-def _cache_path() -> str:
-    env = os.environ.get("FASTEMBED_CACHE_PATH")
-    if env:
-        return env
-    return str(config.RUNTIME_DIR / "models")
-
-
 def get_provider():
     """返回本地 provider；SEMANTIC_PROVIDER 未配置时 None。
 
-    - local_bge_zh：fastembed ONNX（512 维，查询侧带 BGE 检索前缀）
-    - qwen3e4b：MLX Qwen3-Embedding-4B 4bit（2560 维，查询侧
-      embed_query 带官方 instruct；2026-09-30 授权）
+    - qwen3e4b（唯一）：MLX Qwen3-Embedding-4B 4bit（2560 维，查询侧
+      embed_query 带官方 instruct；2026-09-30 授权、R3.1 终态唯一）。
+      BGE 执行分支已退役——不回退、无双栈。
     """
     global _provider
-    if config.SEMANTIC_PROVIDER == "qwen3e4b":
+    if config.SEMANTIC_PROVIDER in LOCAL_PROVIDERS:
         if not isinstance(_provider, _QwenEmbeddingAdapter):
             _provider = _QwenEmbeddingAdapter()
         return _provider
-    if config.SEMANTIC_PROVIDER not in LOCAL_PROVIDERS:
-        return None
-    if isinstance(_provider, _QwenEmbeddingAdapter) or _provider is None:
-        from fastembed import TextEmbedding
-        _provider = TextEmbedding(MODEL_NAME, cache_dir=_cache_path())
-    return _provider
+    return None
 
 
 def _np():
@@ -167,21 +148,15 @@ def reindex(conn: sqlite3.Connection, memory_id: str) -> bool:
 def dense_ready() -> bool:
     """**只读**就绪判定（P2，她 1020：不能制造假就绪、不触发加载）。
 
-    - qwen3e4b：本进程已加载且加载目录与当前配置一致（qwen_embed.is_resident）
-    - local_bge_zh：模块级 _provider 已是构造好的 fastembed 实例——**不调
-      get_provider()**，它会构造即加载
+    - qwen3e4b（唯一）：本进程已加载且加载目录与当前配置一致
+      （qwen_embed.status()=='ready'；不触发加载）
     - 未配置/未知 provider：False
     推理可用性无法不付代价地预检：查询时 embed 失败由调用方记降级，
     不在请求路径重试加载。
     """
-    if config.SEMANTIC_PROVIDER == "qwen3e4b":
+    if config.SEMANTIC_PROVIDER in LOCAL_PROVIDERS:
         from . import qwen_embed
         return qwen_embed.is_resident()
-    if config.SEMANTIC_PROVIDER == "local_bge_zh":
-        p = _provider
-        if p is None or isinstance(p, _QwenEmbeddingAdapter):
-            return False
-        return type(p).__name__ == "TextEmbedding"
     return False
 
 
@@ -230,13 +205,9 @@ def semantic_search(conn: sqlite3.Connection, query: str, limit: int = 20,
                 budget -= 1
             else:
                 pending += 1
-    from . import projection as _pj
     np = _np()
-    if config.SEMANTIC_PROVIDER == "qwen3e4b":
-        from . import qwen_embed
-        qvec = qwen_embed.embed_query(query)
-    else:
-        qvec = embed([QUERY_PREFIX + _pj.normalize_search_text(query)])[0]
+    from . import qwen_embed
+    qvec = qwen_embed.embed_query(query)
     scored = []
     score_sql = ("SELECT e.memory_id, e.vector, e.projection_hash,"
                  " rd.search_text_hash, rd.projection_kind,"
@@ -295,3 +266,78 @@ def warmup(conn: sqlite3.Connection) -> dict:
             reindex(conn, r["memory_id"])
             done += 1
     return {"warmed": done, "already_ok": skipped, "total": len(rows)}
+
+
+def backfill_missing(conn: sqlite3.Connection, limit: int = 64) -> dict:
+    """SOL_R31/D3 显式索引维护：补齐缺失/失效向量（事件 + words 两空间）。
+
+    幂等、有界（limit）；provider 未配置/未就绪时如实返回 skipped，
+    不静默伪造覆盖。调用方：启动预热线程（模型 ready 后循环到补完）、
+    记忆写入提交后的 after_write、maintenance.semantic.warmup。查询路径
+    不再隐式补嵌（REINDEX_BUDGET=0）。
+    """
+    out = {"events_done": 0, "words_done": 0, "provider": config.SEMANTIC_PROVIDER}
+    if config.SEMANTIC_PROVIDER not in LOCAL_PROVIDERS:
+        out["skipped"] = "provider_not_configured"
+        return out
+    if not dense_ready():
+        out["skipped"] = "provider_not_ready"
+        return out
+    ensure_schema(conn)
+    rows = conn.execute(
+        "SELECT rd.memory_id, rd.search_text_hash FROM retrieval_documents rd"
+        " JOIN memories m ON m.memory_id = rd.memory_id"
+        " WHERE m.visibility='active'").fetchall()
+    for r in rows[:int(limit)]:
+        valid = conn.execute(
+            "SELECT 1 FROM memory_embeddings WHERE memory_id=? AND model=?"
+            " AND projection_hash=?",
+            (r["memory_id"], _active_model_key(), r["search_text_hash"])
+        ).fetchone()
+        if not valid:
+            reindex(conn, r["memory_id"])
+            out["events_done"] += 1
+    # words 空间同源补齐（懒导入避免环）
+    from . import words_semantic as _ws
+    _ws.ensure_schema(conn)
+    wrows = conn.execute(
+        "SELECT w.word_id, w.text, w.speaker, w.source_ref,"
+        " m.current_version_no FROM memory_our_words w"
+        " JOIN memories m ON m.memory_id = w.memory_id"
+        " WHERE m.visibility='active' AND m.compression_state='full'"
+    ).fetchall()
+    for r in wrows[:int(limit)]:
+        fp = _ws._word_fingerprint(r["text"], r["speaker"], r["source_ref"],
+                                   r["current_version_no"])
+        valid = conn.execute(
+            "SELECT 1 FROM word_embeddings WHERE word_id=? AND model=?"
+            " AND word_fingerprint=?",
+            (r["word_id"], _ws._active_model_key(), fp)).fetchone()
+        if not valid:
+            _ws.reindex_word(conn, r["word_id"], r["text"], r["speaker"],
+                             r["source_ref"], r["current_version_no"])
+            out["words_done"] += 1
+    return out
+
+
+def after_write() -> dict:
+    """写入提交后的增量接线（M06）：对缺失/失效向量尽力补嵌（幂等，
+    有界；只处理前 64 个缺项，其余由启动回填/手动 warmup 收尾）。
+
+    在**事务外**调用（正式库独立连接）；模型未就绪/失败不回滚写入、
+    不抛错——缺失向量由 __pending_vectors__ 如实暴露，待启动回填或
+    手动 warmup 恢复（失败可见可恢复）。
+    """
+    try:
+        with db_formal() as conn:
+            return backfill_missing(conn)
+    except Exception as exc:  # 索引失败不影响已提交写入
+        import logging
+        logging.getLogger(__name__).warning(
+            "semantic after_write backfill failed: %s", exc)
+        return {"skipped": "error", "error": f"{type(exc).__name__}: {exc}"[:200]}
+
+
+def db_formal():
+    from .. import db as _db
+    return _db.formal()

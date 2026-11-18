@@ -16,8 +16,9 @@ from tests.unit.test_surface_v5_purpose import (
 from tests.unit.test_source_ingest import env as archive_actor, _msg, _req
 
 PLAN = {"purpose": "核对月亮的原话和上下文", "route": "words", "breadth": "single",
-        "queries": [{"semantic": "月亮原话", "keywords": ["月亮"]}],
-        "time_hint": None, "speaker": "jiaming"}
+        "queries": [{"need_kind": "words", "need": "找到可追溯的原话",
+                     "semantic": "月亮原话", "keywords": ["月亮"],
+                     "time_hint": None, "speaker": "jiaming"}]}
 TEXT = "想看月亮那句原话"
 
 
@@ -125,7 +126,7 @@ def test_rrf_uses_both_actual_candidate_families(actors, monkeypatch):
     _hold(actors, 0, text="海边海边海边散步")
     b = _hold(actors, 1, text="仅向量能找到的旅行")
     c = _hold(actors, 2, text="我们一起去海边")
-    monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "local_bge_zh")
+    monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "qwen3e4b")
     monkeypatch.setattr(config, "SURFACE_JUDGE_POOL_CAP", 1)
     monkeypatch.setattr(semantic, "dense_ready", lambda: True)
     queries = []
@@ -134,7 +135,7 @@ def test_rrf_uses_both_actual_candidate_families(actors, monkeypatch):
         return [{"memory_id": row["memory_id"], "score": score, "content_version": "1", "whitelist_body": text} for row, score, text in [(b, .99, "仅向量能找到的旅行"), (c, .9, "我们一起去海边")]]
     monkeypatch.setattr(semantic, "semantic_search", embedding_boundary)
     judge.set_transport_for_tests(PurposeTransport())
-    plan = {"purpose": "海边旅行", "route": "event", "breadth": "single", "queries": [{"semantic": "共同海边散步", "keywords": ["海边"]}], "time_hint": None, "speaker": None}
+    plan = {"purpose": "海边旅行", "route": "event", "breadth": "single", "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "共同海边散步", "keywords": ["海边"]}]}
     result = _invoke(actors, "memory.surfacing.prepare", _prepare_args("想起一起旅行", plan))["data"]
     assert queries == ["共同海边散步"]
     snap = store.load_surface_run(result["candidate_snapshot_ref"])
@@ -144,7 +145,7 @@ def test_rrf_uses_both_actual_candidate_families(actors, monkeypatch):
 def test_relative_hint_uses_utterance_time_and_stays_soft_if_ambiguous():
     source = {"text": "那句话的原文呢？", "occurred_at": "2026-11-03T00:00:00Z"}
     prior = {"role": "owner", "text": "昨天说过的那句话", "occurred_at": "2026-10-31T23:30:00Z"}
-    plan = {**PLAN, "time_hint": "昨天"}
+    plan = {**PLAN, "queries": [{**PLAN["queries"][0], "time_hint": "昨天"}]}
     groups = judge.plan_groups(source, plan, [prior])
     assert groups[0].constraints["dates"] == [{"year": 2026, "month": 10, "day": 31}]
     assert judge._state(source, [prior], plan, None)["time_basis"]["at"] == prior["occurred_at"]
@@ -228,10 +229,10 @@ def test_capacity_incomplete_is_blocked_not_normal_empty(actors, monkeypatch, st
     transport = PurposeTransport()
     judge.set_transport_for_tests(transport)
     plan = {"purpose": "寻找海边散步经历", "route": "event", "breadth": "single",
-            "queries": [{"semantic": "共同海边散步", "keywords": ["海边"]}],
-            "time_hint": None, "speaker": None}
+            "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "共同海边散步", "keywords": ["海边"]}],
+            }
     if stage == "queries":
-        plan["queries"].append({"semantic": "那次共同出游", "keywords": ["散步"]})
+        plan["queries"].append({"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "那次共同出游", "keywords": ["散步"]})
     result = _invoke(actors, "memory.surfacing.prepare", _prepare_args("那次一起海边散步的经历", plan, "capacity-" + stage))["data"]
     assert result["status"] == "blocked" and result["reason_code"] == reason
     assert len(transport.calls) == calls

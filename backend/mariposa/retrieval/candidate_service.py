@@ -193,8 +193,8 @@ def dense_tail(conn, plan, terms, phrases, base_where, base_params,
         coverage["dense_event"] = (
             "not_requested" if not plan.get("semantic_query")
             else "unavailable")
-        if (config.SEMANTIC_PROVIDER != "local_bge_zh"
-                and plan.get("semantic_query")):
+        if plan.get("semantic_query"):
+            # provider 未配置（唯一模型 Qwen 未启用）→ 如实降级标记
             degraded.append("semantic_unavailable")
     # G1-F04（2026-11-03）：dense 出口同过来源资格门——派生桶不再只靠
     # 词法路拦截；不占 top-k（SQL 后滤在 dense 结果内执行）

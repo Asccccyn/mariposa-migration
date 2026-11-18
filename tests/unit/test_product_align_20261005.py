@@ -210,12 +210,14 @@ class TestDirectBrowseEntries:
         from mariposa import config as _cfg
         from mariposa.retrieval import search as rsearch, semantic
         _hold(actors, text="语义降级时的正文蓝风铃", title="降级测试")
-        monkeypatch.setattr(_cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
+        from mariposa.retrieval import qwen_embed
+        monkeypatch.setattr(_cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
 
         def _boom(*a, **k):
             raise RuntimeError("model load failed (synthetic)")
 
-        monkeypatch.setattr(semantic, "embed", _boom)
+        monkeypatch.setattr(qwen_embed, "embed", _boom)
+        monkeypatch.setattr(qwen_embed, "embed_query", _boom)
         with db.formal() as conn:
             out = rsearch.search(conn, "蓝风铃")
         assert out["hits"], "关键词主路径不受补充路径故障拖死"
