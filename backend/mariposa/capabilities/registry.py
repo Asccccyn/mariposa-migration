@@ -563,8 +563,12 @@ def _hold_full(principal: Principal, a: dict) -> dict:
                 "version": out["version"], "binding_ids": binding_ids,
                 "committed_at": datetime.now(timezone.utc).isoformat()}
 
-    return atomic_write(principal.principal_id, "memory.hold", op,
-                        hold_domain_payload(a), _fn)
+    receipt = atomic_write(principal.principal_id, "memory.hold", op,
+                           hold_domain_payload(a), _fn)
+    if not receipt.get("idempotent_replay"):
+        from ..retrieval import semantic
+        semantic.after_write(receipt["memory_id"])
+    return receipt
 
 
 def _hold_status(principal: Principal, a: dict) -> dict:

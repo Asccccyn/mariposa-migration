@@ -284,3 +284,60 @@ def test_previous_source_cursor_walks_adjacent_fragments(actors, monkeypatch):
             read[message["message_id"]] = read.get(message["message_id"], "") + message["text"]
     assert read == expected
     assert len(pages) > 3
+
+
+@pytest.mark.parametrize("status", ["no_match", "access_blocked", "incomplete"])
+def test_mixed_delivery_preserves_event_and_quote_status(actors, monkeypatch, status):
+    _policy_on(monkeypatch)
+    monkeypatch.setattr(config, "RECALL_RAW_FALLBACK_ENABLED", status != "access_blocked")
+    if status == "incomplete":
+        monkeypatch.setattr(config, "SURFACE_SUPPLEMENT_MIN_BUDGET_MS", 1000000)
+    _hold(actors, 0, text="我们一起折了纸船", original_title="折纸船")
+    judge.set_transport_for_tests(PurposeTransport())
+    plan = {"purpose": "查纸船事件和鸟巢原话", "route": "mixed", "breadth": "related",
+            "queries": [
+                {"need_kind": "event", "need": "纸船事件", "semantic": "纸船", "keywords": ["纸船"]},
+                {"need_kind": "words", "need": "鸟巢原话", "semantic": "鸟巢",
+                 "keywords": ["鸟巢"], "source_mode": "raw_context"}]}
+    p = _invoke(actors, "memory.surfacing.prepare", _prepare_args(TEXT, plan))["data"]
+    v = _validate(actors, p["candidate_snapshot_ref"], TEXT)
+    assert [item["event_text"] for item in v["items"]] == ["我们一起折了纸船"]
+    assert v["missing"] == [{"kind": "raw_context", "status": status}]
+
+
+def test_different_spans_of_one_published_message_survive_selection(actors, monkeypatch):
+    _policy_on(monkeypatch)
+    worker = archive_actor.__wrapped__(actors)
+    body = "红檐标记靠左。" + "柳叶" * 520 + "紫帆标记靠右。"
+    ingest.ingest(worker, _req("span-pair", [_msg("source", 1, body, sender="assistant")]))
+    judge.set_transport_for_tests(PurposeTransport())
+    plan = {"purpose": "查两处原话", "route": "words", "breadth": "related", "queries": [
+        {"need_kind": "words", "need": term, "semantic": term, "keywords": [term], "source_mode": "raw_context"}
+        for term in ("红檐标记", "紫帆标记", "红檐标记")]}
+    p = _invoke(actors, "memory.surfacing.prepare", _prepare_args(TEXT, plan))["data"]
+    items = _validate(actors, p["candidate_snapshot_ref"], TEXT)["items"]
+    left, right = [item["coverage_ranges"][0] for item in items]
+    assert left["resource_ref"] == right["resource_ref"] and left["content_version"] == right["content_version"]
+    assert left["start_char"] == 0 < left["end_char"] < right["start_char"] < right["end_char"] == len(body)
+    assert all(body[r["start_char"]:r["end_char"]] in item["quote_text"] for r, item in zip((left, right), items))
+
+
+def test_raw_context_favors_verified_source_over_high_scoring_unbound_quote(actors, monkeypatch):
+    _policy_on(monkeypatch)
+    worker = archive_actor.__wrapped__(actors)
+    body = "青柠籽当时的原话。"
+    ingest.ingest(worker, _req("context-supplement", [_msg("source", 1, body, sender="assistant")]))
+    _hold(actors, 0, our_words=[{"speaker": "jiaming", "text": "青柠籽存词。"}])
+    def judge_scores(payload):
+        candidate = payload["state"]["candidates"][0]
+        score = .95 if candidate["text"] == body else .99
+        return {"model": "fake", "answers": {key: {"noul": .1 if key.endswith("same_occurrence") else score}
+                                              for key in payload["questions"]}}
+    judge.set_transport_for_tests(judge_scores)
+    plan = {"purpose": "查原始聊天", "route": "words", "breadth": "single", "queries": [
+        {"need_kind": "words", "need": "青柠籽原文", "semantic": "青柠籽",
+         "keywords": ["青柠籽"], "source_mode": "raw_context"}]}
+    p = _invoke(actors, "memory.surfacing.prepare", _prepare_args(TEXT, plan))["data"]
+    v = _validate(actors, p["candidate_snapshot_ref"], TEXT)
+    assert [(item["kind"], item["quote_text"]) for item in v["items"]] == [("source", body)]
+    assert "missing" not in v

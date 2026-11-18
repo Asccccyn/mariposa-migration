@@ -229,7 +229,7 @@ def semantic_search(conn: sqlite3.Connection, query: str, limit: int = 20,
     return out
 
 
-def backfill_missing(conn: sqlite3.Connection, limit: int = 64) -> dict:
+def backfill_missing(conn: sqlite3.Connection, limit: int = 64, *, memory_id: str | None = None) -> dict:
     """SOL_R31/D3 显式索引维护：补齐缺失/失效向量（事件 + words 两空间）。
 
     幂等、有界（limit）；provider 未配置/未就绪时如实返回 skipped，
@@ -245,6 +245,8 @@ def backfill_missing(conn: sqlite3.Connection, limit: int = 64) -> dict:
         out["skipped"] = "provider_not_ready"
         return out
     ensure_schema(conn)
+    scope = " AND m.memory_id=?" if memory_id is not None else ""
+    ids = (memory_id,) if memory_id is not None else ()
     rows = conn.execute(
         "SELECT rd.memory_id FROM retrieval_documents rd"
         " JOIN memories m ON m.memory_id = rd.memory_id"
@@ -252,7 +254,7 @@ def backfill_missing(conn: sqlite3.Connection, limit: int = 64) -> dict:
         " AND NOT EXISTS (SELECT 1 FROM memory_embeddings e"
         " WHERE e.memory_id=rd.memory_id AND e.model=?"
         " AND e.projection_hash=rd.search_text_hash)"
-        " ORDER BY rd.memory_id LIMIT ?", (_active_model_key(), limit)).fetchall()
+        f"{scope} ORDER BY rd.memory_id LIMIT ?", (_active_model_key(), *ids, limit)).fetchall()
     for r in rows:
         if reindex(conn, r["memory_id"]):
             out["events_done"] += 1
@@ -265,7 +267,7 @@ def backfill_missing(conn: sqlite3.Connection, limit: int = 64) -> dict:
         " JOIN memories m ON m.memory_id = w.memory_id"
         " LEFT JOIN word_embeddings e ON e.word_id=w.word_id AND e.model=?"
         " WHERE m.visibility='active' AND m.compression_state='full'"
-        " AND length(trim(w.text))>0 ORDER BY w.word_id", (_ws._active_model_key(),))
+        f" AND length(trim(w.text))>0{scope} ORDER BY w.word_id", (_ws._active_model_key(), *ids))
     for r in wrows:
         fp = _ws._word_fingerprint(r["text"], r["speaker"], r["source_ref"],
                                    r["current_version_no"])
@@ -274,7 +276,7 @@ def backfill_missing(conn: sqlite3.Connection, limit: int = 64) -> dict:
         if _ws.reindex_word(conn, r["word_id"], r["text"], r["speaker"],
                             r["source_ref"], r["current_version_no"]):
             out["words_done"] += 1
-        if out["words_done"] >= limit:
+        if memory_id is None and out["words_done"] >= limit:
             break
     return out
 
@@ -292,7 +294,7 @@ def backfill_all(cancelled=None) -> dict:
     return {**totals, "skipped": "cancelled"}
 
 
-def after_write() -> dict:
+def after_write(memory_id: str | None = None) -> dict:
     """写入提交后的增量接线（M06）：对缺失/失效向量尽力补嵌（幂等，
     有界；只处理前 64 个缺项，其余由启动回填/手动 warmup 收尾）。
 
@@ -302,7 +304,7 @@ def after_write() -> dict:
     """
     try:
         with db_formal() as conn:
-            return backfill_missing(conn)
+            return backfill_missing(conn, memory_id=memory_id)
     except Exception as exc:  # 索引失败不影响已提交写入
         import logging
         logging.getLogger(__name__).warning(

@@ -425,8 +425,8 @@ class SurfaceJudge:
             cand_refs: list[dict] = []
             for h in g.hypothesis_ids:
                 for c in by_hyp.get(h, []):
-                    if c["resource_ref"] not in seen:
-                        seen.add(c["resource_ref"])
+                    if cand_mod.candidate_key(c) not in seen:
+                        seen.add(cand_mod.candidate_key(c))
                         cand_refs.append(c)
             cap = int(self.policy["per_hypothesis_cap"])
             for c in cand_refs[:cap]:
@@ -455,7 +455,7 @@ class SurfaceJudge:
         # 缓存身份含规范化计划（purpose/route/breadth/queries/约束）：
         # 相同原话不同用途不得误用旧判定（docs/02 §6）。
         plan_key = _plan_key(plan)
-        fp = f"{cand['resource_ref']}@{cand.get('content_version') or ''}"
+        fp = f"{cand_mod.candidate_key(cand)}@{cand.get('content_version') or ''}"
         if plan_key:
             fp = f"{fp}:{plan_key}"
         if cand.get("kind") in ("words", "source"):
@@ -469,7 +469,7 @@ class SurfaceJudge:
         grants = judge_policy.effective().get("allowed_data") or {}
         if not grants.get(candidate_grant(cand.get("kind") or "event")):
             return CandidateAssessment(
-                event_id=event_id, candidate_ref=cand["resource_ref"],
+                event_id=event_id, candidate_ref=cand_mod.candidate_key(cand),
                 candidate_version=str(cand.get("content_version") or ""),
                 verdict="uncertain", outcome=contract.UNKNOWN,
                 reason_code="OUTBOUND_NOT_GRANTED")
@@ -489,7 +489,7 @@ class SurfaceJudge:
                 }
                 fp = f"{fp}:{event_id}"
         peers = [w for w in (prior_winners or [])
-                 if w.get("resource_ref") != cand.get("resource_ref")
+                 if cand_mod.candidate_key(w) != cand_mod.candidate_key(cand)
                  and grants.get(candidate_grant(w.get("kind") or "event"))
                  and (w.get("event_id") != event_id or (plan or {}).get("breadth") == "related")]
         if peers:
@@ -559,7 +559,7 @@ class SurfaceJudge:
         pre = contract.admit(contract.SEM_UNKNOWN, f)
         if pre.outcome == contract.REJECT_FACTS:
             return CandidateAssessment(
-                event_id=event_id, candidate_ref=cand["resource_ref"],
+                event_id=event_id, candidate_ref=cand_mod.candidate_key(cand),
                 candidate_version=str(cand.get("content_version") or ""),
                 verdict="rejected", outcome=contract.REJECT_FACTS,
                 semantic=contract.SEM_UNKNOWN,
@@ -572,7 +572,7 @@ class SurfaceJudge:
                 resolved_model=self.resolved_model)
         if cand.get("source_context_status") == "stale":
             return CandidateAssessment(
-                event_id=event_id, candidate_ref=cand["resource_ref"],
+                event_id=event_id, candidate_ref=cand_mod.candidate_key(cand),
                 candidate_version=str(cand.get("content_version") or ""),
                 verdict="uncertain", outcome=contract.UNKNOWN,
                 facts=f, reason_code="INSUFFICIENT_EVIDENCE")
@@ -584,7 +584,7 @@ class SurfaceJudge:
                 raise
             # 单候选超判断字节预算：无法完整判断 → unknown，不截正文
             return CandidateAssessment(
-                event_id=event_id, candidate_ref=cand["resource_ref"],
+                event_id=event_id, candidate_ref=cand_mod.candidate_key(cand),
                 candidate_version=str(cand.get("content_version") or ""),
                 verdict="uncertain", outcome=contract.UNKNOWN,
                 checks={"same_occurrence": None,
@@ -648,7 +648,7 @@ class SurfaceJudge:
                                  or adm.reason_code == "TOPIC_CHANGED")
                    else "uncertain")
         return CandidateAssessment(
-            event_id=event_id, candidate_ref=cand["resource_ref"],
+            event_id=event_id, candidate_ref=cand_mod.candidate_key(cand),
             candidate_version=str(cand.get("content_version") or ""),
             verdict=verdict, outcome=adm.outcome, semantic=semantic,
             checks=checks, facts=f,
@@ -679,7 +679,7 @@ class SurfaceJudge:
             if reuse_prepare and w.get("judge_outcome") == contract.CONFIRMED_SEMANTIC:
                 # prepare 已审同一当前需要；此阶段仅做现行版本/事实复核。
                 assessments.append(CandidateAssessment(
-                    event_id=w["event_id"], candidate_ref=w["resource_ref"],
+                    event_id=w["event_id"], candidate_ref=cand_mod.candidate_key(w),
                     candidate_version=str(w.get("content_version") or ""),
                     verdict="confirmed", outcome=w["judge_outcome"],
                     semantic=contract.SEM_CONFIRMED,

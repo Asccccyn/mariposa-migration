@@ -103,7 +103,7 @@ class TestLockedWinners:
         assert [w["resource_ref"] for w in picked] == ["source:s1"]
         # R04：锁定已满足赢家——补查候选不再竞争该分区
         picked, _ = sel.choose_winners(groups, assessments, [winner, supp], plan,
-                                       locked_refs={"memory:a"})
+                                       locked_refs={("ev_1", "memory:a")})
         assert [w["resource_ref"] for w in picked] == ["memory:a"]
 
     def test_related_budget_trim_never_drops_locked(self):
@@ -118,7 +118,7 @@ class TestLockedWinners:
                        _asm("ev_2", "memory:b", rank=0.99)]
         picked, _ = sel.choose_winners(groups, assessments,
                                        [winner, supp2], plan,
-                                       locked_refs={"memory:a"})
+                                       locked_refs={("ev_1", "memory:a")})
         assert {w["resource_ref"] for w in picked} == {"memory:a"}
 
 

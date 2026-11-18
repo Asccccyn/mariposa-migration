@@ -270,6 +270,15 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
     blocked_ids = a.get("excluded_source_ids") or []
     from ..retrieval.coverage import covers
     covered_ranges = a.get("covered_ranges") or []
+    def quote_covered(candidate, mode):
+        if not covers(covered_ranges, candidate.get("coverage_ranges") or []):
+            return False
+        if mode != "raw_context":
+            return True
+        return (cand_mod.verified_raw_context(candidate) and
+                all(covers(covered_ranges, p.get("coverage_ranges") or [])
+                    for p in candidate.get("source_context_parts") or []))
+
     covered_groups: set[str] = set()
     quote_stage: dict[str, dict] = {}
     ctx_bytes = len(json.dumps(
@@ -358,10 +367,10 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 words_cov[g.event_id] = str(w.get("coverage") or "unknown")
                 eligible = [e for e in w["candidates"]
                             if e["facts"]["evidence"]["status"] == "pass"]
-                if (eligible and query.get("source_mode") != "raw_context"
+                if (eligible
                         and w.get("coverage") == "complete_within_scope"
                         and len(eligible) == len(w["candidates"])
-                        and all(covers(covered_ranges, e.get("coverage_ranges") or [])
+                        and all(quote_covered(e, query.get("source_mode"))
                                 for e in eligible)):
                     covered_groups.add(g.event_id)
                     quote_stage[g.event_id] = {"stage": "already_in_window"}
@@ -376,9 +385,9 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                             query.get("speaker"), excluded_ids=blocked_ids)
                         r["candidates"] = list(r.get("candidates") or []) + \
                             probe["candidates"]
-                        if (probe["candidates"] and query.get("source_mode") != "raw_context"
+                        if (probe["candidates"]
                                 and probe["coverage"] == "complete_within_scope"
-                                and all(covers(covered_ranges, e.get("coverage_ranges") or [])
+                                and all(quote_covered(e, query.get("source_mode"))
                                         for e in probe["candidates"])):
                             covered_groups.add(g.event_id)
                             quote_stage[g.event_id] = {"stage": "already_in_window"}
@@ -451,7 +460,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
     per_cap = max(1, first_cap // max(1, len(groups)))
     judge_pool: list[dict] = []
     selection_pool: list[dict] = []
-    seen_ref: set[str] = set()
+    pooled: dict[str, dict] = {}
     for i, g in enumerate(groups):
         r = retrieval[g.event_id]
         d = deterministic.get(g.event_id)
@@ -463,8 +472,10 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             if covers(covered_ranges, winner.get("coverage_ranges") or []):
                 covered_groups.add(g.event_id)
                 continue
-            if winner["resource_ref"] not in seen_ref:
-                seen_ref.add(winner["resource_ref"])
+            if winner["resource_ref"] in pooled:
+                pooled[winner["resource_ref"]]["hypotheses"].append(g.hypothesis_ids[0])
+            else:
+                pooled[winner["resource_ref"]] = winner
                 selection_pool.append(winner)
             continue
         words_first = [c for c in r["candidates"]
@@ -485,15 +496,14 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 covered_groups.add(g.event_id)
             ordered = uncovered
         for c in ordered[:per_cap]:
-            if c["resource_ref"] in seen_ref:
-                # 同一候选已在别的分区入池：补挂分区身份，不重复占预算
-                for other in judge_pool + selection_pool:
-                    if other["resource_ref"] == c["resource_ref"]:
-                        other.setdefault("hypotheses", []).append(
-                            g.hypothesis_ids[0])
-                        break
+            key = cand_mod.candidate_key(c)
+            if key in pooled:
+                existing = pooled[key]
+                existing["hypotheses"].append(g.hypothesis_ids[0])
+                if existing not in judge_pool:
+                    judge_pool.append(existing)
                 continue
-            seen_ref.add(c["resource_ref"])
+            pooled[key] = c
             judge_pool.append(c)
             selection_pool.append(c)
     degraded = sorted({
@@ -580,9 +590,10 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
          "identity_anchored": True}
         for ev, d in deterministic.items() if d and ev in skip]
 
-    def _select(pool_arg, locked_refs: set[str] | None = None):
+    def _select(pool_arg, locked_refs: set[tuple[str, str]] | None = None):
         return sel_mod.choose_winners(
             [{"event_id": g.event_id, "hypothesis_ids": g.hypothesis_ids,
+              "raw_context": q.get("source_mode") == "raw_context",
               "latest": (q.get("person_focus") or {}).get("order") == "latest"}
              for g, q in zip(groups, plan["queries"])],
             det_assessments + [
@@ -604,21 +615,17 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
     #    SOL_R31/R04：补查只针对未满足的 words 需要；已满足需要（含 event
     #    赢家）锁定保留，补查后不做全池来源赛马、不重开已满足部分。
     supplement_candidates: list[dict] = []
-    locked_refs: set[str] = set()
+    locked_refs: set[tuple[str, str]] = set()
     if run_words:
-        locked_refs = {w["resource_ref"] for w in winners
-                       if not w.get("skipped_reason")}
         for i, g in enumerate(groups):
-            if plan["queries"][i]["need_kind"] != "words" or g.event_id in quote_stage:
+            query = plan["queries"][i]
+            satisfied = [w for w in winners
+                         if (w["event_id"] == g.event_id or g.event_id in (w.get("merged_event_ids") or []))
+                         and (query.get("source_mode") != "raw_context"
+                              or cand_mod.verified_raw_context(w))]
+            locked_refs.update((g.event_id, cand_mod.candidate_key(w)) for w in satisfied)
+            if query["need_kind"] != "words" or g.event_id in quote_stage:
                 continue
-            satisfied = any(
-                w.get("kind") in ("words", "source")
-                and not w.get("skipped_reason")
-                and (plan["queries"][i].get("source_mode") != "raw_context"
-                     or w.get("source_context_status") == "complete")
-                and (w.get("event_id") == g.event_id
-                     or g.event_id in (w.get("merged_event_ids") or []))
-                for w in winners)
             tier = (retrieval[g.event_id]["tiers"].get("raw_probe") or {})
             if satisfied:
                 quote_stage[g.event_id] = {"stage": "satisfied"}
@@ -638,9 +645,11 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 continue
             first_round = retrieval[g.event_id]["candidates"]
             first_assessments = [a for a in decision.assessments if a.event_id == g.event_id]
+            if any(a.reason_code == "OUTBOUND_NOT_GRANTED" for a in first_assessments):
+                quote_stage[g.event_id] = {"stage": "source_access_blocked", "reason": "OUTBOUND_NOT_GRANTED"}
+                continue
             if (words_cov.get(g.event_id) != "complete_within_scope"
-                    or len(first_round) != len(first_assessments)
-                    or any(a.reason_code == "OUTBOUND_NOT_GRANTED" for a in first_assessments)):
+                    or len(first_round) != len(first_assessments)):
                 quote_stage[g.event_id] = {"stage": "incomplete", "reason": "first_round_incomplete"}
                 continue
             ok, stage, why = _supplement_gate(deadline, plan["queries"][i].get("source_mode"))
@@ -668,30 +677,35 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             if probe["coverage"] == "provider_error":
                 quote_stage[g.event_id] = {"stage": "incomplete", "reason": "provider_error"}
                 continue
-            # 相同来源的更完整正文/语境是新证据，只有内容身份相同才合并。
-            def evidence_key(c):
-                return (c.get("source_ref"), c.get("speaker"), c.get("memory_date"),
-                        c.get("quote_text") or c.get("event_text"),
-                        c.get("source_context_text"))
-            seen_evidence = {evidence_key(c) for c in selection_pool if c.get("source_ref")}
+            hypothesis = g.hypothesis_ids[0]
+            reviewed = {cand_mod.source_evidence_key(c) for c in judge_pool
+                        if hypothesis in c["hypotheses"]}
             added_count = 0
             for e in probe["candidates"]:
+                key = cand_mod.candidate_key(e)
+                prior = pooled.get(key)
+                material = cand_mod.source_evidence_key(e)
+                if material is not None and material in reviewed:
+                    continue
+                if prior and hypothesis in prior["hypotheses"]:
+                    continue
                 if len(judge_pool) >= pool_cap:
                     quote_stage[g.event_id] = {"stage": "incomplete", "reason": "candidate_budget"}
                     break
-                if e["resource_ref"] in seen_ref:
-                    continue
-                if evidence_key(e) in seen_evidence:
-                    continue
-                seen_ref.add(e["resource_ref"])
-                seen_evidence.add(evidence_key(e))
-                supplement_candidates.append(e)
+                if prior:
+                    prior["hypotheses"].append(hypothesis)
+                else:
+                    pooled[key] = e
+                    selection_pool.append(e)
+                # Only the new need is judged in this pass.
+                supplement_candidates.append({**e, "hypotheses": [hypothesis]})
                 judge_pool.append(e)
-                selection_pool.append(e)
                 added_count += 1
             if quote_stage.get(g.event_id, {}).get("stage") == "incomplete":
                 continue
-            if added_count > 0:
+            if probe["coverage"] != "complete_within_scope":
+                quote_stage[g.event_id] = {"stage": "incomplete", "reason": probe["coverage"]}
+            elif added_count > 0:
                 quote_stage[g.event_id] = {
                     "stage": "supplemented", "trigger": "post_judgment",
                     "hits": probe["hits"], "added": added_count}
@@ -702,11 +716,13 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                     "coverage": probe["coverage"]}
         if supplement_candidates:
             _before_deadline(deadline)
+            locked_keys = {key for _, key in locked_refs}
+            prior_winners = [w for w in winners if cand_mod.candidate_key(w) in locked_keys]
             try:
                 added_decision = judge.judge_prepare(
                     src_dict, a.get("recent_dialogue") or [], plan,
                     supplement_candidates, groups=groups, skip_events=skip,
-                    covered_context=covered_ctx, prior_winners=winners)
+                    covered_context=covered_ctx, prior_winners=prior_winners)
             except SurfaceBlocked as fault:
                 for event_id, quote in quote_stage.items():
                     if quote["stage"] == "supplemented":
@@ -993,6 +1009,14 @@ def _validate_inner(principal, a: dict) -> dict:
     reason_code = None
     names = speaker_names or {}
     labels = {"qiaosheng": names.get("owner", "用户"), "jiaming": names.get("assistant", "助手")}
+    delivered_quotes = set()
+
+    def record_quote(winner):
+        for ev in [winner["event_id"], *(winner.get("merged_event_ids") or [])]:
+            query = run["snapshot"]["plan"]["queries"][int(ev[3:]) - 1]
+            if query.get("source_mode") != "raw_context" or cand_mod.verified_raw_context(winner):
+                delivered_quotes.add(ev)
+
     for w, asm in zip(winners, decision.assessments):
         if not (jp.get("allowed_data") or {}).get(judge_mod.candidate_grant(w.get("kind") or "event")):
             rejected += 1
@@ -1021,10 +1045,10 @@ def _validate_inner(principal, a: dict) -> dict:
                 continue
         # Only the source fragments whose necessity was checked enter the main
         # request. The background judgment window itself is never projected.
-        context_text = "\n".join(
-            f"{labels.get(p['speaker'], p['speaker'])}({p['date']})：{p['text']}"
-            for p in selected_parts)
-        context_ranges = [r for p in selected_parts for r in p.get("coverage_ranges") or []]
+        context_parts = [{**p, "speaker": labels.get(p["speaker"], p["speaker"])}
+                         for p in selected_parts]
+        context_text = "\n".join(f"{p['speaker']}({p['date']})：{p['text']}" for p in context_parts)
+        context_ranges = [r for p in context_parts for r in p.get("coverage_ranges") or []]
         if w.get("kind") == "source":
             # source-only 证据：来源消息仍存在且已发布、正文仍在当前状态
             with db.formal() as conn:
@@ -1083,6 +1107,8 @@ def _validate_inner(principal, a: dict) -> dict:
             items[-1]["source_context_text"] = context_text or None
             if context_ranges:
                 items[-1]["source_context_ranges"] = context_ranges
+                items[-1]["source_context_parts"] = context_parts
+            record_quote(w)
             continue
         if w.get("kind") == "words":
             # words 证据：引语原文/说话人/来源绑定按当前 our_words 行复核
@@ -1135,10 +1161,11 @@ def _validate_inner(principal, a: dict) -> dict:
                 # The judge may select necessary lines from the authorised
                 # source without projecting its full review window.
                 "source_context_text": context_text or None,
-                **({"source_context_ranges": context_ranges} if context_ranges else {}),
+                **({"source_context_ranges": context_ranges, "source_context_parts": context_parts} if context_ranges else {}),
                 "source_context_version": w.get("source_context_version"),
                 "source_body_hash": w.get("source_body_hash"),
             })
+            record_quote(w)
             continue
         # 版本/正文/跨域向量复核：赢家与当前正式状态不一致 → 该事件
         # 零注入（不退第二名，R23/R34）
@@ -1217,6 +1244,24 @@ def _validate_inner(principal, a: dict) -> dict:
               "as_of": now.isoformat(), "expires_at": expires,
               "items": items, "rejected_count": rejected,
               "reason_code": reason_code}
+    if items:
+        missing = []
+        stages = run["snapshot"].get("coverage", {}).get("quote_supplement", {})
+        for i, query in enumerate(run["snapshot"]["plan"]["queries"], 1):
+            ev = f"ev_{i}"
+            stage = stages.get(ev, {}).get("stage")
+            if query["need_kind"] != "words" or ev in delivered_quotes or stage == "already_in_window":
+                continue
+            if stage == "source_access_blocked":
+                missing_status = "access_blocked"
+            elif stage in ("supplemented_no_match", "supplemented", "source_limited") and not any(
+                    w["event_id"] == ev or ev in (w.get("merged_event_ids") or []) for w in winners):
+                missing_status = "no_match"
+            else:
+                missing_status = "incomplete"
+            missing.append({"kind": query.get("source_mode") or "words", "status": missing_status})
+        if missing:
+            result["missing"] = missing
     store.complete_operation(principal.principal_id, op_key, result)
     return result
 

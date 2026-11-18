@@ -87,9 +87,9 @@ def _prepare_args(text="7.9记忆库做成了"):
                           "sequence": 10, "text": text,
                           "body_hash": "a" * 64, "occurred_at": None},
         "recent_dialogue": [],
-        "event_hypotheses": [
-            {"hypothesis_id": "h1", "start_cp": 0, "end_cp": 9,
-             "inherited_date_span": None}],
+        "plan": {"purpose": "查建成记忆库的经过", "route": "event", "breadth": "single",
+                 "queries": [{"need_kind": "event", "need": "找建成记忆库的事件",
+                              "semantic": "7.9 记忆库", "keywords": ["记忆库"]}]},
     }
 
 
@@ -206,3 +206,30 @@ def test_schema_rejects_unknown_field_over_http(c, policy_on):
     r = call(c, "jiaming", "memory.surfacing.prepare", args)
     assert r.status_code in (400, 403)
     assert "SCHEMA_VIOLATION" in r.text
+
+
+def test_atomic_hold_indexes_current_event_and_words_once(c, monkeypatch):
+    from tests.conftest import fake_qwen
+    from mariposa.retrieval import words_semantic
+
+    monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "qwen3e4b")
+    fake_qwen(monkeypatch, "灯塔")
+    args = {"operation_id": "index-atomic-hold", "source_selections": [],
+            "text": "合成灯塔记录", "original_title": "灯塔", "categories": ["daily"],
+            "memory_date": "2026-07-09", "date_confidence": "exact",
+            "creation_mode": "contemporaneous", "our_words": [{"speaker": "jiaming", "text": "灯塔原话"}]}
+    for _ in range(2):
+        response = call(c, "jiaming", "memory.hold", args)
+        assert response.status_code == 200, response.text
+        receipt = response.json()["data"]
+        with db.formal() as conn:
+            assert conn.execute("SELECT count(*) FROM memories").fetchone()[0] == 1
+            assert conn.execute(
+                "SELECT count(*) FROM memory_embeddings e JOIN retrieval_documents d USING(memory_id)"
+                " WHERE e.memory_id=? AND e.projection_hash=d.search_text_hash", (receipt["memory_id"],)
+            ).fetchone()[0] == 1
+            word, = conn.execute(
+                "SELECT w.*, e.word_fingerprint FROM word_embeddings e JOIN memory_our_words w USING(word_id)"
+                " WHERE w.memory_id=?", (receipt["memory_id"],)).fetchall()
+            assert word["word_fingerprint"] == words_semantic._word_fingerprint(
+                word["text"], word["speaker"], word["source_ref"], receipt["version"])

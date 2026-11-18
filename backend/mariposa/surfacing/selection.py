@@ -18,12 +18,13 @@ from __future__ import annotations
 
 from .. import config
 from . import contract
+from .candidates import candidate_key, verified_raw_context
 
 
 def choose_winners(groups: list[dict], assessments: list[dict],
                    pool: list[dict],
                    plan: dict | None = None,
-                   locked_refs: set[str] | None = None) -> tuple[list[dict], dict]:
+                   locked_refs: set[tuple[str, str]] | None = None) -> tuple[list[dict], dict]:
     """按 Sol plan 的 breadth 选择证据规模，返回 (winners, abstain)。
 
     breadth=single：每个分区至多一份证据；仅当同分区出现**多个被锚定的
@@ -35,7 +36,7 @@ def choose_winners(groups: list[dict], assessments: list[dict],
     的赢家——锁定者原样保留（不重新竞争、不被预算裁掉、不因新来源
     候选高分让位）；竞争只对未满足需要的分区与候选开放。
     """
-    by_ref = {c["resource_ref"]: c for c in pool}
+    by_ref = {candidate_key(c): c for c in pool}
     related = bool(plan and plan.get("breadth") == "related")
     budget = int((plan or {}).get("_related_budget")
                  or config.SURFACE_RELATED_DELIVERY_BUDGET)
@@ -48,7 +49,7 @@ def choose_winners(groups: list[dict], assessments: list[dict],
         if not assessed:
             abstain[ev] = "SURFACE_UNCERTAIN"
             continue
-        pool_refs = {c["resource_ref"] for c in _event_pool(pool, g)}
+        pool_refs = {candidate_key(c) for c in _event_pool(pool, g)}
         relevant = [a for a in assessments if a["event_id"] == ev
                     and a["candidate_ref"] in pool_refs]
         eligible = [a for a in relevant
@@ -60,6 +61,12 @@ def choose_winners(groups: list[dict], assessments: list[dict],
                            if relevant and reasons == {"TOPIC_CHANGED"}
                            else "SURFACE_UNCERTAIN")
             continue
+
+        if g.get("raw_context"):
+            complete = [a for a in eligible
+                        if verified_raw_context(by_ref[a["candidate_ref"]])]
+            if complete:
+                eligible = complete
 
         def sort_key(a):
             cand = by_ref[a["candidate_ref"]]
@@ -76,7 +83,7 @@ def choose_winners(groups: list[dict], assessments: list[dict],
         # R04：该分区已有锁定赢家（补查前已满足的需要）→ 原样保留，
         # 不与补查新增候选重新竞争
         locked_here = [a for a in eligible
-                       if a["candidate_ref"] in locked]
+                       if (ev, a["candidate_ref"]) in locked]
         if locked_here:
             picked = locked_here
         elif g.get("latest"):
@@ -108,21 +115,23 @@ def choose_winners(groups: list[dict], assessments: list[dict],
     merged: list[dict] = []
     by_winner_ref: dict[str, dict] = {}
     for w in winners:
-        ref = w["resource_ref"]
+        ref = candidate_key(w)
         if ref in by_winner_ref:
-            by_winner_ref[ref].setdefault("merged_event_ids", []).append(
-                w["event_id"])
+            previous = by_winner_ref[ref]
+            previous.setdefault("merged_event_ids", []).append(w["event_id"])
+            previous["context_parts"] = sorted(set(previous["context_parts"]) | set(w["context_parts"]))
             continue
         by_winner_ref[ref] = w
         merged.append(w)
     if related and len(merged) > budget:
         # 预算裁剪（排序优先级已定）：锁定者永不裁掉，其余保留至预算；
         # 这是工程预算，不是"历史只有 N 件"的业务裁定（docs/02 §4）
-        kept = [w for w in merged if w["resource_ref"] in locked]
+        locked_keys = {key for _, key in locked}
+        kept = [w for w in merged if candidate_key(w) in locked_keys]
         for w in merged:
             if len(kept) >= budget:
                 break
-            if w["resource_ref"] not in locked:
+            if candidate_key(w) not in locked_keys:
                 kept.append(w)
         merged = kept
     return merged, abstain

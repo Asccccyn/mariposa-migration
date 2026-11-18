@@ -253,16 +253,17 @@ def _run(source_text, plan, pool, per_ref, thr=0.45):
 class TestRegressionScenarios:
     def test_two_events_in_one_sentence_judged_independently(self):
         """回归 1（v5）：一句话两件事=两个查询方向，分区各判、不互相污染。
-        日期约束来自完整源消息原话——两个分区共享同一原话约束（可追到
-        原话，不从计划凭空生成）。"""
+        明确日期只约束指向该原话的查询。"""
         text = "7.9记忆库做成了，也是我们的结婚纪念日"
         pool = [_cand("memory:a3", "2026年7月9日，我们把记忆库建成了", hyps=("q_1",)),
                 _cand("memory:b3", "2026年7月9日是我们的结婚纪念日", hyps=("q_2",))]
+        plan = _plan_for(["记忆库建成", "结婚纪念日"])
+        plan["queries"][0]["time_hint"] = "7.9"
         dec, winners, abstain = _run(
-            text, _plan_for(["记忆库建成", "结婚纪念日"]), pool,
+            text, plan, pool,
             {"memory:a3": 0.9, "memory:b3": 0.9})
-        for g in dec.event_groups:
-            assert g.constraints["dates"] == [{"year": None, "month": 7, "day": 9}]
+        assert dec.event_groups[0].constraints["dates"] == [{"year": None, "month": 7, "day": 9}]
+        assert dec.event_groups[1].constraints["dates"] == []
         assert sorted(w["memory_id"] for w in winners) == ["a3", "b3"]
         assert abstain == {}
 

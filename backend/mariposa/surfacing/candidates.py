@@ -17,6 +17,34 @@ from ..memory import service as mem_service
 from ..retrieval import candidate_service
 
 
+def candidate_key(candidate: dict) -> str:
+    """Identify the evidence under judgment, retaining its canonical resource reference."""
+    ref = candidate["resource_ref"]
+    ranges = candidate.get("coverage_ranges") or []
+    if candidate.get("kind") == "source" and ranges:
+        span = ranges[0]
+        return f"{ref}@{span['content_version']}:{span['start_char']}:{span['end_char']}"
+    if candidate.get("kind") == "words":
+        return f"{ref}@{candidate.get('content_version')}:{candidate.get('source_context_status')}"
+    return ref
+
+
+def verified_raw_context(candidate: dict) -> bool:
+    return (candidate.get("source_context_status") == "complete"
+            and any(r["resource_ref"].startswith("source_msg:")
+                    for r in candidate.get("coverage_ranges") or []))
+
+
+def source_evidence_key(candidate: dict) -> tuple | None:
+    """Same actual source range and review material across saved/raw representations."""
+    for r in candidate.get("coverage_ranges") or []:
+        if r["resource_ref"].startswith("source_msg:"):
+            return (r["resource_ref"], r["content_version"], r["start_char"], r["end_char"],
+                    candidate.get("speaker"), candidate.get("memory_date"),
+                    candidate.get("source_context_text"), candidate.get("quote_text"))
+    return None
+
+
 def domain_version_vector(conn, memory_id: str) -> dict:
     """跨栏目变更检测向量（R23）：正文版本 ≠ 各域版本，分别取指纹。
 

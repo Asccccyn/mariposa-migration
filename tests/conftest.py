@@ -192,6 +192,10 @@ def reset_all() -> None:
     schema.migrate()
     with db.formal() as c:
         c.execute("PRAGMA foreign_keys=OFF")
+        # These derived tables are created lazily when a test enables embeddings.
+        for row in c.execute("SELECT name FROM sqlite_master WHERE type='table'"
+                             " AND name IN ('memory_embeddings', 'word_embeddings')").fetchall():
+            c.execute(f"DELETE FROM {row['name']}")
         for t in FORMAL_TABLES:
             c.execute(f"DELETE FROM {t}")
         c.execute("PRAGMA foreign_keys=ON")
