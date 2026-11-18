@@ -236,8 +236,6 @@ def _run_raw_probe(conn, query: dict, hyp_id: str,
     空结果、不触发扩大检索。excluded_ids：来源身份级排除（自证闸）。"""
     probe = cand_mod.raw_source_candidates(query, hyp_id, speaker,
                                            excluded_ids=excluded_ids)
-    for e in probe["candidates"]:
-        e["facts"] = cand_mod.source_facts(e)
     cand_mod.attach_source_window(conn, probe["candidates"],
                                   excluded_ids=excluded_ids)
     return probe
@@ -360,7 +358,15 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 # 必要后文必须能参与核对，不能固定只读前文）
                 cand_mod.attach_source_window(
                     conn, w["candidates"], excluded_ids=blocked_ids,
-                    include_context=query.get("source_mode") != "words_only")
+                    include_context=query.get("source_mode") != "words_only",
+                    raw_query=query if query.get("source_mode") == "raw_context" else None)
+                if query.get("source_mode") == "raw_context":
+                    unique = {}
+                    for candidate in w["candidates"]:
+                        key = cand_mod.candidate_key(candidate)
+                        if key not in unique or candidate["rrf_score"] > unique[key]["rrf_score"]:
+                            unique[key] = candidate
+                    w["candidates"] = list(unique.values())
                 r.setdefault("candidates", [])
                 r["candidates"] = list(r.get("candidates") or []) + w["candidates"]
                 r["tiers"]["words"] = {"ran": True, "hits": w["hits"]}
@@ -478,17 +484,11 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
                 pooled[winner["resource_ref"]] = winner
                 selection_pool.append(winner)
             continue
-        words_first = [c for c in r["candidates"]
-                       if c.get("kind") == "words"]
-        events = [c for c in r["candidates"]
-                  if c.get("kind") != "words"]
-        ordered_words = sorted(words_first, key=lambda c: (
-            -float(c.get("rrf_score") or 0.0), c["resource_ref"]))
-        ordered_events = sorted(events, key=lambda c: (
-            -float(c.get("rrf_score") or 0.0), c["resource_ref"]))
         focus = plan["queries"][i].get("person_focus") or {}
-        ordered = (r["candidates"] if focus.get("order") == "latest"
-                   else ordered_words + ordered_events)
+        ordered = r["candidates"]
+        if focus.get("order") != "latest":
+            ordered = sorted(ordered, key=lambda c: (
+                "raw_probe" in c.get("tier_hits", []), -float(c.get("rrf_score") or 0.0), c["resource_ref"]))
         if plan["queries"][i]["need_kind"] == "event" and covered_ranges:
             uncovered = [c for c in ordered
                          if not covers(covered_ranges, c.get("coverage_ranges") or [])]
@@ -533,7 +533,11 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
             quote_stage[g.event_id] = {"stage": "incomplete", "reason": "provider_error"}
     if quote_stage:
         coverage["quote_supplement"] = quote_stage
-    if not selection_pool:
+    covered_event = any(g.event_id in covered_groups and q["need_kind"] == "event"
+                        for g, q in zip(groups, plan["queries"]))
+    allow_missing_only = covered_event and any(g.event_id not in covered_groups and q["need_kind"] == "words"
+                                              for g, q in zip(groups, plan["queries"]))
+    if not selection_pool and not allow_missing_only:
         coverage["judge_requests_prepare"] = 0
         reasons = {stage["stage"] for stage in quote_stage.values()}
         provider_fault = any(s.get("reason") == "provider_error" for s in quote_stage.values())
@@ -762,6 +766,7 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
     usable = [w for w in winners if not w.get("skipped_reason")]
 
     snapshot = {
+        "allow_missing_only": allow_missing_only,
         "winners": [_snapshot_winner(w) for w in winners],
         "judgment_context": judge_mod._context_hash(
             "prepare", src_dict, a.get("recent_dialogue") or [], plan=plan,
@@ -819,6 +824,8 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         or any(q.get("reason") == "SURFACE_BODY_TOO_LARGE" for q in quote_stage.values()))
     if capacity_incomplete and reason != "SURFACE_UNKNOWN_OUTCOME":
         status, reason = "blocked", "SURFACE_BODY_TOO_LARGE"
+    if allow_missing_only:
+        status = "prepared"
     run_id = store.new_surface_run(
         op_key, str(a["conversation_scope"]), status, snapshot, coverage,
         policy["policy_revision"], policy["prompt_prepare"], reason)
@@ -927,9 +934,10 @@ def _validate_inner(principal, a: dict) -> dict:
         store.complete_operation(principal.principal_id, op_key, result)
         return result
 
-    winners = [w for w in run["snapshot"].get("winners") or []
-               if not w.get("skipped_reason")]
-    if not winners:
+    prepared_winners = run["snapshot"].get("winners") or []
+    winners = [w for w in prepared_winners if not w.get("skipped_reason")]
+    allow_missing_only = run["snapshot"].get("allow_missing_only") is True
+    if not winners and not allow_missing_only:
         result = {**base, "status": "empty", "validation_receipt": None,
                   "as_of": now.isoformat(), "expires_at": None,
                   "items": [], "rejected_count": 0, "reason_code": None}
@@ -1009,6 +1017,7 @@ def _validate_inner(principal, a: dict) -> dict:
     reason_code = None
     names = speaker_names or {}
     labels = {"qiaosheng": names.get("owner", "用户"), "jiaming": names.get("assistant", "助手")}
+    access_blocked_needs = set()
     delivered_quotes = set()
 
     def record_quote(winner):
@@ -1019,6 +1028,7 @@ def _validate_inner(principal, a: dict) -> dict:
 
     for w, asm in zip(winners, decision.assessments):
         if not (jp.get("allowed_data") or {}).get(judge_mod.candidate_grant(w.get("kind") or "event")):
+            access_blocked_needs.update([w["event_id"], *(w.get("merged_event_ids") or [])])
             rejected += 1
             reason_code = reason_code or "SURFACE_OUTBOUND_NOT_GRANTED"
             continue
@@ -1036,10 +1046,11 @@ def _validate_inner(principal, a: dict) -> dict:
             continue
         parts = w.get("source_context_parts") or []
         selected_parts = [parts[i] for i in asm.checks.get("context_parts", []) if i < len(parts)]
-        if selected_parts:
+        if selected_parts or w.get("kind") == "source":
             from ..retrieval import raw_access
             if (not raw_access.raw_search_authorized()
                     or not raw_access.judge_outbound_authorization(jp)[0]):
+                access_blocked_needs.update([w["event_id"], *(w.get("merged_event_ids") or [])])
                 rejected += 1
                 reason_code = reason_code or "SURFACE_OUTBOUND_NOT_GRANTED"
                 continue
@@ -1227,7 +1238,23 @@ def _validate_inner(principal, a: dict) -> dict:
                   "rejected_count": rejected, "reason_code": "SURFACE_TIMEOUT"}
         store.complete_operation(principal.principal_id, op_key, result)
         return result
-    status = "ready" if items else (
+    missing = []
+    if items or allow_missing_only:
+        stages = run["snapshot"].get("coverage", {}).get("quote_supplement", {})
+        for i, query in enumerate(run["snapshot"]["plan"]["queries"], 1):
+            ev = f"ev_{i}"
+            stage = stages.get(ev, {}).get("stage")
+            if query["need_kind"] != "words" or ev in delivered_quotes or stage == "already_in_window":
+                continue
+            if stage == "source_access_blocked" or ev in access_blocked_needs:
+                missing_status = "access_blocked"
+            elif stage in ("supplemented_no_match", "supplemented", "source_limited") and not any(
+                    w["event_id"] == ev or ev in (w.get("merged_event_ids") or []) for w in prepared_winners):
+                missing_status = "no_match"
+            else:
+                missing_status = "incomplete"
+            missing.append({"kind": query.get("source_mode") or "words", "status": missing_status})
+    status = "ready" if items or missing else (
         "rejected" if rejected else "empty")
     ttl = max(1, int(config.SURFACE_CANDIDATE_TTL_SECONDS))
     receipt_id = None
@@ -1238,30 +1265,14 @@ def _validate_inner(principal, a: dict) -> dict:
             str(a["target_input"]["message_id"]),
             int(a["target_input"]["revision"]), str(a["window_id"]),
             str(a["target_input"]["body_hash"]), items,
-            policy["policy_revision"], "issued", ttl)
+            policy["policy_revision"], "issued" if items else "issued_missing", ttl)
         expires = store.load_validation_receipt(receipt_id)["expires_at"]
     result = {**base, "status": status, "validation_receipt": receipt_id,
               "as_of": now.isoformat(), "expires_at": expires,
               "items": items, "rejected_count": rejected,
               "reason_code": reason_code}
-    if items:
-        missing = []
-        stages = run["snapshot"].get("coverage", {}).get("quote_supplement", {})
-        for i, query in enumerate(run["snapshot"]["plan"]["queries"], 1):
-            ev = f"ev_{i}"
-            stage = stages.get(ev, {}).get("stage")
-            if query["need_kind"] != "words" or ev in delivered_quotes or stage == "already_in_window":
-                continue
-            if stage == "source_access_blocked":
-                missing_status = "access_blocked"
-            elif stage in ("supplemented_no_match", "supplemented", "source_limited") and not any(
-                    w["event_id"] == ev or ev in (w.get("merged_event_ids") or []) for w in winners):
-                missing_status = "no_match"
-            else:
-                missing_status = "incomplete"
-            missing.append({"kind": query.get("source_mode") or "words", "status": missing_status})
-        if missing:
-            result["missing"] = missing
+    if missing:
+        result["missing"] = missing
     store.complete_operation(principal.principal_id, op_key, result)
     return result
 
@@ -1288,7 +1299,7 @@ def check(principal, a: dict) -> dict:
     jp, reason = _surface_access_gates()
     if reason:
         return invalid(reason)
-    if receipt is None or receipt["status"] != "issued":
+    if receipt is None or receipt["status"] not in ("issued", "issued_missing"):
         return invalid("DETAIL_REF_NOT_SEEN"
                        if receipt is None else "SURFACE_TARGET_CHANGED")
     if receipt["conversation_scope"] != str(a["conversation_scope"]):
@@ -1311,7 +1322,7 @@ def check(principal, a: dict) -> dict:
             continue
         if item.get("source_ref") and not cand_mod.source_evidence_current(item):
             continue
-        if item.get("source_context_text"):
+        if item.get("source_context_text") or item.get("kind") == "source":
             from ..retrieval import raw_access
             if (not raw_access.raw_search_authorized()
                     or not raw_access.judge_outbound_authorization(jp)[0]):
@@ -1341,7 +1352,7 @@ def check(principal, a: dict) -> dict:
                 or _hash(cur["event_text"]) != item["body_hash"]):
             continue
         accepted.append(item["detail_ref"])
-    if not accepted:
+    if not accepted and receipt["status"] != "issued_missing":
         return invalid("SURFACE_OUTBOUND_NOT_GRANTED" if grant_denied else "SURFACE_VERSION_STALE")
     age_ms = max(1, int(config.SURFACE_MAX_RECEIPT_AGE_MS))
     expires = (_dt.datetime.now(_dt.timezone.utc)

@@ -31,6 +31,8 @@ def candidate_key(candidate: dict) -> str:
 
 def verified_raw_context(candidate: dict) -> bool:
     return (candidate.get("source_context_status") == "complete"
+            and (candidate.get("kind") == "source"
+                 or candidate.get("body_hash") == candidate.get("source_body_hash"))
             and any(r["resource_ref"].startswith("source_msg:")
                     for r in candidate.get("coverage_ranges") or []))
 
@@ -571,6 +573,45 @@ def raw_probe_allowed() -> tuple[bool, str]:
     return False, "source_excerpt_not_granted"
 
 
+def _source_candidate(ref: str, full_text: str, span: tuple[int, int], *,
+                      speaker: str | None, date: str | None, hyp_id: str, tier: str,
+                      evidence_text: str) -> dict:
+    from ..retrieval import evidence as evidence_mod
+    from ..retrieval.coverage import source_span
+    lo, hi = span
+    if lo or hi < len(full_text):
+        prefix = "〔原文节选〕" + ("…" if lo else "")
+        deliver_text = prefix + full_text[lo:hi] + ("…" if hi < len(full_text) else "")
+    else:
+        prefix = ""
+        deliver_text = full_text
+    candidate = {
+        "kind": "source",
+        "resource_ref": ref,
+        "source_id": ref.split(":", 1)[1],
+        "memory_id": None,
+        "content_version": None,
+        "memory_date": date,
+        "date_confidence": None,
+        "original_title": None,
+        "event_text": deliver_text,
+        "quote_text": deliver_text,
+        **source_span(ref, full_text, lo, hi, len(prefix)),
+        "body_hash": hashlib.sha256(full_text.encode("utf-8")).hexdigest(),
+        "speaker": speaker,
+        "source_ref": ref,
+        "evidence": [evidence_mod.make_evidence(
+            "raw_verbatim", "raw_messages", evidence_text, ref)],
+        "rrf_score": 0.0,
+        "hypotheses": [hyp_id],
+        "tier_hits": [tier],
+        "recall_hit": True,
+        "strong_match": None,
+    }
+    candidate["facts"] = source_facts(candidate)
+    return candidate
+
+
 def raw_source_candidates(query: dict, hyp_id: str,
                           speaker: str | None = None,
                           limit: int = 8,
@@ -608,9 +649,7 @@ def raw_source_candidates(query: dict, hyp_id: str,
     except Exception:
         # 技术失败不是空结果（docs/02 §5）：如实记录，不触发更大兜底
         return {"hits": 0, "coverage": "provider_error", "candidates": []}
-    from ..retrieval import evidence as evidence_mod
     from ..source.query import anchors_span
-    from ..retrieval.coverage import source_span
     for h in raw.get("hits") or []:
         excerpt = h.get("excerpt") or ""
         date = (h.get("occurred_at") or "")[:10] or None
@@ -624,39 +663,9 @@ def raw_source_candidates(query: dict, hyp_id: str,
         # 前缀如实标识，窗口边缘用省略号保留消息边界。
         span = anchors_span(full_text, terms,
                             radius=config.SURFACE_RAW_EXCERPT_RADIUS_CHARS)
-        lo, hi = span if span is not None else (0, len(full_text))
-        if lo or hi < len(full_text):
-            prefix = "〔原文节选〕" + ("…" if lo else "")
-            deliver_text = prefix + full_text[lo:hi] + ("…" if hi < len(full_text) else "")
-        else:
-            prefix = ""
-            deliver_text = full_text
-        metadata = source_span(h["resource_ref"], full_text, lo, hi, len(prefix))
-        out.append({
-            "kind": "source",
-            "resource_ref": h["resource_ref"],
-            "source_id": str(h["resource_ref"]).split(":", 1)[1],
-            "memory_id": None,
-            "content_version": None,
-            "memory_date": date,
-            "date_confidence": None,
-            "original_title": None,
-            "event_text": deliver_text,
-            "quote_text": deliver_text,
-            **metadata,
-            "body_hash": hashlib.sha256(
-                full_text.encode("utf-8")).hexdigest(),
-            "speaker": h.get("speaker"),
-            "source_ref": h["resource_ref"],
-            "evidence": [evidence_mod.make_evidence(
-                "raw_verbatim", "raw_messages", excerpt,
-                h["resource_ref"])],
-            "rrf_score": 0.0,
-            "hypotheses": [hyp_id],
-            "tier_hits": ["raw_probe"],
-            "recall_hit": True,
-            "strong_match": None,
-        })
+        out.append(_source_candidate(
+            h["resource_ref"], full_text, span or (0, len(full_text)), speaker=h.get("speaker"),
+            date=date, hyp_id=hyp_id, tier="raw_probe", evidence_text=excerpt))
     coverage = ("partial_topk_window" if raw.get("has_more")
                 else "complete_within_scope")
     return {"hits": len(out), "coverage": coverage, "candidates": out}
@@ -706,7 +715,7 @@ def source_current_state(conn, source_id: str) -> dict | None:
 def attach_source_window(conn, entries: list[dict],
                          before: int = 5, after: int = 5,
                          excluded_ids: list[str] | None = None,
-                         include_context: bool = True) -> None:
+                         include_context: bool = True, raw_query: dict | None = None) -> None:
     from ..recall import judge_policy
     from ..retrieval import raw_access
     from ..retrieval.coverage import source_span
@@ -715,7 +724,7 @@ def attach_source_window(conn, entries: list[dict],
     allowed, _ = raw_access.judge_outbound_authorization(judge_policy.effective())
     allowed = allowed and include_context and raw_access.raw_search_authorized()
     blocked = normalized_blocked_refs(excluded_ids)
-    for entry in entries:
+    for index, entry in enumerate(entries):
         if entry.get("kind") not in ("words", "source") or not entry.get("source_ref"):
             continue
         # R5/R6（裁定 2026-11-03）：记忆与原文分开——**交付侧**由
@@ -728,11 +737,28 @@ def attach_source_window(conn, entries: list[dict],
             opened = source_query.current_context(
                 entry["source_ref"].split(":", 1)[1],
                 context=max(before, after) if allowed else 0)
-            entry["source_body_hash"] = hashlib.sha256(
-                opened["message"]["text"].encode("utf-8")).hexdigest()
+            center = opened["message"]
+            full_text = center["text"]
+            source_hash = hashlib.sha256(full_text.encode("utf-8")).hexdigest()
+            entry["source_body_hash"] = source_hash
             if not allowed:
                 entry["source_context_status"] = "blocked"
                 continue
+            # A saved fragment can locate its original message. Judge the authorized
+            # source as its own candidate, with its real version, range and speaker.
+            ref = f"source_msg:{center['message_id']}"
+            if (raw_query and entry["kind"] == "words" and entry["body_hash"] != source_hash
+                    and ref not in blocked
+                    and len(full_text.encode("utf-8")) <= config.SURFACE_MAX_EVENT_BODY_BYTES
+                    and _quote_date_matches(raw_query, center.get("occurred_date"))
+                    and any(r["resource_ref"] == ref and r["content_version"] == source_hash
+                            for r in entry.get("coverage_ranges") or [])):
+                bound = _source_candidate(
+                    ref, full_text, (0, len(full_text)), speaker=center.get("speaker"),
+                    date=center.get("occurred_date"), hyp_id=entry["hypotheses"][0],
+                    tier="bound_source", evidence_text=entry["quote_text"])
+                bound.update(rrf_score=entry["rrf_score"], source_body_hash=source_hash)
+                entries[index] = entry = bound
             # C2（RECALL_SOURCE_BOUNDARY）：展开窗跳过排除集中的消息
             # 位置——历史种子的前后文不再吸入当前回声；被跳过的只是
             # 排除集成员，旧候选自身语义与其真实邻句不动（T13）。
@@ -752,13 +778,12 @@ def attach_source_window(conn, entries: list[dict],
                 entry["source_context_status"] = "incomplete"
             else:
                 entry["source_context_text"] = text
-                quote = entry.get("quote_text") or entry.get("event_text")
                 neighbors = [*prior[-2:], *later[:2]]
                 entry["source_context_parts"] = [
                     {"speaker": r.get("speaker") or r.get("normalized_sender") or "?",
                      "date": r.get("created_at") or "", "text": r["text"],
                      **source_span(f"source_msg:{r['message_id']}", r["text"], 0, len(r["text"]))}
-                    for r in neighbors if r.get("text") and r["text"] != quote]
+                    for r in neighbors if r.get("text") and r["message_id"] != center["message_id"]]
         except NotFound:
             entry["source_context_status"] = "stale"
 

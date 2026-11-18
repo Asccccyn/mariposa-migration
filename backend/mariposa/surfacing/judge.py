@@ -521,17 +521,21 @@ class SurfaceJudge:
         if parts:
             state["candidate_context_parts"] = [
                 {"speaker": p["speaker"], "date": p["date"], "text": p["text"]} for p in parts]
+            # Each indexed answer refers to this ordered set of source spans.
+            part_ids = [p["coverage_ranges"] for p in parts]
+            part_hash = hashlib.sha256(json.dumps(part_ids, sort_keys=True).encode()).hexdigest()[:16]
+            fp = f"{fp}:requested-neighbors-v2:{part_hash}"
             for i in range(len(parts)):
                 questions[f"c0_context_{i}"] = {
                     "type": "noul",
                     "instructions": {
-                        "task": "判断是否必须附这条真实邻句才能理解本候选所需的原话。",
+                        "task": "判断当前请求是否明确索要这条邻句，或是否需要它才能理解所问的原话。",
                         "candidate": "`candidates[0]`", "request": "`active_need`",
                         "context": f"`candidate_context_parts[{i}]`",
                     },
                     "criteria": {
-                        "true": "当前用途依赖这条邻句给出的真实释义、纠正或说话对象。",
-                        "false": "该邻句与当前用途无关，或原句已自足，不需附这条邻句。",
+                        "true": "用户索要的就是这条发言（包括对方逐字重复的回应），或当前用途依赖它给出的释义、纠正或说话对象。",
+                        "false": "用户没有索要这条发言，且理解原句时无需引用它。",
                     },
                 }
         if cand.get("source_context_text"):
