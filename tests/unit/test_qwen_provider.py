@@ -13,7 +13,7 @@ from mariposa.capabilities import registry
 from mariposa.identity import service as identity
 from mariposa.memory import service as memory
 from mariposa.retrieval import semantic
-from tests.conftest import reset_all
+from tests.conftest import fake_qwen, reset_all
 
 
 @pytest.fixture()
@@ -35,27 +35,6 @@ def hold(principal, text, date):
                        raw_pending=False)
 
 
-def _fake_qwen(monkeypatch, hit_word):
-    """注入确定性向量：含命中词的文本与查询同向。"""
-    import numpy as np
-    from mariposa.retrieval import qwen_embed
-
-    def fake_embed(texts):
-        return [np.asarray(
-            [1.0, 0.0] + [0.0] * 2558
-            if hit_word in t.replace(" ", "") else
-            [0.0, 1.0] + [0.0] * 2558, dtype=np.float32)
-            for t in texts]
-
-    def fake_query(q):
-        import numpy as np
-        return np.asarray([1.0, 0.0] + [0.0] * 2558, dtype=np.float32)
-
-    monkeypatch.setattr(qwen_embed, "embed", fake_embed)
-    monkeypatch.setattr(qwen_embed, "embed_query", fake_query)
-    # 单元测试的 fake 世界里：就绪探测同样指向 fake（真加载不可用）
-    monkeypatch.setattr(qwen_embed, "status", lambda: "ready")
-    monkeypatch.setattr(qwen_embed, "is_resident", lambda: True)
 
 
 class TestQwenProviderWiring:
@@ -76,7 +55,7 @@ class TestQwenProviderWiring:
     def test_qwen_full_chain_recall(self, actors, monkeypatch):
         from mariposa import config as cfg
         monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
-        _fake_qwen(monkeypatch, "灯塔")
+        fake_qwen(monkeypatch, "灯塔")
         out = hold(actors["jiaming"], "去看了海角的旧灯塔",
                   "2026-09-10")
         hold(actors["jiaming"], "在书房整理旧信件", "2026-09-11")
@@ -103,7 +82,7 @@ class TestQwenProviderWiring:
         from mariposa import config as cfg
         from mariposa.retrieval import qwen_embed
         monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
-        _fake_qwen(monkeypatch, "灯塔")
+        fake_qwen(monkeypatch, "灯塔")
         out = hold(actors["jiaming"], "灯塔正文", "2026-09-10")
         with db.formal() as conn:
             row = conn.execute(
@@ -120,3 +99,29 @@ class TestQwenProviderWiring:
                 "SELECT model FROM memory_embeddings WHERE memory_id=?",
                 (out["memory_id"],))}
         assert any("8bit" in m for m in rows), "按新身份重嵌"
+
+
+def test_backfill_reaches_missing_items_beyond_first_page(actors, monkeypatch):
+    from mariposa import config
+    from mariposa.retrieval import words_semantic
+
+    principal = actors["jiaming"]
+    monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "")
+    for index in range(65):
+        memory.hold(principal, text=f"灯塔正文 {index}", memory_date="2026-09-10",
+                    date_confidence="exact", original_title=f"灯塔 {index}",
+                    categories=["daily"], creation_mode="contemporaneous",
+                    raw_pending=False,
+                    our_words=[{"speaker": "jiaming", "text": f"灯塔原话 {index}"}])
+
+    monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "qwen3e4b")
+    fake_qwen(monkeypatch, "灯塔")
+    with db.formal() as conn:
+        first = semantic.backfill_missing(conn, limit=64)
+        final = semantic.backfill_missing(conn, limit=64)
+        exhausted = semantic.backfill_missing(conn, limit=64)
+        assert (first["events_done"], first["words_done"]) == (64, 64)
+        assert (final["events_done"], final["words_done"]) == (1, 1)
+        assert (exhausted["events_done"], exhausted["words_done"]) == (0, 0)
+        assert conn.execute("SELECT COUNT(*) FROM word_embeddings WHERE model=?",
+                            (words_semantic._active_model_key(),)).fetchone()[0] == 65

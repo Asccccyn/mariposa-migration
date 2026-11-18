@@ -165,13 +165,6 @@ def test_04_yearless_date_cross_year_competition_not_unique(actors, monkeypatch)
     assert det2["candidate_ref"].startswith("memory:")
 
 
-class _FakeTextEmbedding:  # 已退役（SOL_R31：dense_ready 判据=qwen residency）
-    pass
-
-
-_FakeTextEmbedding.__name__ = "TextEmbedding"
-
-
 def test_05_insufficient_bm25_with_dense_ready_runs_dense_within_budget(actors, monkeypatch):
     _policy_on(monkeypatch)
     _hold(actors, "7月9日，我们一起去了海边", title="去海边")
@@ -183,15 +176,14 @@ def test_05_insufficient_bm25_with_dense_ready_runs_dense_within_budget(actors, 
     assert semantic.dense_ready() is True
     calls = []
 
-    def spy(conn, plan, terms, phrases, where, params, rejected, cov, degraded,
-            reindex_budget=None):
-        calls.append({"query": plan.get("semantic_query"), "budget": reindex_budget})
+    def spy(conn, plan, terms, phrases, where, params, rejected, cov, degraded):
+        calls.append({"query": plan.get("semantic_query")})
         cov["dense_event"] = "complete_within_scope"
         return []
     monkeypatch.setattr(candidate_service, "dense_tail", spy)
     data = _prepare(actors, "7月9日我们在一起了")
     assert _det(data)["outcome"] == C.UNKNOWN
-    assert len(calls) == 1 and calls[0]["budget"] == 0
+    assert len(calls) == 1
     assert data["coverage"]["tiers"]["ev_1"]["dense"]["status"] == "complete_within_scope"
 
 
@@ -210,14 +202,12 @@ def test_06_dense_not_ready_or_vectors_stale_no_cold_load(actors, monkeypatch):
     tiers = data["coverage"]["tiers"]["ev_1"]
     assert tiers["dense"]["status"] == "skipped_cold"
     assert "dense_skipped_cold" in data["coverage"]["degraded"]
-    # 向量失效：reindex_budget=0 → pending 回报 → 覆盖不完整，不把空结果当"库里没有"
+    # 向量失效：查询不补嵌 → pending 回报 → 覆盖不完整，不把空结果当"库里没有"
     qwen_embed._state.update({"model": object(), "tokenizer": object(),
-                              "model_root": qwen_embed.model_root()})
+                              "model_root": qwen_embed.model_root(), "status": "ready"})
     assert qwen_embed.is_resident() is True
 
-    def pending_dense(conn, plan, terms, phrases, where, params, rejected, cov, degraded,
-                      reindex_budget=None):
-        assert reindex_budget == 0
+    def pending_dense(conn, plan, terms, phrases, where, params, rejected, cov, degraded):
         cov["dense_event"] = "partial_vectors_pending"
         cov["dense_pending_vectors"] = 3
         return []

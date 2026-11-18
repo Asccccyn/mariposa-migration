@@ -293,15 +293,14 @@ class TestSurfaceJudge:
         assert a.checks["evidence_sufficient"] is True
 
     def test_one_partition_per_query_no_pair_questions(self):
-        """v5：每个查询方向一个分区、零 pair/distinct 出站；事实约束来自
-        完整源消息原话（两个分区共享同一原话日期约束，不造 span）。"""
+        """Each need keeps only its applicable date; no pair judging is added."""
         transport = FakeTransport(0.5)
         surface_judge.set_transport_for_tests(transport)
         sj = surface_judge.SurfaceJudge("typesafe_jev", _policy())
         source = {"message_id": "m", "revision": 1,
                   "text": "7.9结婚纪念日，也是记忆库完成", "body_hash": "b" * 64}
         plan = {"purpose": "找那两件事", "route": "event", "breadth": "related",
-                "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "结婚纪念日", "keywords": []},
+                "queries": [{"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "结婚纪念日", "keywords": [], "time_hint": "7.9"},
                             {"need_kind": "event", "need": "找到相关历史事件证据", "semantic": "记忆库完成", "keywords": []}],
                 }
         pool = [_pool_entry("memory:m1", hypotheses=["q_1", "q_2"])]
@@ -309,10 +308,9 @@ class TestSurfaceJudge:
         assert len(decision.event_groups) == 2
         assert [g.hypothesis_ids for g in decision.event_groups] == [
             ["q_1"], ["q_2"]]
-        # 原话日期约束对两个分区都成立（可追到原话，不从计划凭空生成）
-        for g in decision.event_groups:
-            assert g.constraints["dates"] == [
-                {"year": None, "month": 7, "day": 9}]
+        assert decision.event_groups[0].constraints["dates"] == [
+            {"year": None, "month": 7, "day": 9}]
+        assert decision.event_groups[1].constraints["dates"] == []
         for call in transport.calls:
             assert not any(k.startswith("hypothesis_")
                            for k in call["questions"])

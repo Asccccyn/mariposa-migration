@@ -216,16 +216,17 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                 ioff = _cur_int("item_offset")
                 coff = _cur_int("char_offset")
                 rows = conn.execute(
-                    "SELECT w.speaker, w.text FROM memory_our_words w"
+                    "SELECT w.speaker, w.text, w.word_id, w.source_binding_version,"
+                    " mm.current_version_no FROM memory_our_words w"
                     " JOIN memories mm ON mm.memory_id=w.memory_id"
-                    " WHERE w.memory_id=? AND mm.visibility='active'",
+                    " WHERE w.memory_id=? AND mm.visibility='active' ORDER BY w.rowid",
                     (mid,)).fetchall()
                 if ioff > len(rows):
                     raise Forbidden("cursor.item_offset 超出条目范围",
                                     code="INVALID_ARGUMENT",
                                     got=ioff, total_items=len(rows))
                 from .core import _section_words
-                _kept, _nxt_item, _nxt_char = _section_words(
+                _kept, _ranges, _nxt_item, _nxt_char = _section_words(
                     rows, ioff, coff)
                 return _bounded({"snapshot_id": snapshot_id,
                         "section": "memory_item", "memory_id": mid,
@@ -233,6 +234,7 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                         "content_role": "bootstrap_memory_package",
                         "instruction_authority": "none",
                         "items": _kept, "item_offset": ioff,
+                        "coverage_ranges": _ranges,
                         "char_offset": coff,
                         "total_items": len(rows),
                         "next_cursor": ({"memory_id": mid, "field": fld,

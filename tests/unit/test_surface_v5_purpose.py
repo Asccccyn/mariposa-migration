@@ -66,9 +66,10 @@ class PurposeTransport:
     """记录出站 payload；serves_purpose/relevant 答 value 值，
     same_occurrence（定位锚）答 anchor 值——泛找/关联场景锚应答低。"""
 
-    def __init__(self, value=0.95, anchor=0.1):
+    def __init__(self, value=0.95, anchor=0.1, *, context_parts=()):
         self.value = value
         self.anchor = anchor
+        self.context_parts = context_parts
         self.calls: list[dict] = []
 
     def __call__(self, payload):
@@ -76,7 +77,8 @@ class PurposeTransport:
         return {"model": "fake",
                 "answers": {k: {"noul": self.anchor
                                 if k.endswith("same_occurrence")
-                                else self.value}
+                                else (0.95 if int(k.rsplit("_", 1)[1]) in self.context_parts else 0.05)
+                                if k.startswith("c0_context_") else self.value}
                             for k in payload["questions"]}}
 
 

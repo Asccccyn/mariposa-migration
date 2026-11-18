@@ -26,10 +26,14 @@ def revalidate_card(conn, card: dict, *, rejected=frozenset(),
     if ref in rejected:
         return None, "candidate_rejected"
     if ref.startswith("source_msg:"):
-        row = conn.execute("SELECT published FROM source_messages WHERE id=?",
+        from ..retrieval.coverage import text_version
+        row = conn.execute("SELECT published, text FROM source_messages WHERE id=?",
                            (ref[len("source_msg:"):],)).fetchone()
-        return ((card, None) if row is not None and row["published"]
-                else (None, "resource_inactive_or_missing"))
+        if row is None or not row["published"]:
+            return None, "resource_inactive_or_missing"
+        if card.get("content_version") and card["content_version"] != text_version(row["text"] or ""):
+            return None, "content_version_changed"
+        return card, None
 
     mid = card.get("memory_id")
     if ref.startswith("memory:"):

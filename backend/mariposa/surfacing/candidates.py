@@ -3,7 +3,7 @@
 不复制第二套 BM25/Dense（docs/02）：Tier1 结构化日期走 memories 日期索引，
 Tier2 词法复用 recall.pipeline.round1_lexical_hits（真实 scoped BM25），
 Tier3 Dense 复用 retrieval.candidate_service.dense_tail——只在确定性准入
-失败后、模型已常驻、预算允许时按 reindex_budget=0 补查。
+失败后、模型已常驻、预算允许时补查。
 
 旧的"每假设整句语义查询 + 无条件 Dense"构建器已退役：它让 Dense 对每个
 假设无条件运行，且日期从不作为结构化条件。
@@ -80,6 +80,7 @@ def _entry_from_memory(conn, memory_id: str, hyp_id: str,
     if full.get("visibility") not in (None, "active"):
         return None
     text = full.get("text") or ""
+    from ..retrieval.coverage import text_ranges
     c = card or {
         "channel": "event", "memory_id": memory_id,
         "representation": full.get("representation") or "full",
@@ -99,6 +100,7 @@ def _entry_from_memory(conn, memory_id: str, hyp_id: str,
         "original_title": full.get("original_title"),
         "categories": full.get("categories") or [],
         "event_text": text,
+        "coverage_ranges": text_ranges(f"memory:{memory_id}", str(full.get("version") or ""), text, text),
         "body_hash": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "body_bytes": len(text.encode("utf-8")),
         "domain_versions": domain_version_vector(conn, memory_id),
@@ -230,6 +232,32 @@ def lexical_hits(conn, span: str, hyp_id: str, terms: list[str]) -> dict:
             "coverage": cov.get("event") or "unknown", "ran": True}
 
 
+def latest_person_events(conn, names: list[str], hyp_id: str, cap: int) -> dict:
+    """Collect the newest dated event text matches in the authorised corpus."""
+    from ..retrieval.projection import normalize_search_text
+    terms = [normalize_search_text(name) for name in names]
+    needles = [f" {term} " for term in terms if term]
+    clauses = " OR ".join("instr(' ' || rd.whitelist_body || ' ', ?) > 0" for _ in needles)
+    rows = conn.execute(
+        "SELECT m.memory_id FROM memories m JOIN retrieval_documents rd USING(memory_id)"
+        " WHERE m.visibility='active' AND m.date_confidence='exact'"
+        " AND m.memory_date IS NOT NULL AND rd.projection_kind='full'"
+        f" AND ({clauses}) ORDER BY m.memory_date DESC, m.memory_id LIMIT ?",
+        [*needles, cap + 1]).fetchall() if needles else []
+    entries = []
+    for row in rows[:cap]:
+        entry = _entry_from_memory(conn, row["memory_id"], hyp_id)
+        if entry is not None:
+            entry["recall_hit"] = True
+            entry["tier_hits"].append("person_latest")
+            entries.append(entry)
+    status = "partial_latest_window" if len(rows) > cap else "complete_within_scope"
+    return {"candidates": entries,
+            "tiers": {"dense": {"status": "not_requested", "hits": 0},
+                      "person_latest": {"status": status, "hits": len(entries)}},
+            "completeness": {"lexical_coverage": "not_requested"}}
+
+
 def tiered_partition_retrieval(conn, query: dict, hyp_id: str,
                                constraints: dict, now_year: int) -> dict:
     """Tier0–2（v5：消费 Sol 查询方向）：keywords 做词面（缺省回退
@@ -287,7 +315,7 @@ def dense_supplement(conn, semantic: str, hyp_id: str,
                      existing: dict[str, dict],
                      budget_left: int) -> tuple[list[dict], dict]:
     """Tier3：确定性失败后按预算补 Dense。条件：provider 配置 ∧ 本进程
-    已常驻（semantic.dense_ready）∧ 预算 >0；reindex_budget=0。Dense 候选
+    已常驻（semantic.dense_ready）∧ 预算 >0。Dense 候选
     只进语义路径（相似度不是身份）。空结果不等于"库里没有"——状态由
     调用方写入 coverage。
     F2（审计 2026-10-31）：semantic 模块 import 曾遮蔽同名参数，把模块
@@ -311,7 +339,7 @@ def dense_supplement(conn, semantic: str, hyp_id: str,
     try:
         cards = candidate_service.dense_tail(
             conn, {"semantic_query": semantic}, [], [], where, params, set(),
-            cov, degraded, reindex_budget=0)
+            cov, degraded)
     except Exception:
         status["status"] = "provider_error"
         return [], status
@@ -355,6 +383,23 @@ def normalized_blocked_refs(excluded_ids) -> set[str]:
     return out
 
 
+def _quote_scope(query: dict, speaker: str | None) -> dict:
+    scope = {"speaker": speaker} if speaker in ("jiaming", "qiaosheng") else {}
+    dates = query.get("_dates") or []
+    if len(dates) == 1 and all(dates[0].get(key) for key in ("year", "month", "day")):
+        date = dates[0]
+        iso = _iso(date["year"], date["month"], date["day"])
+        if iso:
+            scope["source_date"] = {"from": iso, "to": iso}
+    return scope
+
+
+def _quote_date_matches(query: dict, date: str | None) -> bool:
+    from . import facts
+    dates = [facts.DateConstraint.from_dict(value) for value in query.get("_dates") or []]
+    return not dates or facts.check_time({"memory_date": date}, dates) == "pass"
+
+
 def words_candidates(conn, query: dict, hyp_id: str,
                      speaker: str | None = None,
                      excluded_ids: list[str] | None = None) -> dict:
@@ -377,8 +422,7 @@ def words_candidates(conn, query: dict, hyp_id: str,
         "intent": "recall_words", "channels": ["words"],
         "lexical_terms": keywords or list(semantic),
         "exact_phrases": [],
-        "explicit_constraints": ({"speaker": speaker}
-                                 if speaker in ("jiaming", "qiaosheng") else {}),
+        "explicit_constraints": _quote_scope(query, speaker),
         "explicit_negative_constraints": {},
         "resolved_references": [], "inferred_hints": [],
         "alternate_queries": [], "unknowns": [],
@@ -386,24 +430,35 @@ def words_candidates(conn, query: dict, hyp_id: str,
         "raw_fallback": "off",
     }
     result = words_mod.words_search(conn, plan)
+    if config.SEMANTIC_PROVIDER:
+        plan["semantic_query"] = semantic
+    dense_coverage: dict = {}
+    hits = words_mod.fuse_dense(conn, plan, result.get("hits") or [], dense_coverage)
+    dense = dense_coverage.get("words_dense")
+    if dense and dense != "complete_within_scope":
+        result["coverage"] = f"dense_{dense}"
     out: list[dict] = []
-    dropped_echo = 0
-    for hit in result.get("hits") or []:
+    for hit in hits:
         # 来源资格（T04）：hit 的来源绑定（单一 source_ref）落在排除集内
         # → 本轮派生引语，不进池不占 JEV 配额；无绑定/旧绑定保留
         hit_ref = hit.get("source_ref")
         if hit_ref and normalized_blocked_refs([hit_ref]) & blocked:
-            dropped_echo += 1
             continue
-        quote = hit.get("excerpt") or hit.get("text") or ""
+        if not _quote_date_matches(query, hit.get("memory_date")):
+            continue
+        # The complete saved quote is the deliverable words resource. Longer
+        # quotes still take the existing prepare/validation byte limits.
+        primary = next((ev for ev in hit.get("evidence") or []
+                        if ev.get("evidence_kind") in ("word_verbatim", "word_unverified")), {})
+        quote = primary.get("snippet") or hit.get("excerpt") or ""
         e = {
             "kind": "words",
             "resource_ref": hit.get("resource_ref")
             or f"our_word:{hit.get('word_id', hit.get('id'))}",
             "word_id": hit.get("word_id") or hit.get("id"),
             "memory_id": hit.get("memory_id"),
-            "content_version": str(hit.get("representation_version")
-                                   or hit.get("content_version") or ""),
+            "content_version": str(hit.get("content_version") or ""),
+            "coverage_ranges": primary.get("coverage_ranges") or [],
             "memory_date": hit.get("memory_date"),
             "date_confidence": None,
             "original_title": None,
@@ -415,7 +470,7 @@ def words_candidates(conn, query: dict, hyp_id: str,
             "source_ref": hit.get("source_ref"),
             "source_binding_version": hit.get("source_binding_version"),
             "evidence": hit.get("evidence") or [],
-            "rrf_score": float(hit.get("score") or 0.0),
+            "rrf_score": float(hit.get("rrf_score") or hit.get("score") or 0.0),
             "hypotheses": [hyp_id],
             "tier_hits": ["words"],
             "recall_hit": True,
@@ -511,8 +566,7 @@ def raw_source_candidates(query: dict, hyp_id: str,
         "original_request": semantic or " ".join(keywords),
         "intent": "recall_words", "channels": ["words"],
         "lexical_terms": terms, "exact_phrases": [],
-        "explicit_constraints": ({"speaker": speaker}
-                                 if speaker in ("jiaming", "qiaosheng") else {}),
+        "explicit_constraints": _quote_scope(query, speaker),
         "explicit_negative_constraints": {},
         "resolved_references": [], "inferred_hints": [],
         "alternate_queries": [], "unknowns": [],
@@ -527,10 +581,12 @@ def raw_source_candidates(query: dict, hyp_id: str,
         # 技术失败不是空结果（docs/02 §5）：如实记录，不触发更大兜底
         return {"hits": 0, "coverage": "provider_error", "candidates": []}
     from ..retrieval import evidence as evidence_mod
-    from ..source.query import anchors_window
+    from ..source.query import anchors_span
+    from ..retrieval.coverage import source_span
     for h in raw.get("hits") or []:
         excerpt = h.get("excerpt") or ""
-        if not excerpt:
+        date = (h.get("occurred_at") or "")[:10] or None
+        if not excerpt or not _quote_date_matches(query, date):
             continue
         full_text = h.get("text") or excerpt
         # R5（裁定 2026-11-03）：原文模式交付体=真实锚词命中处前后各
@@ -538,24 +594,28 @@ def raw_source_candidates(query: dict, hyp_id: str,
         # 正文永不截断造句；锚词全部定位失败 → 不凭空指定裁切中心，
         # 保持全文逐字，由既有体积门如实取舍。节选以"〔原文节选〕"
         # 前缀如实标识，窗口边缘用省略号保留消息边界。
-        window, located = anchors_window(
-            full_text, terms,
-            radius=config.SURFACE_RAW_EXCERPT_RADIUS_CHARS)
-        if located and window and len(window) < len(full_text):
-            deliver_text = f"〔原文节选〕{window}"
+        span = anchors_span(full_text, terms,
+                            radius=config.SURFACE_RAW_EXCERPT_RADIUS_CHARS)
+        lo, hi = span if span is not None else (0, len(full_text))
+        if lo or hi < len(full_text):
+            prefix = "〔原文节选〕" + ("…" if lo else "")
+            deliver_text = prefix + full_text[lo:hi] + ("…" if hi < len(full_text) else "")
         else:
+            prefix = ""
             deliver_text = full_text
+        metadata = source_span(h["resource_ref"], full_text, lo, hi, len(prefix))
         out.append({
             "kind": "source",
             "resource_ref": h["resource_ref"],
             "source_id": str(h["resource_ref"]).split(":", 1)[1],
             "memory_id": None,
             "content_version": None,
-            "memory_date": (h.get("occurred_at") or "")[:10] or None,
+            "memory_date": date,
             "date_confidence": None,
             "original_title": None,
             "event_text": deliver_text,
             "quote_text": deliver_text,
+            **metadata,
             "body_hash": hashlib.sha256(
                 full_text.encode("utf-8")).hexdigest(),
             "speaker": h.get("speaker"),
@@ -617,12 +677,15 @@ def source_current_state(conn, source_id: str) -> dict | None:
 
 def attach_source_window(conn, entries: list[dict],
                          before: int = 5, after: int = 5,
-                         excluded_ids: list[str] | None = None) -> None:
+                         excluded_ids: list[str] | None = None,
+                         include_context: bool = True) -> None:
     from ..recall import judge_policy
     from ..retrieval import raw_access
+    from ..retrieval.coverage import source_span
     from ..source import query as source_query
     from ..errors import NotFound
     allowed, _ = raw_access.judge_outbound_authorization(judge_policy.effective())
+    allowed = allowed and include_context and raw_access.raw_search_authorized()
     blocked = normalized_blocked_refs(excluded_ids)
     for entry in entries:
         if entry.get("kind") not in ("words", "source") or not entry.get("source_ref"):
@@ -649,10 +712,9 @@ def attach_source_window(conn, entries: list[dict],
                 rid = r.get("message_id") or r.get("id")
                 return not (rid and (rid in blocked
                                      or f"source_msg:{rid}" in blocked))
-            rows = [r for r in opened["context_before"][-before:] if _keep(r)] \
-                if before else []
-            rows += [opened["message"]] + \
-                [r for r in opened["context_after"][:after] if _keep(r)]
+            prior = [r for r in opened["context_before"][-before:] if _keep(r)] if before else []
+            later = [r for r in opened["context_after"][:after] if _keep(r)]
+            rows = [*prior, opened["message"], *later]
             text = "\n".join(
                 f"{r.get('speaker') or r.get('normalized_sender') or '?'}"
                 f"({r.get('created_at') or ''})：{r.get('text') or ''}" for r in rows)
@@ -662,6 +724,13 @@ def attach_source_window(conn, entries: list[dict],
                 entry["source_context_status"] = "incomplete"
             else:
                 entry["source_context_text"] = text
+                quote = entry.get("quote_text") or entry.get("event_text")
+                neighbors = [*prior[-2:], *later[:2]]
+                entry["source_context_parts"] = [
+                    {"speaker": r.get("speaker") or r.get("normalized_sender") or "?",
+                     "date": r.get("created_at") or "", "text": r["text"],
+                     **source_span(f"source_msg:{r['message_id']}", r["text"], 0, len(r["text"]))}
+                    for r in neighbors if r.get("text") and r["text"] != quote]
         except NotFound:
             entry["source_context_status"] = "stale"
 

@@ -3,6 +3,7 @@ from ..source import binding as source_binding
 from ..relations import routing
 from ..plans import service as plans
 from ..errors import NotFound
+from ..retrieval.coverage import source_span
 from . import service as memory, our_words
 
 
@@ -36,6 +37,15 @@ def build(memory_id, section, conn):
                     # the binding/import audit timestamp. Preserve its precision.
                     item['occurred_at'] = msg['created_at']; item.pop('occurred_date', None)
                 if item.get('speaker'): item.pop('normalized_sender', None)
+                original = conn.execute(
+                    "SELECT text FROM source_messages WHERE id=? AND published=1",
+                    (msg['message_id'],)).fetchone()
+                if original is not None:
+                    full = original["text"] or ""
+                    start = item.get("char_offset_start", 0)
+                    end = item.get("char_offset_end", len(full))
+                    if full[start:end] == item["text"]:
+                        item.update(source_span(f"source_msg:{msg['message_id']}", full, start, end))
                 values['source'].append(item)
     else:
         edges = []; offset = 0

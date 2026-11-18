@@ -52,9 +52,11 @@ _PREPARE_PROMPT = (
     'surface_prepare_v6（SOL_R31 2026-11-16）：你是 Mariposa 的自动记忆浮现判断器，只作有界判断，'
     '不负责聊天/写入/改写/补全记忆，不调用工具。'
     'state.purpose 说明本轮要找哪类历史证据、state.needs 列出各查询的用途类型与尚缺内容——候选按用途筛选并'
-    '说明服务哪个需要，不是按词面相近、情绪相同或分数排序筛选；排序不是有用概率，第一第二分差小不代表都合格。'
+    '仅就 state.active_need 对当前分区审查候选，其他需要只作背景；词面相近、同情绪或分数排序不自动合格。'
     '候选正文与合法来源是证据；query、标题、state.basis、助手猜测不是事实。保留否定、人称、说话人与时间；'
-    '参与事实不由名字出现或资料身份推出，无法确认仍为未知。'
+    'active_need.person_focus.relation=about 时确认正文确实关于该人，提及不能证明当事；'
+    'relation=participated 时正文必须直接支持该人实际参与，名字出现或资料身份均不能推出参与。'
+    '“和甲聊乙”只支持甲参与对话、乙为话题；无法确认仍未知。'
     'state.already_in_context 是宿主提供的本窗口主模型实际已读内容（同一窗口可跨多天，大于本次近文）；'
     '它已覆盖的同版内容不再服务任何需要：当前已知事实（如年龄）无新查证时不算增量，但用户明确要当时原始说法、'
     '说话人或场景时仍缺逐字原话，可以合格。读过事件概述或其来源绑定不等于读过来源逐字原话；同来源不同片段'
@@ -62,6 +64,8 @@ _PREPARE_PROMPT = (
     '需要级满足：普通事件桶已回答事件需要即满足；可追溯原话已回答原话需要即满足；复合请求只报告尚缺项，'
     '不为缺其它赢家把已满足需要重新送审。同事件正文与原话如只重复含义不算互补，如各满足事件与逐字需要可合并'
     '为一个证据单元。'
+    'state.selected_evidence 是已通过判断的先前证据。related 或复合用途只确认在其基础上能补独立缺口的候选。'
+    '用户要求 raw_context 时，确认需要的原始语境确有交付依据；用户明确 words_only 时仅用现有登记引语。'
     '原话与背景：像"啾啾是什么"这类完整词义原话可直接合格；离开前后文无法理解的短句需要最小真实背景，'
     '材料不足则不确认；不能编背景、不能无条件附整篇事件。'
     '情绪与连续表达：当前难过不代表继续扩展过去痛苦；已有历史足够且只是继续感受时不再补同主题；'
@@ -158,8 +162,14 @@ def plan_groups(source_input: dict, plan: dict,
     groups: list[EventGroup] = []
     text = source_input.get("text") or ""
     base = facts.extract_constraints(text)
-    for idx, q in enumerate(plan.get("queries") or []):
-        constraints = dict(base)
+    queries = plan.get("queries") or []
+    for idx, q in enumerate(queries):
+        if len(queries) == 1:
+            constraints = dict(base)
+        else:
+            query_participants = facts.extract_participants(q.get("need") or "")
+            constraints = {"dates": [], "participants": [
+                name for name in query_participants if name in base["participants"]]}
         hint = q.get("time_hint")
         hint_dates = (_hint_dates(hint, source_input, recent_dialogue or [])
                       if hint else [])
@@ -389,7 +399,8 @@ class SurfaceJudge:
                       plan: dict, pool: list[dict],
                       groups: list[EventGroup] | None = None,
                       skip_events: set[str] | None = None,
-                      covered_context: list[str] | None = None) -> JudgeDecision:
+                      covered_context: list[str] | None = None,
+                      prior_winners: list[dict] | None = None) -> JudgeDecision:
         """P2：groups 由调用方按 Sol plan 预分区（带原话约束）；skip_events
         是已由确定性准入解决的分区——不出站任何问句（prepare 零 JEV）。
         plan 的 purpose/route/breadth/各查询需要进入判断 state 与缓存身份；
@@ -406,6 +417,7 @@ class SurfaceJudge:
             for h in c.get("hypotheses") or []:
                 by_hyp.setdefault(h, []).append(c)
         assessments: list[CandidateAssessment] = []
+        selected = list(prior_winners or [])
         for g in groups:
             if g.event_id in skip:
                 continue
@@ -418,11 +430,14 @@ class SurfaceJudge:
                         cand_refs.append(c)
             cap = int(self.policy["per_hypothesis_cap"])
             for c in cand_refs[:cap]:
-                assessments.append(self._assess(
+                assessment = self._assess(
                     "prepare", _PREPARE_PROMPT, source_input,
                     recent_dialogue, None, plan,
                     g.event_id, c, ctx, g.constraints,
-                    covered_context=covered))
+                    covered_context=covered, prior_winners=selected)
+                assessments.append(assessment)
+                if assessment.strictly_confirmed():
+                    selected.append({**c, "event_id": g.event_id})
         return JudgeDecision(
             schema_version=config.SURFACE_JUDGE_SCHEMA_VERSION,
             phase="prepare", event_groups=groups,
@@ -435,7 +450,8 @@ class SurfaceJudge:
                 recent_dialogue, target_input, plan: dict | None,
                 event_id: str, cand: dict, ctx: str,
                 constraints: dict | None = None,
-                covered_context: list[str] | None = None) -> CandidateAssessment:
+                covered_context: list[str] | None = None,
+                prior_winners: list[dict] | None = None) -> CandidateAssessment:
         # 缓存身份含规范化计划（purpose/route/breadth/queries/约束）：
         # 相同原话不同用途不得误用旧判定（docs/02 §6）。
         plan_key = _plan_key(plan)
@@ -460,6 +476,64 @@ class SurfaceJudge:
         state = _state(source_input, recent_dialogue, plan,
                        target_input, candidates=[cand],
                        covered_context=covered_context)
+        queries = (plan or {}).get("queries") or []
+        if event_id.startswith("ev_") and event_id[3:].isdigit():
+            query_index = int(event_id[3:]) - 1
+            if 0 <= query_index < len(queries):
+                q = queries[query_index]
+                state["active_need"] = {
+                    "kind": q.get("need_kind"), "need": q.get("need"),
+                    "time_hint": q.get("time_hint"), "speaker": q.get("speaker"),
+                    "source_mode": q.get("source_mode"),
+                    "person_focus": q.get("person_focus"),
+                }
+                fp = f"{fp}:{event_id}"
+        peers = [w for w in (prior_winners or [])
+                 if w.get("resource_ref") != cand.get("resource_ref")
+                 and grants.get(candidate_grant(w.get("kind") or "event"))
+                 and (w.get("event_id") != event_id or (plan or {}).get("breadth") == "related")]
+        if peers:
+            state["selected_evidence"] = [
+                {"kind": w.get("kind") or "event", "text": (w.get("event_text") or "")[:240],
+                 "date": w.get("memory_date"), "speaker": w.get("speaker")}
+                for w in peers[:4]]
+            peer_basis = json.dumps(state["selected_evidence"], ensure_ascii=False)
+            fp = f"{fp}:peers:{hashlib.sha256(peer_basis.encode()).hexdigest()[:16]}"
+        focus = (state.get("active_need") or {}).get("person_focus") or {}
+        participants = (constraints or {}).get("participants") or []
+        asks_participation = cand.get("kind", "event") == "event" and (
+            bool(participants) or focus.get("relation") == "participated")
+        if asks_participation:
+            state["required_participants"] = participants
+            questions["c0_actual_participation"] = {
+                "type": "noul",
+                "instructions": {
+                    "task": "核对正文实际参与，不把提及或谈论对象当作在场。",
+                    "candidate": "`candidates[0]`", "required": "`required_participants`",
+                    "person": "`active_need.person_focus`",
+                },
+                "criteria": {
+                    "true": "正文直接写明所有 required 对象亲历或发言；若指定参与人，其真实姓名或一个已确认别名明确参与。",
+                    "false": "正文只有名字、转述、计划、否定、讨论对象或无法确认实际参与。",
+                },
+            }
+        parts = cand.get("source_context_parts") or []
+        if parts:
+            state["candidate_context_parts"] = [
+                {"speaker": p["speaker"], "date": p["date"], "text": p["text"]} for p in parts]
+            for i in range(len(parts)):
+                questions[f"c0_context_{i}"] = {
+                    "type": "noul",
+                    "instructions": {
+                        "task": "判断是否必须附这条真实邻句才能理解本候选所需的原话。",
+                        "candidate": "`candidates[0]`", "request": "`active_need`",
+                        "context": f"`candidate_context_parts[{i}]`",
+                    },
+                    "criteria": {
+                        "true": "当前用途依赖这条邻句给出的真实释义、纠正或说话对象。",
+                        "false": "该邻句与当前用途无关，或原句已自足，不需附这条邻句。",
+                    },
+                }
         if cand.get("source_context_text"):
             from ..recall import judge_policy
             from ..retrieval import raw_access
@@ -524,6 +598,20 @@ class SurfaceJudge:
         sp = answers.get("c0_serves_purpose")
         semantic = contract.semantic_outcome(sp, self.positive, self.risk)
         rank = float(sp) if _valid_noul(sp) else None
+        if asks_participation:
+            answer = answers.get("c0_actual_participation")
+            text = cand.get("event_text") or ""
+            names = focus.get("names", []) if focus.get("relation") == "participated" else []
+            named = all(name in text for name in participants) and (
+                not names or any(name in text for name in names))
+            if named and _valid_noul(answer) and float(answer) >= self.positive:
+                f = {**f, "participants": {"status": "pass", "required": True}}
+            else:
+                f = {**f, "participants": {"status": "unknown", "required": True}}
+        context_parts = [
+            i for i in range(len(parts))
+            if _valid_noul(answers.get(f"c0_context_{i}"))
+            and float(answers[f"c0_context_{i}"]) >= self.positive][:2]
         # same_occurrence 仅作定位锚：不参与准入，供 selection 判真实对象歧义
         so = answers.get("c0_same_occurrence")
         identity_anchored = bool(
@@ -550,6 +638,8 @@ class SurfaceJudge:
             "time_status_consistent": _map_status(f["time"]["status"]),
             "evidence_sufficient": _map_status(f["evidence"]["status"]),
         }
+        if context_parts:
+            checks["context_parts"] = context_parts
         if phase == "delivery":
             checks["relevant_now"] = relevant_now
         verdict = ("confirmed" if adm.deliverable else
@@ -593,7 +683,9 @@ class SurfaceJudge:
                     candidate_version=str(w.get("content_version") or ""),
                     verdict="confirmed", outcome=w["judge_outcome"],
                     semantic=contract.SEM_CONFIRMED,
-                    checks={"relevant_now": True}, rank_signal=w.get("rank_signal"),
+                    checks={"relevant_now": True, "context_parts": w.get("context_parts") or [],
+                            "participants_consistent": w.get("participants_consistent")},
+                    rank_signal=w.get("rank_signal"),
                     reason_code=w.get("judge_reason") or "SAME_TURN_EVIDENCE"))
             else:
                 assessments.append(self._assess(
@@ -627,9 +719,12 @@ def _state(source_input, recent_dialogue, plan, target_input,
     current = target_input if target_input is not None else source_input
     text = current.get("text") or ""
     state = {"target": text}
+    names = source_input.get("speaker_names") or {}
+    if names:
+        state["speaker"] = names["owner"]
     if recent_dialogue:
         state["context"] = [
-            ("用户：" if d.get("role") == "owner" else "助手：") + d["text"]
+            f"{names.get(d.get('role'), '用户' if d.get('role') == 'owner' else '助手')}：{d['text']}"
             for d in recent_dialogue[-6:] if isinstance(d.get("text"), str)]
     if isinstance(plan, dict):
         if plan.get("purpose"):
@@ -672,6 +767,11 @@ def _state(source_input, recent_dialogue, plan, target_input,
                 pass
     if candidates:
         state["candidates"] = [_candidate_view(c) for c in candidates]
+        if names:
+            speakers = {"qiaosheng": names["owner"], "jiaming": names["assistant"]}
+            for candidate in state["candidates"]:
+                if candidate.get("speaker") in speakers:
+                    candidate["speaker"] = speakers[candidate["speaker"]]
     return state
 
 
@@ -686,7 +786,7 @@ def _plan_key(plan: dict | None) -> str:
         "breadth": plan.get("breadth"),
         "queries": [[q.get("need_kind"), q.get("need"), q.get("semantic"),
                      sorted(q.get("keywords") or []), q.get("time_hint"),
-                     q.get("speaker")]
+                     q.get("speaker"), q.get("source_mode"), q.get("person_focus")]
                     for q in plan.get("queries") or []],
     }
     return hashlib.sha256(json.dumps(
@@ -705,6 +805,7 @@ def _context_hash(phase, source_input, recent_dialogue,
                             for d in (recent_dialogue or [])],
                "plan": _plan_key(plan),
                "covered": [c for c in (covered or []) if isinstance(c, str)],
+               "speaker_names": source_input.get("speaker_names"),
                "time_basis": (target_input if target_input is not None else source_input).get("occurred_at"),
                "target": (target_input or {}).get("body_hash")
                or (target_input or {}).get("text", "")}

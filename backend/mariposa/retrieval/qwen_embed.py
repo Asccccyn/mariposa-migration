@@ -26,23 +26,15 @@ INSTRUCT = ("Given a web search query, retrieve relevant passages "
 
 #: 进程内单实例状态（LOCK 互斥；status 只读不触发加载）
 _state = {"model": None, "tokenizer": None, "model_root": None,
-          "status": "idle", "error": None}
+          "status": "idle"}
 _LOCK = threading.RLock()
 
 
 def status() -> str:
-    """只读就绪状态：idle / loading / ready / failed（不触发加载）。"""
-    with _LOCK:
-        if _state["model"] is not None and _state["status"] != "failed":
-            # 已加载且目录一致才是 ready；目录变化视为未就绪
-            if _state["model_root"] == model_root():
-                return "ready"
-        return _state["status"]
-
-
-def last_error() -> str | None:
-    with _LOCK:
-        return _state["error"]
+    """Ready means this process has completed the local vector probe."""
+    if _state["status"] == "ready" and _state["model_root"] != model_root():
+        return "idle"
+    return _state["status"]
 
 
 def is_resident() -> bool:
@@ -70,57 +62,29 @@ def available() -> bool:
 
 
 def _load():
-    # RLock：_encode 嵌套调用安全；真正加载只发生一次，重复调用直接返回
     with _LOCK:
-        if (_state["model"] is not None
-                and _state["model_root"] == model_root()
-                and _state["status"] != "failed"):
+        if is_resident():
             return
+        root = model_root()
         _state["status"] = "loading"
-        _state["error"] = None
         try:
-            import mlx.core as mx
+            import numpy as np
             from mlx_lm import load
-            model, tokenizer = load(model_root())
+            model, tokenizer = load(root)
             model.eval()
-            _state["model"] = model
-            _state["tokenizer"] = tokenizer
-            _state["model_root"] = model_root()
-            _state["status"] = "ready"
-        except BaseException as exc:  # 含 KeyboardInterrupt：不留半载状态
-            _state["model"] = None
-            _state["tokenizer"] = None
-            _state["model_root"] = None
-            _state["status"] = "failed"
-            _state["error"] = f"{type(exc).__name__}: {exc}"[:200]
+            arr = np.asarray(_encode_loaded(["就绪探测"], model, tokenizer)[0])
+            if (arr.shape != (DIM,) or not bool(np.isfinite(arr).all())
+                    or not float(np.abs(arr).max()) > 0.0):
+                raise RuntimeError("qwen warmup vector invalid")
+            _state.update(model=model, tokenizer=tokenizer, model_root=root, status="ready")
+        except BaseException:
+            _state.update(model=None, tokenizer=None, model_root=None, status="failed")
             raise
 
 
 def warmup() -> dict:
-    """真实就绪校验（D03）：加载后消费一条极小无私人信息的合成文本，
-    核对非空/有限/维度。只下载、只建 generator、CLI 加载后退出都不算。"""
-    import numpy as np
     _load()
-    vec = embed(["就绪探测"])
-    arr = vec[0]
-    ok = (arr.shape == (DIM,)
-          and bool(np.isfinite(arr).all())
-          and float(np.abs(arr).max()) > 0.0)
-    if not ok:
-        raise RuntimeError("qwen warmup vector invalid")
     return {"status": "ready", "dim": DIM}
-
-
-def wait_ready(timeout_s: float = 0.0) -> bool:
-    """只读等待（不触发加载）：另一线程预热期间的状态同步。"""
-    import time
-    deadline = time.monotonic() + max(0.0, timeout_s)
-    while True:
-        if status() in ("ready", "failed", "idle"):
-            return status() == "ready"
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.2)
 
 
 def _last_token_pool(hidden, attention_mask):
@@ -132,11 +96,8 @@ def _last_token_pool(hidden, attention_mask):
     return hidden[mx.arange(rows), idx]
 
 
-def _encode(texts: list[str]) -> "list":
+def _encode_loaded(texts: list[str], model, tok) -> list:
     import mlx.core as mx
-    _load()
-    tok = _state["tokenizer"]
-    model = _state["model"]
     out = []
     for i in range(0, len(texts), BATCH):
         batch = [t if t.strip() else " " for t in texts[i:i + BATCH]]
@@ -159,12 +120,15 @@ def _encode(texts: list[str]) -> "list":
 def embed(texts: list[str]):
     """文档/语料侧编码（不加 instruct）。返回 mlx 数组列表。"""
     import numpy as np
-    return [np.asarray(v, dtype=np.float32) for v in _encode(texts)]
+    _load()
+    return [np.asarray(v, dtype=np.float32) for v in _encode_loaded(texts, _state["model"], _state["tokenizer"])]
 
 
 def embed_query(query: str):
     """查询侧编码（官方 instruct 模板）。"""
     import numpy as np
+    if not is_resident():
+        raise RuntimeError("qwen not ready")
     q = f"Instruct: {INSTRUCT}\nQuery: {query}"
-    return [np.asarray(v, dtype=np.float32) for v in _encode([q])][0]
+    return np.asarray(_encode_loaded([q], _state["model"], _state["tokenizer"])[0], dtype=np.float32)
 

@@ -100,7 +100,7 @@ class TestSearchDenseNoUnjudgedBody:
                             fake_semantic_search)
         from mariposa import config as cfg
         old = cfg.SEMANTIC_PROVIDER
-        cfg.SEMANTIC_PROVIDER = "local_bge_zh"  # 本地 provider 形态
+        cfg.SEMANTIC_PROVIDER = "qwen3e4b"
         try:
             with db.formal() as conn:
                 out = search_mod.search(conn, "完全不匹配的关键词xyz")

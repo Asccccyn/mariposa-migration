@@ -51,10 +51,6 @@ def _provider_active() -> bool:
 WORDS_COSINE_THRESHOLD = float(
     __import__("os").environ.get("MARIPOSA_WORDS_SEMANTIC_THRESHOLD",
                                  "0.51"))
-# SOL_R31/D3：查询路径零隐式补嵌（与 semantic.REINDEX_BUDGET 同步）；
-# words 向量写入归显式索引维护（semantic.backfill_missing / warmup）。
-WORDS_REINDEX_BUDGET = int(
-    __import__("os").environ.get("MARIPOSA_WORDS_REINDEX_BUDGET", "0"))
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -143,7 +139,6 @@ def words_semantic_search(conn, query: str, limit: int = 20,
     if not rows:
         return {"hits": [], "pending_vectors": 0,
                 "provider_active": True}
-    budget = WORDS_REINDEX_BUDGET
     pending = 0
     for r in rows:
         fp = _word_fingerprint(r["text"], r["speaker"],
@@ -154,13 +149,7 @@ def words_semantic_search(conn, query: str, limit: int = 20,
             " AND word_fingerprint=?",
             (r["word_id"], _active_model_key(), fp)).fetchone()
         if not valid:
-            if budget > 0:
-                reindex_word(conn, r["word_id"], r["text"], r["speaker"],
-                             r["source_ref"],
-                             r["current_version_no"])
-                budget -= 1
-            else:
-                pending += 1
+            pending += 1
     import numpy as np
     qvec = _embed_query(query)
     scored = []

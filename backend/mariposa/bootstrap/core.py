@@ -201,68 +201,46 @@ def _section_body(item: dict, memory_id: str, field: str,
 
 
 def _section_words(rows, start_item: int = 0, start_char: int = 0):
-    """our_words 装页（RRA-006 三次回访 A+B 批）。
-
-    出站形状=**说话人分组**：`[{"speaker": s, "texts": [t1, t2, ...]},
-    ...]`——连续同 speaker 行归一组，speaker/键名/括号开销按组摊销
-    （单字条 ~34B→~4-6B；她 2026-10-10 批的 JSON 瘦身）。**游标坐标
-    系不变**：item_offset=展平行索引、char_offset=条内码点偏移——
-    消费端按序展平（组序+组内序）即与旧逐条形状逐字等价。计量=分组
-    后真实序列化字节（A 批口径：含结构开销）。单条超宽仍按字节折半
-    分片，chunk 作为组内一个字符串，续取链语义不变。返回 (groups,
-    next_item, next_char)：next_item=None=全部装完。"""
-    import json as _json
+    """Page grouped words and their exact ranges using the existing cursor."""
+    import json
     groups: list[dict] = []
-    used = 0
-    i = start_item
-    char_off = start_char
+    ranges: list[dict] = []
+    used = metadata_bytes = 0
+    index, offset = start_item, start_char
 
-    def _tbytes(t: str) -> int:
-        return len(_json.dumps(t, ensure_ascii=False)
-                   .encode("utf-8")) + 1  # +数组逗号
+    def size(value) -> int:
+        return len(json.dumps(value, ensure_ascii=False).encode("utf-8")) + 2
 
-    def _gbytes(speaker: str) -> int:
-        return len(_json.dumps({"speaker": speaker, "texts": []},
-                               ensure_ascii=False).encode("utf-8")) + 2
-
-    # 越过已耗尽的条目起点（char_off 抵达条尾 → 下一条）
-    while i < len(rows) and char_off >= len(rows[i]["text"] or ""):
-        i += 1
-        char_off = 0
-    while i < len(rows):
-        speaker = rows[i]["speaker"]
-        text = rows[i]["text"] or ""
-        remain = text[char_off:]
-        w = _byte_width(remain)
-        cur = groups[-1] if groups and groups[-1]["speaker"] == speaker \
-            else None
-        if len(remain) > w:
-            # 单条超宽 → 本页以该 chunk 收尾（页终止，同 A 批语义）
-            need = _tbytes(remain[:w]) + (_gbytes(speaker)
-                                          if cur is None else 0)
-            if groups and used + need > BOOT_MEMITEM_SECTION_BYTES:
-                return groups, i, char_off
-            if cur is None:
-                groups.append({"speaker": speaker,
-                               "texts": [remain[:w]]})
-                used += _gbytes(speaker)
-            else:
-                cur["texts"].append(remain[:w])
-            used += _tbytes(remain[:w])
-            return groups, i, char_off + w
-        need = _tbytes(remain) + (_gbytes(speaker)
-                                  if cur is None else 0)
-        if groups and used + need > BOOT_MEMITEM_SECTION_BYTES:
-            return groups, i, char_off
-        if cur is None:
-            groups.append({"speaker": speaker, "texts": [remain]})
-            used += _gbytes(speaker)
-        else:
-            cur["texts"].append(remain)
-        used += _tbytes(remain)
-        i += 1
-        char_off = 0
-    return groups, None, 0
+    while index < len(rows):
+        row = rows[index]
+        text = row["text"] or ""
+        if offset >= len(text):
+            index += 1
+            offset = 0
+            continue
+        speaker = row["speaker"]
+        remain = text[offset:]
+        part = remain[:_byte_width(remain)]
+        coverage = {"resource_ref": f"our_word:{row['word_id']}",
+                    "content_version": f"{row['current_version_no']}:{row['source_binding_version'] or 0}",
+                    "start_char": offset, "end_char": offset + len(part)}
+        new_group = not groups or groups[-1]["speaker"] != speaker
+        need = size(part) + (size({"speaker": speaker, "texts": []}) if new_group else 0)
+        range_need = size(coverage)
+        if groups and (used + need > BOOT_MEMITEM_SECTION_BYTES
+                       or metadata_bytes + range_need > 2 * BOOT_MEMITEM_SECTION_BYTES):
+            return groups, ranges, index, offset
+        if new_group:
+            groups.append({"speaker": speaker, "texts": []})
+        groups[-1]["texts"].append(part)
+        ranges.append(coverage)
+        used += need
+        metadata_bytes += range_need
+        if len(part) < len(remain):
+            return groups, ranges, index, offset + len(part)
+        index += 1
+        offset = 0
+    return groups, ranges, None, 0
 
 
 def _pack_memory_rows(conn, rows, profile: str = "claude_chat"):
@@ -339,17 +317,19 @@ def _memory_slim(conn, memory_id: str,
             if _body:
                 _section_body(item, memory_id, "event_text", _body)
         _words = conn.execute(
-            "SELECT w.speaker, w.text FROM memory_our_words w"
+            "SELECT w.speaker, w.text, w.word_id, w.source_binding_version,"
+            " mm.current_version_no FROM memory_our_words w"
             " JOIN memories mm ON mm.memory_id=w.memory_id"
-            " WHERE w.memory_id=? AND mm.visibility='active'",
+            " WHERE w.memory_id=? AND mm.visibility='active' ORDER BY w.rowid",
             (memory_id,)).fetchall()
         if _words:
             # RRA-006（三次回访 A+B 批）：话语按**分组形状**分节——
             # [{"speaker": s, "texts": [...]}] 连续同说话人一组（JSON
             # 瘦身：结构开销按组摊销）；单条超宽按字节折半分片；续取
             # section=memory_item，游标坐标系不变（展平行索引+条内偏移）
-            _kept, _nxt_i, _nxt_c = _section_words(_words)
+            _kept, _ranges, _nxt_i, _nxt_c = _section_words(_words)
             item["our_words"] = _kept
+            item["our_words_coverage"] = _ranges
             if _nxt_i is not None:
                 item["our_words_truncated"] = True
                 item["our_words_total_items"] = len(_words)

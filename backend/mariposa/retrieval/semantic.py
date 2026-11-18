@@ -47,11 +47,6 @@ def _active_model_dim() -> int:
 
 def _active_model_key() -> str:
     return f"{_active_model_name()}|{CORPUS_GENERATION}"
-# SOL_R31/D3：查询路径零隐式补嵌——向量写入只归显式索引维护
-# （启动预热回填、写入提交后的 after_write、maintenance.semantic.warmup、
-# 迁移脚本）。查询遇到的缺失/失效向量以 __pending_vectors__ 哨兵如实
-# 报告（调用方标 coverage 不完整），不在请求中做重型嵌入。
-REINDEX_BUDGET = int(os.environ.get("MARIPOSA_SEMANTIC_REINDEX_BUDGET", "0"))
 RELATIVE_WINDOW = 0.06
 _provider = None
 
@@ -162,8 +157,7 @@ def dense_ready() -> bool:
 
 def semantic_search(conn: sqlite3.Connection, query: str, limit: int = 20,
                     extra_where: list[str] | None = None,
-                    extra_params: list | None = None,
-                    reindex_budget: int | None = None) -> list[dict]:
+                    extra_params: list | None = None) -> list[dict]:
     """在有效投影集合上做精确余弦 top-k；返回带 matched_by 的命中。
 
     v1.4 §5.2：extra_where/extra_params 让调用方把权限、日期、分类与
@@ -171,9 +165,7 @@ def semantic_search(conn: sqlite3.Connection, query: str, limit: int = 20,
     再过滤（范围内正确候选可能已被别的池挤掉）。不传时行为与旧接口
     一致（兼容 memory.search）。
 
-    reindex_budget：本次查询允许就地补嵌入的失效向量数；None=模块默认
-    REINDEX_BUDGET；surfacing 请求路径传 0（不在请求中做重型补嵌入，待补
-    数量以 __pending_vectors__ 哨兵回报，调用方必须标 coverage 不完整）。
+    缺失向量只报告 pending，由显式索引维护补齐。
     """
     if config.SEMANTIC_PROVIDER not in LOCAL_PROVIDERS:
         return []
@@ -189,22 +181,12 @@ def semantic_search(conn: sqlite3.Connection, query: str, limit: int = 20,
     rows = conn.execute(pool_sql, sp).fetchall()
     if not rows:
         return []
-    # 补齐缺失/失效向量（迟到向量原则：hash 校验后才可安装）。
-    # 查询路径限流：每次最多补 REINDEX_BUDGET 个，其余下次查询继续
-    # （首次冷启动全量预热走 maintenance.semantic.warmup）。
-    budget = REINDEX_BUDGET if reindex_budget is None else int(reindex_budget)
-    pending = 0
-    for r in rows:
-        valid = conn.execute(
+    pending = sum(
+        conn.execute(
             "SELECT 1 FROM memory_embeddings WHERE memory_id=? AND model=?"
             " AND projection_hash=?",
-            (r["memory_id"], _active_model_key(), r["search_text_hash"])).fetchone()
-        if not valid:
-            if budget > 0:
-                reindex(conn, r["memory_id"])
-                budget -= 1
-            else:
-                pending += 1
+            (r["memory_id"], _active_model_key(), r["search_text_hash"])
+        ).fetchone() is None for r in rows)
     np = _np()
     from . import qwen_embed
     qvec = qwen_embed.embed_query(query)
@@ -247,34 +229,13 @@ def semantic_search(conn: sqlite3.Connection, query: str, limit: int = 20,
     return out
 
 
-def warmup(conn: sqlite3.Connection) -> dict:
-    """全量预热有效投影向量（冷启动/重建后调用一次）。"""
-    ensure_schema(conn)
-    rows = conn.execute(
-        "SELECT rd.memory_id, rd.search_text_hash FROM retrieval_documents rd"
-        " JOIN memories m ON m.memory_id = rd.memory_id"
-        " WHERE m.visibility='active'").fetchall()
-    done, skipped = 0, 0
-    for r in rows:
-        valid = conn.execute(
-            "SELECT 1 FROM memory_embeddings WHERE memory_id=? AND model=?"
-            " AND projection_hash=?",
-            (r["memory_id"], _active_model_key(), r["search_text_hash"])).fetchone()
-        if valid:
-            skipped += 1
-        else:
-            reindex(conn, r["memory_id"])
-            done += 1
-    return {"warmed": done, "already_ok": skipped, "total": len(rows)}
-
-
 def backfill_missing(conn: sqlite3.Connection, limit: int = 64) -> dict:
     """SOL_R31/D3 显式索引维护：补齐缺失/失效向量（事件 + words 两空间）。
 
     幂等、有界（limit）；provider 未配置/未就绪时如实返回 skipped，
     不静默伪造覆盖。调用方：启动预热线程（模型 ready 后循环到补完）、
     记忆写入提交后的 after_write、maintenance.semantic.warmup。查询路径
-    不再隐式补嵌（REINDEX_BUDGET=0）。
+    只报告缺项。
     """
     out = {"events_done": 0, "words_done": 0, "provider": config.SEMANTIC_PROVIDER}
     if config.SEMANTIC_PROVIDER not in LOCAL_PROVIDERS:
@@ -285,39 +246,50 @@ def backfill_missing(conn: sqlite3.Connection, limit: int = 64) -> dict:
         return out
     ensure_schema(conn)
     rows = conn.execute(
-        "SELECT rd.memory_id, rd.search_text_hash FROM retrieval_documents rd"
+        "SELECT rd.memory_id FROM retrieval_documents rd"
         " JOIN memories m ON m.memory_id = rd.memory_id"
-        " WHERE m.visibility='active'").fetchall()
-    for r in rows[:int(limit)]:
-        valid = conn.execute(
-            "SELECT 1 FROM memory_embeddings WHERE memory_id=? AND model=?"
-            " AND projection_hash=?",
-            (r["memory_id"], _active_model_key(), r["search_text_hash"])
-        ).fetchone()
-        if not valid:
-            reindex(conn, r["memory_id"])
+        " WHERE m.visibility='active' AND length(rd.whitelist_body)>0"
+        " AND NOT EXISTS (SELECT 1 FROM memory_embeddings e"
+        " WHERE e.memory_id=rd.memory_id AND e.model=?"
+        " AND e.projection_hash=rd.search_text_hash)"
+        " ORDER BY rd.memory_id LIMIT ?", (_active_model_key(), limit)).fetchall()
+    for r in rows:
+        if reindex(conn, r["memory_id"]):
             out["events_done"] += 1
-    # words 空间同源补齐（懒导入避免环）
+    # Word fingerprints use the existing canonical format, including the source binding.
     from . import words_semantic as _ws
     _ws.ensure_schema(conn)
     wrows = conn.execute(
         "SELECT w.word_id, w.text, w.speaker, w.source_ref,"
-        " m.current_version_no FROM memory_our_words w"
+        " m.current_version_no, e.word_fingerprint FROM memory_our_words w"
         " JOIN memories m ON m.memory_id = w.memory_id"
+        " LEFT JOIN word_embeddings e ON e.word_id=w.word_id AND e.model=?"
         " WHERE m.visibility='active' AND m.compression_state='full'"
-    ).fetchall()
-    for r in wrows[:int(limit)]:
+        " AND length(trim(w.text))>0 ORDER BY w.word_id", (_ws._active_model_key(),))
+    for r in wrows:
         fp = _ws._word_fingerprint(r["text"], r["speaker"], r["source_ref"],
                                    r["current_version_no"])
-        valid = conn.execute(
-            "SELECT 1 FROM word_embeddings WHERE word_id=? AND model=?"
-            " AND word_fingerprint=?",
-            (r["word_id"], _ws._active_model_key(), fp)).fetchone()
-        if not valid:
-            _ws.reindex_word(conn, r["word_id"], r["text"], r["speaker"],
-                             r["source_ref"], r["current_version_no"])
+        if fp == r["word_fingerprint"]:
+            continue
+        if _ws.reindex_word(conn, r["word_id"], r["text"], r["speaker"],
+                            r["source_ref"], r["current_version_no"]):
             out["words_done"] += 1
+        if out["words_done"] >= limit:
+            break
     return out
+
+
+def backfill_all(cancelled=None) -> dict:
+    """Run index maintenance in short committed batches until exhausted."""
+    totals = {"events_done": 0, "words_done": 0}
+    while cancelled is None or not cancelled():
+        with db_formal() as conn:
+            batch = backfill_missing(conn)
+        totals["events_done"] += batch["events_done"]
+        totals["words_done"] += batch["words_done"]
+        if not batch["events_done"] and not batch["words_done"]:
+            return {**batch, **totals}
+    return {**totals, "skipped": "cancelled"}
 
 
 def after_write() -> dict:

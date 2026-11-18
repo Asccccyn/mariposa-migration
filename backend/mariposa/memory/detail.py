@@ -21,6 +21,7 @@ from .. import config, db
 from ..errors import NotFound
 from ..memory import service as mem_service
 from ..relations import routing as relations_routing
+from ..retrieval.coverage import slice_metadata, source_span, text_ranges, word_ranges
 from ..source import binding as src_binding
 from ..source import query as src_query
 from ..surfacing import store as surface_store
@@ -214,6 +215,9 @@ def _put_fragmented(name, value, st, index, limit, put):
         frag = {**base, field: ch["text"], "partial_item": True,
                 "item_index": index,
                 "text_range": [ch["start_cp"], ch["end_cp"]]}
+        if field == "text":
+            frag.pop("coverage_ranges", None)
+            frag.update(slice_metadata(value, ch["start_cp"], ch["end_cp"]))
         put(name, [frag], st if i == len(chunks) - 1 else "partial")
 
 
@@ -259,14 +263,18 @@ def _paginate(sections: dict, status: dict, page_bytes: int) -> list[dict]:
         if name == "memory" and isinstance(payload, dict):
             text = payload.get("text") or ""
             meta = {k: v for k, v in payload.items() if k != "text"}
-            chunks = (_chunk_text(text, budget - 192) if text else [])
+            ranges = text_ranges(f"memory:{payload['memory_id']}", str(payload["version"]),
+                                 text, text)
+            provisional = {"coverage_ranges": ranges} if ranges else {}
+            room = budget - 192 - _json_bytes(provisional)
+            chunks = (_chunk_text(text, room) if text else [])
             if not chunks:
                 put(name, {**meta, "text": ""}, st)
             else:
                 for i, ch in enumerate(chunks):
                     put(name, {**meta, "text": ch["text"],
-                               "text_range": [ch["start_cp"],
-                                               ch["end_cp"]]},
+                               "text_range": [ch["start_cp"], ch["end_cp"]],
+                               **slice_metadata(provisional, ch["start_cp"], ch["end_cp"])},
                         "partial" if i < len(chunks) - 1 else st)
         else:
             # R08（她 1021 指令收口：审计执行包移植）——超大单条结构项给
@@ -380,6 +388,10 @@ def read_page(principal, a: dict) -> dict:
 
     memory_version = str((sections.get("memory") or {}).get("version")
                          or current_version)
+    if sections.get("our_words"):
+        with db.formal() as conn:
+            for word in sections["our_words"]:
+                _add_word_coverage(conn, word, memory_version)
     changed = (memory_version != str(item.get("memory_version") or "")
                or {k: v for k, v in vector.items() if k != "_detail_section"} != (item.get("domain_versions") or {}))
     pages = _paginate(sections, status, config.SURFACE_DETAIL_PAGE_BYTES)
@@ -440,6 +452,15 @@ def _find_recalled_item(principal, a: dict) -> dict | None:
     return detail
 
 
+def _add_word_coverage(conn, word: dict, memory_version: str) -> None:
+    text = word.get("text") or ""
+    ranges = word_ranges(conn, f"our_word:{word['word_id']}", memory_version,
+                         word.get("source_binding_version"), text, text,
+                         word.get("source_ref"), word.get("speaker"))
+    if ranges:
+        word["coverage_ranges"] = ranges
+
+
 def _read_word_snapshot(principal, item: dict, a: dict) -> dict:
     """A delivered word grants its own text, never arbitrary parent contents."""
     with db.formal() as conn:
@@ -480,8 +501,11 @@ def _read_word_snapshot(principal, item: dict, a: dict) -> dict:
             raise SurfaceBlocked("DETAIL_REF_NOT_SEEN", detail="bad_cursor") from None
     else:
         index = 0
-        sections = {"our_words": [{k: row[k] for k in
-                    ("word_id", "speaker", "text", "source_ref", "source_binding_version")}]}
+        word = {k: row[k] for k in
+                ("word_id", "speaker", "text", "source_ref", "source_binding_version")}
+        with db.formal() as conn:
+            _add_word_coverage(conn, word, version)
+        sections = {"our_words": [word]}
         status = {"our_words": "complete"}
         pages = _paginate(sections, status, config.SURFACE_DETAIL_PAGE_BYTES)
         surface_store.save_detail_snapshot(key, None, version, vector,
@@ -560,10 +584,12 @@ def _read_source_snapshot(principal, item: dict, a: dict) -> dict:
     if not snap or not cursor:
         rows = []
         for msg in opened["messages"]:
+            text = msg.get("text") or ""
             rows.append({
                 "message_id": msg["message_id"], "speaker": msg.get("speaker"),
-                "occurred_at": msg.get("created_at"), "text": msg.get("text") or "",
+                "occurred_at": msg.get("created_at"), "text": text,
                 "attachments": msg.get("attachments") or [],
+                **source_span(f"source_msg:{msg['message_id']}", text, 0, len(text)),
             })
         status = {"source": "complete" if rows else "empty"}
         # 元数据和游标也占字节；所有正文都经过同一个结构分片器。

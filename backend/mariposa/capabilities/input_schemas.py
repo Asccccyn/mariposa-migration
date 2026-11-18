@@ -24,6 +24,30 @@ from ..recall.models import query_plan_schema
 from ..recall.round2 import _ROUND2_REASONS
 
 
+_SPEAKER_NAMES = {
+    "type": "object", "additionalProperties": False,
+    "required": ["owner", "assistant"],
+    "properties": {
+        "owner": {"type": "string", "minLength": 1, "maxLength": 80},
+        "assistant": {"type": "string", "minLength": 1, "maxLength": 80},
+    },
+}
+
+_COVERED_RANGES = {
+    "type": "array", "maxItems": 256,
+    "items": {
+        "type": "object", "additionalProperties": False,
+        "required": ["resource_ref", "content_version", "start_char", "end_char"],
+        "properties": {
+            "resource_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+            "content_version": {"type": "string", "minLength": 1, "maxLength": 128},
+            "start_char": {"type": "integer", "minimum": 0},
+            "end_char": {"type": "integer", "minimum": 1},
+        },
+    },
+}
+
+
 def _resolve(spec: dict, root: dict) -> dict:
     """解 $ref（仅支持本文件 #/$defs/x）。"""
     ref = spec.get("$ref")
@@ -1071,6 +1095,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "type": "object", "required": ["session_id", "reason", "operation_id"],
         "additionalProperties": False,
         "properties": {
+            "covered_ranges": _COVERED_RANGES,
             "session_id": {"type": "string", "minLength": 1},
             "reason": {"type": "string", "minLength": 1},
             "conversation_scope": {"type": "string"},
@@ -1085,6 +1110,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "required_oneof": [["operation_id", "request_ref"]],
         "additionalProperties": False,
         "properties": {
+            "covered_ranges": _COVERED_RANGES,
             "query_plan": query_plan_schema(),
             "conversation_scope": {"type": "string"},
             "operation_id": {"type": "string", "minLength": 1},
@@ -1096,6 +1122,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "type": "object", "required": ["result_set_id"],
         "additionalProperties": False,
         "properties": {
+            "covered_ranges": _COVERED_RANGES,
             "result_set_id": {"type": "string", "minLength": 1},
             "session_id": {"type": "string", "minLength": 1},
             "conversation_scope": {"type": "string"},
@@ -1141,6 +1168,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
         "required_oneof": [["operation_id", "request_ref"]],
         "additionalProperties": False,
         "properties": {
+            "covered_ranges": _COVERED_RANGES,
             "session_id": {"type": "string", "minLength": 1},
             "query_plan": query_plan_schema(),
             "expected_revision": {"type": "integer"},
@@ -1214,6 +1242,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                      "plan"],
         "additionalProperties": False,
         "properties": {
+            "speaker_names": _SPEAKER_NAMES,
             "operation_id": {"type": "string", "minLength": 1},
             "conversation_scope": {"type": "string", "minLength": 1},
             # Absolute deadline from EST acceptance; older direct callers retain
@@ -1243,16 +1272,13 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             # RECALL_SOURCE_BOUNDARY（2026-11-01）：宿主下推的来源边界
             # （E 经 source_sync_receipts 解析的 sm id；可选，缺省=无边界）。
             # excluded=历史证据资格（触发消息及修订/回声，自动+主动共用）；
-            # in_context=自动补充去重（当前有效输入已有原文，仅自动路径）。
             # RR4-W2e（林石见 2026-11-10 修正稿）：排除资格是正确性约束，不做条数
             # 上限（旧 maxItems=64 使封存集增长后 E 无法完整下推）。SQL 层按块执行，
             # 单次逻辑检索仍对完整集合排除。
             "excluded_source_ids": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1}},
-            "in_context_source_ids": {
-                "type": "array", "maxItems": 128,
-                "items": {"type": "string", "minLength": 1}},
+            "covered_ranges": _COVERED_RANGES,
             "recent_dialogue": {
                 "type": "array", "maxItems": 16,
                 "items": {
@@ -1295,6 +1321,18 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                 "need_kind": {"enum": ["event", "words"]},
                                 "need": {"type": "string", "minLength": 1,
                                          "maxLength": 240},
+                                "source_mode": {"enum": [None, "words_only", "raw_context"]},
+                                "person_focus": {"anyOf": [
+                                    {"type": "null"},
+                                    {"type": "object", "additionalProperties": False,
+                                     "required": ["names", "order", "relation"],
+                                     "properties": {
+                                         "names": {"type": "array", "minItems": 1, "maxItems": 3,
+                                                   "items": {"type": "string", "minLength": 2, "maxLength": 48}},
+                                         "order": {"enum": ["latest", "relevance"]},
+                                         "relation": {"enum": ["about", "participated"]},
+                                     }},
+                                ]},
                                 "semantic": {"type": "string",
                                              "minLength": 1,
                                              "maxLength": 300},
@@ -1332,6 +1370,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                      "deadline_at"],
         "additionalProperties": False,
         "properties": {
+            "speaker_names": _SPEAKER_NAMES,
             "operation_id": {"type": "string", "minLength": 1},
             "conversation_scope": {"type": "string", "minLength": 1},
             "candidate_snapshot_ref": {"type": "string", "minLength": 1},
@@ -1446,6 +1485,11 @@ def _check_surface_prepare_plan(a: dict) -> None:
     plan = a.get("plan") or {}
     route = plan.get("route")
     kinds = [q.get("need_kind") for q in plan.get("queries") or []]
+    if any(q.get("person_focus") and q["need_kind"] != "event"
+           for q in plan.get("queries") or []):
+        raise Forbidden("person_focus requires an event query",
+                        code="SCHEMA_VIOLATION",
+                        capability="memory.surfacing.prepare")
     if route == "event" and any(k != "event" for k in kinds):
         raise Forbidden("route=event 但存在非 event 查询",
                         code="SCHEMA_VIOLATION",
@@ -1511,6 +1555,10 @@ def validate(capability: str, arguments: dict) -> None:
             raise Forbidden(f"field {k} does not match schema",
                             code="SCHEMA_VIOLATION", capability=capability,
                             field=k)
+    if any(r["end_char"] <= r["start_char"] for r in arguments.get("covered_ranges", [])):
+        raise Forbidden("covered_ranges requires start_char < end_char",
+                        code="SCHEMA_VIOLATION", capability=capability,
+                        field="covered_ranges")
     cross = _CROSS_FIELD_CHECKS.get(capability)
     if cross is not None:
         cross(arguments)

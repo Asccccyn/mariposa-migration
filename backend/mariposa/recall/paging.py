@@ -23,6 +23,7 @@ from .. import config, db
 from ..errors import Forbidden, NotFound, StaleOperation
 from . import budget as budget_mod
 from . import store
+from ..retrieval.coverage import shorten_page, slice_metadata, source_span
 
 #: 工程初值（§4.3）：单页条目数与完整响应字节预算（含元数据与信封）
 PAGE_MAX_ENTRIES = 10
@@ -41,7 +42,7 @@ _CARD_FIELDS = ("resource_ref", "memory_ref", "channel",
                 "speaker", "source_ref", "source_binding_version",
                 "memory_date", "matched_by",
                 "matched_fields", "excerpt", "truncated", "evidence",
-                "version_receipt",
+                "version_receipt", "coverage_ranges", "coverage_text_offset",
                 "evidence_requirement_met")
 
 
@@ -211,18 +212,19 @@ def _fragment_card(card: dict, field_holder: dict, field: str,
     """
     text = field_holder.get(field) or ""
     frag = {k: v for k, v in card.items()
-            if k not in ("evidence", "excerpt")}
+            if k not in ("evidence", "excerpt", "coverage_ranges", "coverage_text_offset")}
     excerpt = card.get("excerpt")
     excerpt_is_source = (field_holder is card and field == "excerpt")
     if (isinstance(excerpt, str) and not excerpt_is_source
             and len(excerpt) <= 200):
         frag["excerpt"] = excerpt
+        frag.update(slice_metadata(card, 0, len(excerpt)))
     stubs = []
     for ev in (card.get("evidence") or []):
         if ev is field_holder or len(ev.get("snippet") or "") > 200:
             # 身份存根：去 snippet 正文，来源版本等元数据全保留
             stubs.append({k: v for k, v in ev.items()
-                          if k != "snippet"})
+                          if k not in ("snippet", "coverage_ranges", "coverage_text_offset")})
         else:
             stubs.append(ev)
     if stubs:
@@ -241,6 +243,7 @@ def _fragment_card(card: dict, field_holder: dict, field: str,
         "text": text[start:end],
         "content_complete": False,
     }
+    frag["fragment"].update(slice_metadata(field_holder, start, end))
     return frag
 
 
@@ -563,6 +566,7 @@ def serve_page(principal, a: dict) -> dict:
                 conn.execute("ROLLBACK")
                 raise
     page["pagination"]["result_set_id"] = rsid
+    page["candidates"] = shorten_page(page["candidates"], a.get("covered_ranges") or [])
     return page
 
 
@@ -581,10 +585,15 @@ def _expand_raw_full_text(card: dict) -> None:
     if not full:
         return
     card["excerpt"] = full
+    metadata = source_span(card["resource_ref"], full, 0, len(full))
+    card.pop("coverage_text_offset", None)
+    card.update(metadata)
     card.pop("truncated", None)  # 全文化=未截断：缺省即 false（瘦身批）
     for ev in card.get("evidence") or []:
         if ev.get("evidence_kind") == "raw_verbatim":
             ev["snippet"] = full
+            ev.pop("coverage_text_offset", None)
+            ev.update(metadata)
             ev.pop("truncated", None)
 
 

@@ -268,22 +268,12 @@ class TestWordsDenseStatus:
             raw_pending=False,
             our_words=[{"speaker": "qiaosheng", "text": "鹧鸪的叫声记录"                        }])
 
-    def _fake(self, monkeypatch):
-        import numpy as np
-        from mariposa.retrieval import words_semantic
-
-        def fake(texts):
-            return [np.asarray(
-                [1.0, 0.0] if "鹧鸪" in t.replace(" ", "") else
-                [0.0, 1.0], dtype=np.float32) for t in texts]
-        monkeypatch.setattr(words_semantic, "embed", fake)
-        return words_semantic
-
     def test_zero_hit_is_complete(self, actors, monkeypatch):
         """WORDS-01：provider 正常、语义零命中 → complete（非
         unavailable）。"""
-        wsem = self._fake(monkeypatch)
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
+        from tests.conftest import fake_qwen
+        fake_qwen(monkeypatch, "鹧鸪")
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
         self._seed(actors)
         p = recall_service.words_recall(actors["jiaming"], {
             "query": "qqqxyz", "semantic_query": "完全无关的查询词"})
@@ -292,9 +282,9 @@ class TestWordsDenseStatus:
 
     def test_only_pending_is_partial(self, actors, monkeypatch):
         """WORDS-02：只有 pending 向量 → partial_vectors_pending。"""
-        wsem = self._fake(monkeypatch)
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-        monkeypatch.setattr(wsem, "WORDS_REINDEX_BUDGET", 0)
+        from tests.conftest import fake_qwen
+        fake_qwen(monkeypatch, "鹧鸪")
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
         self._seed(actors)
         with db.formal() as conn:
             conn.execute("DELETE FROM word_embeddings")
@@ -305,7 +295,6 @@ class TestWordsDenseStatus:
 
     def test_provider_off_is_unavailable(self, actors, monkeypatch):
         """WORDS-03：provider 未配置 → unavailable。"""
-        self._fake(monkeypatch)
         monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "")
         self._seed(actors)
         p = recall_service.words_recall(actors["jiaming"], {
@@ -326,8 +315,8 @@ class TestIdempotencyBoundary:
                                 "lexical_terms": ["查"]}}, None)
         assert ei.value.code == "SCHEMA_VIOLATION"
 
-    def test_find_words_retry_same_session_no_double_judge(self, actors):
-        """IDEM-02：find_words 同 operation_id 重试 → 同 session、
+    def test_words_recall_retry_same_session_no_double_judge(self, actors):
+        """IDEM-02：words recall 同 operation_id 重试 → 同 session、
         Jev 不重复调用。"""
         memory.hold(
             actors["jiaming"], text="事件正文", memory_date="2026-09-25",
@@ -340,10 +329,12 @@ class TestIdempotencyBoundary:
         old = cfg.RECALL_JUDGE_PROVIDER
         cfg.RECALL_JUDGE_PROVIDER = cap.name
         try:
-            a = {"query": "梧桐", "operation_id": "op-idem-fw"}
-            r1 = registry.invoke(actors["jiaming"], "memory.find_words",
+            a = {"operation_id": "op-idem-fw",
+                 "query_plan": {"original_request": "梧桐", "channels": ["words"],
+                                "lexical_terms": ["梧桐"]}}
+            r1 = registry.invoke(actors["jiaming"], "memory.recall.start",
                                  a, None)
-            r2 = registry.invoke(actors["jiaming"], "memory.find_words",
+            r2 = registry.invoke(actors["jiaming"], "memory.recall.start",
                                  a, None)
             assert r2["data"].get("idempotent_replay") is True
             sid1 = r1["data"]["recall_session_id"]

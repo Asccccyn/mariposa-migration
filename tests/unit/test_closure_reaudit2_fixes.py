@@ -226,20 +226,17 @@ class Test5FindWords:
 
     def test_dense_word_has_evidence(self, actors, monkeypatch):
         from mariposa import config as cfg
-        from mariposa.retrieval import semantic, words_semantic
-        import numpy as np
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-
-        def fake(texts):
-            return [np.asarray(
-                [1.0, 0.0] if "鹧鸪" in t.replace(" ", "") else
-                [0.0, 1.0], dtype=np.float32) for t in texts]
-        monkeypatch.setattr(semantic, "embed", fake)
-        monkeypatch.setattr(words_semantic, "embed", fake)
-        self._words(actors)
+        from tests.conftest import fake_qwen
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
+        fake_qwen(monkeypatch, "鹧鸪")
+        memory.hold(actors["jiaming"], text="一件回忆", memory_date="2026-09-25",
+                    date_confidence="exact", original_title="听见鸟叫",
+                    categories=["daily"], creation_mode="contemporaneous", raw_pending=False,
+                    our_words=[{"speaker": "qiaosheng", "text": "鹧鸪的啼鸣"}])
         p = recall_service.words_recall(actors["jiaming"], {
             "query": "qqqxyz", "semantic_query": "鹧鸪的叫声",
             "explicit_constraints": {"speaker": "qiaosheng"}})
+        assert p["candidates"]
         for c in p["candidates"]:
             assert c.get("evidence"), \
                 "纯 dense word 必须携带正式证据身份"

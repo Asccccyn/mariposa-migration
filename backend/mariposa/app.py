@@ -67,49 +67,44 @@ async def lifespan(app: FastAPI):
     # 缺失/失效向量（事件+words）分批回填到补完；服务本身不等待预热
     # 完成（期间 dense 如实 skipped_cold，FTS/词法检索不受影响）。
     # 未配置 provider 时如实跳过，不静默回退其它模型。
-    _semantic_thread = _start_semantic_warmup()
-    yield
-    if _semantic_thread is not None:
-        _semantic_thread.join(timeout=1.0)
+    semantic_stop, semantic_thread = _start_semantic_warmup()
+    try:
+        yield
+    finally:
+        semantic_stop.set()
+        # MLX cannot interrupt an in-progress local encode. Finish that batch
+        # before teardown; do not start another batch during shutdown.
+        import asyncio
+        await asyncio.to_thread(semantic_thread.join)
 
 
 def _start_semantic_warmup():
     import sys
     import threading
+    stop = threading.Event()
 
-    def _run():
+    def run():
         try:
-            from . import config as _config
-            from .retrieval import semantic as _semantic
-            if _config.SEMANTIC_PROVIDER not in _semantic.LOCAL_PROVIDERS:
-                sys.stderr.write(
-                    "[semantic] provider not configured; skip warmup\n")
+            from .retrieval import qwen_embed, semantic
+            if config.SEMANTIC_PROVIDER not in semantic.LOCAL_PROVIDERS:
+                sys.stderr.write("[semantic] provider not configured; skip warmup\n")
                 return
-            from .retrieval import qwen_embed
             if not qwen_embed.available():
-                sys.stderr.write(
-                    "[semantic] model weights missing; skip warmup\n")
+                sys.stderr.write("[semantic] model weights missing; skip warmup\n")
+                return
+            if stop.is_set():
                 return
             qwen_embed.warmup()
             sys.stderr.write("[semantic] qwen ready\n")
-            # 回填缺失/失效向量：分批直到补完（每批独立连接与提交，
-            # 可恢复、不重复计算——同对象同投影 hash 已有向量即跳过）
-            for _ in range(10000):
-                with _semantic.db_formal() as conn:
-                    stats = _semantic.backfill_missing(conn, limit=64)
-                done = stats.get("events_done", 0) + stats.get("words_done", 0)
-                if not done:
-                    break
-            sys.stderr.write(
-                f"[semantic] backfill done: {stats.get('events_done', 0)}e/"
-                f"{stats.get('words_done', 0)}w\n")
+            stats = semantic.backfill_all(stop.is_set)
+            if not stats.get("skipped"):
+                sys.stderr.write(f"[semantic] backfill done: {stats['events_done']}e/{stats['words_done']}w\n")
         except Exception as exc:
-            # 预热失败如实留痕：dense 保持 skipped_cold/failed，服务继续
-            sys.stderr.write(f"[semantic] warmup failed: {exc!r}\n")
+            sys.stderr.write(f"[semantic] warmup failed: {type(exc).__name__}\n")
 
-    th = threading.Thread(target=_run, name="semantic-warmup", daemon=True)
-    th.start()
-    return th
+    thread = threading.Thread(target=run, name="semantic-warmup")
+    thread.start()
+    return stop, thread
 
 
 app = FastAPI(title="mariposa", version="0.1.0", lifespan=lifespan)

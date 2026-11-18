@@ -73,13 +73,6 @@ os.environ.setdefault("MARIPOSA_ALLOW_CREATE", "1")
 os.environ.setdefault("MARIPOSA_RECALL_ENABLED", "1")
 os.environ.setdefault("MARIPOSA_WORDS_RECALL_ENABLED", "1")
 os.environ.setdefault("MARIPOSA_RAW_FALLBACK_ENABLED", "1")
-# P2-08（2026-10-05 审计）：fastembed 缓存路径全局兜底——此前个别测试
-# setdefault Windows 写死路径，Mac/Linux 上在仓库根落出字面 `D:\`
-# 垃圾目录（91MB 曾被误提交进 git）。默认指仓库本地 canonical 缓存
-# （integration 冒烟同源；无网络下载），测试内 setenv/monkeypatch 仍可覆盖
-os.environ.setdefault(
-    "FASTEMBED_CACHE_PATH",
-    str(_REPO_ROOT / "runtime" / "models"))
 # recall-closure S10 出站硬门：未判断候选不得交付——测试链需要稳定
 # 判断源。确定性 fake Jev（03 验收：结构级用 fake），不联网。
 os.environ.setdefault("MARIPOSA_RECALL_JUDGE_PROVIDER", "test_deterministic")
@@ -228,3 +221,26 @@ def actors():
         "jiaming": identity.Principal("jiaming", "char", "agent", "claude_chat", "binding_jiaming"),
         "worker": identity.Principal("worker", "维护工具人", "agent", "gpt_chat", "binding_worker"),
     }
+
+
+def fake_qwen(monkeypatch, hit_word):
+    """注入确定性向量：含命中词的文本与查询同向。"""
+    import numpy as np
+    from mariposa.retrieval import qwen_embed
+
+    def fake_embed(texts):
+        return [np.asarray(
+            [1.0, 0.0] + [0.0] * 2558
+            if hit_word in t.replace(" ", "") else
+            [0.0, 1.0] + [0.0] * 2558, dtype=np.float32)
+            for t in texts]
+
+    def fake_query(q):
+        import numpy as np
+        return fake_embed([q])[0]
+
+    monkeypatch.setattr(qwen_embed, "embed", fake_embed)
+    monkeypatch.setattr(qwen_embed, "embed_query", fake_query)
+    # 单元测试的 fake 世界里：就绪探测同样指向 fake（真加载不可用）
+    monkeypatch.setattr(qwen_embed, "status", lambda: "ready")
+    monkeypatch.setattr(qwen_embed, "is_resident", lambda: True)

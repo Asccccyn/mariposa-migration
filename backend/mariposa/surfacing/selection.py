@@ -70,12 +70,17 @@ def choose_winners(groups: list[dict], assessments: list[dict],
                     cand["resource_ref"])
 
         eligible = sorted(eligible, key=sort_key)
+        if g.get("latest"):
+            eligible.sort(key=lambda item: by_ref[item["candidate_ref"]].get("memory_date") or "",
+                          reverse=True)
         # R04：该分区已有锁定赢家（补查前已满足的需要）→ 原样保留，
         # 不与补查新增候选重新竞争
         locked_here = [a for a in eligible
                        if a["candidate_ref"] in locked]
         if locked_here:
             picked = locked_here
+        elif g.get("latest"):
+            picked = eligible[:1]
         elif related:
             # related：全部合格互补证据入选（跨分区去重后仍受总预算约束）
             picked = eligible
@@ -95,6 +100,9 @@ def choose_winners(groups: list[dict], assessments: list[dict],
             cand["judge_outcome"] = best["outcome"]
             cand["rank_signal"] = best.get("rank_signal")
             cand["identity_anchored"] = bool(best.get("identity_anchored"))
+            checks = best.get("checks") or {}
+            cand["context_parts"] = checks.get("context_parts") or []
+            cand["participants_consistent"] = checks.get("participants_consistent")
             winners.append(cand)
 
     merged: list[dict] = []
@@ -161,6 +169,10 @@ def _wire_estimate_bytes(w: dict) -> int:
         # R5：词条/原文交付均不再携带原文展开窗，估算同形不含 context
         "text": w.get("quote_text") or w.get("event_text") or "",
     }
+    parts = w.get("source_context_parts") or []
+    context = [parts[i]["text"] for i in w.get("context_parts") or [] if i < len(parts)]
+    if context:
+        payload["context"] = "\n".join(context)
     return 256 + len(_json.dumps(
         payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 

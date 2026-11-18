@@ -485,14 +485,21 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
             session["current_burst"], lease_token):
         raise _F("Raw 租约已被接管（TTL 过期）；本执行者放弃外发与提交",
                  code="RAW_LEASE_LOST", session_id=sid)
+    from ..retrieval.coverage import covered_card, shorten_page
+    covered_ranges = a.get("covered_ranges") or []
     raw_cards = []
     for h in raw_out.get("hits", []):
+        metadata = {key: h[key] for key in ("coverage_ranges", "coverage_text_offset")
+                    if key in h}
+        raw_evidence = evidence_mod.make_evidence(
+            "raw_verbatim", "raw_messages", h.get("excerpt") or "", h["resource_ref"])
+        raw_evidence.update(metadata)
         raw_cards.append({
             "resource_ref": h["resource_ref"],
             "candidate_ref": h["resource_ref"],
             "channel": "raw",
             "representation": "raw_source",
-            "content_version": None,
+            "content_version": (metadata.get("coverage_ranges") or [{}])[0].get("content_version"),
             "representation_version": None,
             "projection_version": config.PROJECTION_REVISION,
             "memory_date": h.get("occurred_at", "")[:10] or None,
@@ -502,17 +509,30 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
             "speaker": h.get("speaker"),
             # RRA-010：全文随卡（_row 出站前剥离；off 模式展开为正文）
             "_row": {"text": h.get("text")},
-            "evidence": [evidence_mod.make_evidence(
-                "raw_verbatim", "raw_messages", h.get("excerpt") or "",
-                h["resource_ref"])],
+            **metadata,
+            "evidence": [raw_evidence],
         })
     # 判断层出站+对账（政策分形）——_round2_judge_cards
     raw_has_more = bool(raw_out.get("has_more"))
-    judge_candidates, coverage, degraded = _round2_judge_cards(
-        sid, session, plan, raw_cards, raw_has_more, policy=policy)
-    sel = selection.select(judge_candidates, plan,
-                           store.rejected_resource_refs(sid),
+    covered = ([c for c in raw_cards if covered_card(c, covered_ranges)]
+               if policy["mode"] == "on" else [])
+    covered_refs = {c["resource_ref"] for c in covered}
+    open_cards = [c for c in raw_cards if c["resource_ref"] not in covered_refs]
+    if covered and not open_cards:
+        judge_candidates, degraded = [], []
+        coverage = {"raw": "partial_has_more" if raw_has_more else "complete_within_scope",
+                    "judge": "already_in_window"}
+    else:
+        judge_candidates, coverage, degraded = _round2_judge_cards(
+            sid, session, plan, open_cards, raw_has_more, policy=policy)
+    rejected = store.rejected_resource_refs(sid)
+    sel = selection.select(judge_candidates, plan, rejected,
                            judge_required=policy["judge_required"])
+    if covered:
+        matched = selection.select(covered, plan, rejected, judge_required=False)
+        sel["delivered"].extend(matched["delivered"][:config.RECALL_DELIVERY_LIMIT])
+        if sel["delivered"] and sel["delivery_action"] == "no_candidates":
+            sel["delivery_action"] = "needs_validation"
     pending_receipts = store.prepare_delivery_receipts(sel["delivered"])
     raw_continuation = ({"available": True, "action": "round2_raw_continue",
                          "query": plan["original_request"], "reason": a.get("reason"),
@@ -567,6 +587,7 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
         cards = _finalize_cards(sel["delivered"])
     if policy["mode"] == "off":
         packet = first_page  # 装页器产出即最终 packet（骨架=出口同源）
+        packet["candidates"] = shorten_page(packet["candidates"], covered_ranges)
     else:
         packet = {
             "recall_session_id": sid,
@@ -578,7 +599,7 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
             "instruction_authority": "none",
             "content_role": "retrieved_memory",
             "coverage": coverage,
-            "candidates": cards,
+            "candidates": shorten_page(cards, covered_ranges),
             "missing": sel["missing"],
             "conflicts": sel["conflicts"],
             "degraded_reasons": sorted(set(degraded)),

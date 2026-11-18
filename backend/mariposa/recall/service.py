@@ -69,107 +69,6 @@ from ..retrieval.candidate_service import (
 )
 
 
-def _words_evidence_insufficient(plan: dict, words_hits: list[dict]) -> bool:
-    """words 证据不足判定（v1.4 §7.1）：空/未满足证据等级/来源失效。"""
-    if plan.get("evidence_requirement") != "verbatim_required":
-        return not words_hits
-    if not words_hits:
-        return True
-    return not any(evidence_mod.meets_requirement(
-        h.get("evidence") or [], "verbatim_required") for h in words_hits)
-
-
-def _words_dense_fuse(conn, plan, words_hits, coverage):
-    """words 通道 dense 融合（1005B 重构：从 _run_round_compute
-    逐字拆出，行为零变更——各轮裁定注释随行保留。"""
-    # S08/WP05：words 专项 dense（独立向量空间，独立阈值）
-    if not plan.get("semantic_query"):
-        return words_hits  # 无语义查询：稀疏结果原样（原 if 包裹语义）
-    from ..retrieval import words_semantic as wsem
-    if plan.get("semantic_query"):
-        # 三轮复审#4：dense 侧过滤与稀疏/raw 同一 source_scope
-        # （正/负 speaker + 正/负日期一套语义，不再各写一份）
-        from ..retrieval import query_plan as _qp
-        _wwhere, _wparams = _qp.source_scope_sql(
-            _qp.source_scope(plan), "w.speaker", "m.memory_date")
-        wdense_res = wsem.words_semantic_search(
-            conn, plan["semantic_query"],
-            limit=config.RECALL_LEXICAL_K,
-            extra_where=_wwhere, extra_params=_wparams)
-        # 全量审计 P1-04：结构化状态区分"正常搜完零命中"
-        #（complete）/"向量未就绪"（partial）/"未配置"
-        #（unavailable）——零命中不再误报 unavailable
-        wdense = wdense_res["hits"]
-        wpending = wdense_res["pending_vectors"]
-        if not wdense_res["provider_active"]:
-            coverage["words_dense"] = "unavailable"
-        elif wpending:
-            coverage["words_dense"] = "partial_vectors_pending"
-            coverage["words_dense_pending_vectors"] = wpending
-        else:
-            coverage["words_dense"] = "complete_within_scope"
-        if wdense:
-            # 同通道 RRF：BM25 与 dense 各自成序后融合
-            lex_ranked = fusion.family_rank(words_hits)
-            dense_cards = []
-            for h in wdense:
-                # 闭环复审 P1-4：资源身份统一——dense 与
-                # 稀疏 words 同用 our_word:<id>/channel=words
-                #（S01：our_word 是对象，一份证据一个身份）
-                # 复审#5：纯 dense word 补正式证据身份
-                #（当前 memory version + word 分级证据）
-                _mv = conn.execute(
-                    "SELECT current_version_no FROM"
-                    " memories WHERE memory_id=?",
-                    (h["memory_id"],)).fetchone()
-                _mv_s = (str(_mv["current_version_no"])
-                         if _mv else None)
-                # CB-039：dense 与 sparse 共用同一证据
-                # 构造——等级取决于当前 provenance（来源
-                # 当前事实/撤销换代），不取决于命中通道
-                from ..retrieval.words import _word_evidence
-                _wrow = {
-                    "word_id": h["word_id"],
-                    "source_ref": h.get("source_ref"),
-                    "source_binding_version": h.get(
-                        "source_binding_version", 0),
-                    "text": h.get("text"),
-                    "current_version_no": _mv_s,
-                }
-                dense_cards.append({
-                    "resource_ref":
-                        f"our_word:{h['word_id']}",
-                    "candidate_ref":
-                        f"our_word:{h['word_id']}",
-                    "word_id": h["word_id"],
-                    "memory_id": h["memory_id"],
-                    "channel": "words",
-                    "representation": "full",
-                    "content_version": _mv_s,
-                    "representation_version": _mv_s,
-                    "projection_version":
-                        config.PROJECTION_REVISION,
-                    "matched_by": ["semantic"],
-                    "matched_fields": ["our_words"],
-                    "speaker": h.get("speaker"),
-                    "source_ref": h.get("source_ref"),
-                    "source_binding_version": int(h.get("source_binding_version") or 0),
-                    "excerpt": h.get("text"),
-                    "evidence": _word_evidence(_wrow, conn) or [
-                        evidence_mod.make_evidence(
-                        "word_unverified", "our_words", h.get("text")
-                        or "", f"our_word:{h['word_id']}",
-                        source_version=_mv_s)],
-                })
-            dense_ranked = fusion.family_rank(dense_cards)
-            words_hits = fusion.rrf_fuse({
-                "lexical": lex_ranked,
-                "dense": dense_ranked})
-        # P1-04：零命中（provider 正常）已在上方签
-        # complete_within_scope，不落 unavailable
-    return words_hits
-
-
 def _judge_pass(session, plan, event_fused, words_hits, raw_pre,
                 coverage, degraded, policy=None):
     """判断层精排+基数对账+unjudged 计数（1005B 拆出；2026-10-08
@@ -256,7 +155,7 @@ def _judge_pass(session, plan, event_fused, words_hits, raw_pre,
 
 
 def _run_round_compute(session: dict, plan: dict,
-                       principal=None) -> tuple[dict, dict]:
+                       principal=None, *, covered_ranges=()) -> tuple[dict, dict]:
     """一轮检索（纯计算）：两路召回 → RRF → 可选精排 → 代码门控 →
     证据包组装。不写运行库；持久化材料随 effects 由最终事务提交。
 
@@ -299,10 +198,9 @@ def _run_round_compute(session: dict, plan: dict,
                 if wres.get("forgotten_words_count"):
                     coverage["words_forgotten"] = (
                         f"disabled:{config.WORDS_FORGOTTEN_RECALL}")
-                # S08/WP05：words 专项 dense——拆出至
-                # _words_dense_fuse（1005B 重构：逐字搬移零变更）
-                words_hits = _words_dense_fuse(conn, plan,
-                                               words_hits, coverage)
+                words_hits = words_mod.fuse_dense(conn, plan, words_hits, coverage)
+                if coverage.get("words_dense") == "provider_error":
+                    degraded.append("words_dense_provider_error")
                 # G1-F04（裁定 2026-11-03）：words 词法+Dense 融合后统一
                 # 过来源资格门——本轮派生引语（source_ref 落在排除集）
                 # 不进池；与 event 词法/词法 T04 同一语义
@@ -316,11 +214,24 @@ def _run_round_compute(session: dict, plan: dict,
         if "words" in channels:
             coverage["raw"] = "round2_only"
 
-    # Jev 精排（可关闭/可替换）——拆出至 _judge_pass（1005B 重构）
+    from ..retrieval.coverage import covered_card, shorten_page
     raw_pre = raw_result["hits"] if raw_result else []
-    judge_result, judge_candidates, judge_items, unjudged = _judge_pass(
-        session, plan, event_fused, words_hits, raw_pre,
-        coverage, degraded, policy=policy)
+    # Covered matches retain their explicit receipt but need no second ranking
+    # call. Open-window coverage never changes the off-mode frozen result set.
+    covered = ([c for c in event_fused + words_hits + raw_pre
+                if covered_card(c, covered_ranges)] if policy["mode"] == "on" else [])
+    covered_refs = {c["resource_ref"] for c in covered}
+
+    # Jev 精排（可关闭/可替换）——拆出至 _judge_pass（1005B 重构）
+    open_events = [c for c in event_fused if c["resource_ref"] not in covered_refs]
+    open_words = [c for c in words_hits if c["resource_ref"] not in covered_refs]
+    open_raw = [c for c in raw_pre if c["resource_ref"] not in covered_refs]
+    if covered and not (open_events or open_words or open_raw):
+        coverage["judge"] = "already_in_window"
+        judge_result, judge_candidates, judge_items, unjudged = None, [], [], 0
+    else:
+        judge_result, judge_candidates, judge_items, unjudged = _judge_pass(
+            session, plan, open_events, open_words, open_raw, coverage, degraded, policy=policy)
 
     # 候选合流：event RRF 序 + words 独立序（通道间不比较未校准原始分数）
     all_candidates = fusion.dedupe_by_resource(event_fused + words_hits +
@@ -329,6 +240,11 @@ def _run_round_compute(session: dict, plan: dict,
     sel = selection.select(all_candidates, plan, rejected,
                            unjudged_count=unjudged,
                            judge_required=policy["judge_required"])
+    if covered:
+        matched = selection.select(covered, plan, rejected, judge_required=False)
+        sel["delivered"].extend(matched["delivered"][:config.RECALL_DELIVERY_LIMIT])
+        if sel["delivered"] and sel["delivery_action"] == "no_candidates":
+            sel["delivery_action"] = "needs_validation"
     pending_receipts = store.prepare_delivery_receipts(sel["delivered"])
     if policy["mode"] == "off":
         # 关闭模式（§4.1）：冻结候选全集=合法去重后的本次检索全集
@@ -457,7 +373,7 @@ def _run_round_compute(session: dict, plan: dict,
             "instruction_authority": "none",
             "content_role": "retrieved_memory",
             "coverage": coverage,
-            "candidates": _finalize_cards(sel["delivered"]),
+            "candidates": shorten_page(_finalize_cards(sel["delivered"]), covered_ranges),
             "missing": sel["missing"],
             "conflicts": sel["conflicts"],
             "degraded_reasons": sorted(set(degraded)),
@@ -617,7 +533,10 @@ def _expand_full_text(card: dict) -> None:
         return
     for ev in card.get("evidence") or []:
         if ev.get("evidence_kind") == "authored_event":
+            from ..retrieval.coverage import text_ranges
             ev["snippet"] = body
+            ev["coverage_ranges"] = text_ranges(card["resource_ref"],
+                                                 card["content_version"], body, body)
             ev.pop("truncated", None)  # 全文化=未截断：缺省即 false
             return
 
@@ -763,7 +682,12 @@ def start(principal, a: dict, op_ctx: dict | None = None) -> dict:
         store.check_operation_conflict(op_ctx["principal_id"],
                                        op_ctx["operation_key"],
                                        op_ctx["payload_hash"])
-    packet, effects = _run_round_compute(draft, plan, principal)
+    covered_ranges = a.get("covered_ranges") or []
+    packet, effects = _run_round_compute(draft, plan, principal,
+                                         covered_ranges=covered_ranges)
+    if packet.get("judge_mode") == "off":
+        from ..retrieval.coverage import shorten_page
+        packet["candidates"] = shorten_page(packet["candidates"], covered_ranges)
     packet["created"] = True
     packet["query_fingerprint"] = _query_fp(plan)
     sid = draft["session_id"]
@@ -853,7 +777,12 @@ def refine(principal, a: dict, op_ctx: dict | None = None) -> dict:
                                             burst_no, bursts_used)) > 0:
         vsession = _virtual(session, expected_revision, burst_no,
                             bursts_used)
-        packet, effects = _run_round_compute(vsession, plan, principal)
+        covered_ranges = a.get("covered_ranges") or []
+        packet, effects = _run_round_compute(vsession, plan, principal,
+                                             covered_ranges=covered_ranges)
+        if packet.get("judge_mode") == "off":
+            from ..retrieval.coverage import shorten_page
+            packet["candidates"] = shorten_page(packet["candidates"], covered_ranges)
         packet["query_fingerprint"] = _query_fp(plan)
         sid = a["session_id"]
         op_key = op_ctx["operation_key"] if op_ctx else None

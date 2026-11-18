@@ -151,6 +151,8 @@ def _word_evidence(row, conn=None) -> list[dict]:
     撤销后）一律 word_unverified，不自证。来源被显式撤销（换代>0
     且当前无来源）另附撤销事实。
     """
+    from .coverage import word_ranges
+
     source_ref = _g(row, "source_ref")
     keys = row.keys() if hasattr(row, "keys") else ()
     version = str(_g(row, "memory_version_no",
@@ -158,10 +160,18 @@ def _word_evidence(row, conn=None) -> list[dict]:
     gen = int(_g(row, "source_binding_version", 0) or 0)
     wid = _g(row, "word_id")
     text = _g(row, "text") or ""
+    def with_range(evidence: dict) -> dict:
+        if conn is not None:
+            ranges = word_ranges(conn, f"our_word:{wid}", version, gen, text,
+                                 evidence["snippet"], source_ref, _g(row, "speaker"))
+            if ranges:
+                evidence["coverage_ranges"] = ranges
+        return evidence
+
     if not source_ref:
-        out = [evidence_mod.make_evidence(
+        out = [with_range(evidence_mod.make_evidence(
             "word_unverified", "our_words.text", text,
-            f"our_word:{wid}", source_version=version)]
+            f"our_word:{wid}", source_version=version))]
         if gen > 0:
             # 来源被显式撤销：保留撤销状态（不是"从未有来源"）
             out.append(evidence_mod.make_evidence(
@@ -172,9 +182,9 @@ def _word_evidence(row, conn=None) -> list[dict]:
                     "source_binding_version": gen}))
         return out
     if _source_ref_valid(conn, source_ref):
-        return [evidence_mod.make_evidence(
+        return [with_range(evidence_mod.make_evidence(
             "word_verbatim", "our_words.text", text,
-            f"our_word:{wid}", source_version=version)]
+            f"our_word:{wid}", source_version=version))]
     # 来源版本变化/失效后不继续返回 verified word_verbatim；
     # 裁定（2026-10-04）：gap 细分——legacy raw 前缀/不可解析
     # 引用不得伪装成有效 provenance
@@ -182,9 +192,9 @@ def _word_evidence(row, conn=None) -> list[dict]:
               if isinstance(source_ref, str)
               and source_ref.startswith("raw_msg:")
               else "invalid_or_missing")
-    return [evidence_mod.make_evidence(
+    return [with_range(evidence_mod.make_evidence(
         "word_unverified", "our_words.text", text,
-        f"our_word:{wid}", source_version=version)] + [
+        f"our_word:{wid}", source_version=version))] + [
         evidence_mod.make_evidence(
             "structured_fact", "our_words.source_ref",
             "", f"our_word:{wid}",
@@ -276,6 +286,9 @@ def words_search(conn, plan: dict, limit: int | None = None) -> dict:
     hits = []
     for r in rows[:limit]:
         excerpt_text, truncated = evidence_mod.excerpt(r["text"])
+        evidence = _word_evidence(r, conn)
+        from .coverage import slice_metadata
+        metadata = slice_metadata(evidence[0], 0, len(excerpt_text))
         hits.append({
             "resource_ref": f"our_word:{r['word_id']}",
             "candidate_ref": f"our_word:{r['word_id']}",
@@ -296,7 +309,8 @@ def words_search(conn, plan: dict, limit: int | None = None) -> dict:
             "matched_fields": ["our_words.text"],
             "excerpt": excerpt_text,
             "truncated": truncated,
-            "evidence": _word_evidence(r, conn),
+            "evidence": evidence,
+            **metadata,
         })
 
     forgotten = conn.execute(
@@ -314,6 +328,60 @@ def words_search(conn, plan: dict, limit: int | None = None) -> dict:
         "forgotten_decision_state": config.WORDS_FORGOTTEN_DECISION_STATE,
         "index_rebuilt": False,
     }
+
+
+def fuse_dense(conn, plan: dict, words_hits: list[dict], coverage: dict) -> list[dict]:
+    """Fuse words lexical and Qwen candidates in the same authorised scope."""
+    from . import fusion, query_plan, words_semantic
+    from .coverage import slice_metadata
+
+    query = plan.get("semantic_query")
+    if not query:
+        return words_hits
+    where, params = query_plan.source_scope_sql(
+        query_plan.source_scope(plan), "w.speaker", "m.memory_date")
+    try:
+        dense = words_semantic.words_semantic_search(
+            conn, query, limit=config.RECALL_LEXICAL_K,
+            extra_where=where, extra_params=params)
+    except Exception:
+        coverage["words_dense"] = "provider_error"
+        return words_hits
+    if not dense["provider_active"]:
+        coverage["words_dense"] = "unavailable"
+    elif dense["pending_vectors"]:
+        coverage["words_dense"] = "partial_vectors_pending"
+        coverage["words_dense_pending_vectors"] = dense["pending_vectors"]
+    else:
+        coverage["words_dense"] = "complete_within_scope"
+    if not dense["hits"]:
+        return words_hits
+
+    dense_cards = []
+    for hit in dense["hits"]:
+        memory = conn.execute(
+            "SELECT current_version_no, memory_date FROM memories WHERE memory_id=?",
+            (hit["memory_id"],)).fetchone()
+        if memory is None:
+            continue
+        version = str(memory["current_version_no"])
+        ref = f"our_word:{hit['word_id']}"
+        evidence = _word_evidence({**hit, "current_version_no": version}, conn)
+        body = hit.get("text") or ""
+        dense_cards.append({
+            "resource_ref": ref, "candidate_ref": ref,
+            "word_id": hit["word_id"], "memory_id": hit["memory_id"],
+            "memory_date": memory["memory_date"], "channel": "words",
+            "representation": "full", "content_version": version,
+            "representation_version": version, "projection_version": config.PROJECTION_REVISION,
+            "matched_by": ["semantic"], "matched_fields": ["our_words"],
+            "speaker": hit.get("speaker"), "source_ref": hit.get("source_ref"),
+            "source_binding_version": int(hit.get("source_binding_version") or 0),
+            "excerpt": body, "evidence": evidence,
+            **slice_metadata(evidence[0], 0, len(body)),
+        })
+    return fusion.rrf_fuse({"lexical": fusion.family_rank(words_hits),
+                            "dense": fusion.family_rank(dense_cards)})
 
 
 def get_word(word_id: str) -> dict:

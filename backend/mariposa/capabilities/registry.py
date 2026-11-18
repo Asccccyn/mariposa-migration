@@ -1328,7 +1328,7 @@ def _word_source_correct(principal: Principal, a: dict) -> dict:
     if a.get("expected_source_version") is None:
         raise Forbidden("expected_source_version 必填（CB-007 来源绑定"
                         "换代计数）", code="SCHEMA_VIOLATION")
-    return atomic_write(
+    result = atomic_write(
         principal.principal_id, "memory.our_words.source.correct", op,
         {"word_id": a.get("word_id"),
          "expected_source_ref": a.get("expected_source_ref"),
@@ -1342,6 +1342,10 @@ def _word_source_correct(principal: Principal, a: dict) -> dict:
             replacement=a.get("replacement"), note=a.get("note"),
             conn=conn,
             expected_source_version=int(a["expected_source_version"])))
+
+    from ..retrieval import semantic
+    semantic.after_write()
+    return result
 
 
 def _relations_list(principal: Principal, a: dict) -> dict:
@@ -1475,12 +1479,21 @@ def _rebuild_index(principal: Principal, a: dict) -> dict:
 
 
 def _semantic_warmup(principal: Principal, a: dict) -> dict:
-    from ..retrieval import semantic as _sem
+    from .. import config
+    from ..retrieval import qwen_embed, semantic
+    if config.SEMANTIC_PROVIDER in semantic.LOCAL_PROVIDERS and not semantic.dense_ready():
+        qwen_embed.warmup()
+    result = semantic.backfill_all()
+    if result.get("skipped"):
+        return result
     with db.formal() as conn:
-        return _sem.warmup(conn)
-
-
-
+        total = conn.execute(
+            "SELECT COUNT(*) FROM retrieval_documents rd JOIN memories m"
+            " ON m.memory_id=rd.memory_id"
+            " WHERE m.visibility='active' AND length(rd.whitelist_body)>0"
+        ).fetchone()[0]
+    return {**result, "warmed": result["events_done"],
+            "already_ok": max(0, total - result["events_done"]), "total": total}
 
 
 def _presence_status(principal: Principal, a: dict) -> dict:

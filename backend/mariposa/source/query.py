@@ -1045,7 +1045,7 @@ def _token_spans(text: str) -> list[tuple[str, int, int]]:
     return spans
 
 
-def _locate_window(text: str, kw: str, radius: int = 60) -> str | None:
+def _locate_span(text: str, kw: str, radius: int) -> tuple[int, int] | None:
     """单个锚词的正文命中窗：token 序列匹配映射回原文；未命中 None。
 
     与检索表达式无关（三轮复审#5）——锚词是普通词面（如"中秋"），
@@ -1063,48 +1063,37 @@ def _locate_window(text: str, kw: str, radius: int = 60) -> str | None:
             end = spans[i + m - 1][2]
             lo = max(0, start - radius)
             hi = min(len(text), end + radius)
-            return (("…" if lo > 0 else "") + text[lo:hi]
-                    + ("…" if hi < len(text) else ""))
+            return lo, hi
     p = text.find(kw)
     if p >= 0:
         lo = max(0, p - radius)
         hi = min(len(text), p + len(kw) + radius)
-        return (("…" if lo > 0 else "") + text[lo:hi]
-                + ("…" if hi < len(text) else ""))
+        return lo, hi
     return None
 
 
-def anchors_window(text: str, anchors: list[str] | None,
-                   radius: int = 60) -> tuple[str, bool]:
-    """公开包装（R5 裁定 2026-11-03）：外部通道按锚词取正文命中窗。
-
-    与检索内部 _anchors_excerpt 同一规则：真实锚词可定位才有窗；
-    有锚词而全部定位失败返回 ("", False)——调用方不得凭空指定
-    裁切中心，只能回退整段逐字。"""
-    return _anchors_excerpt(text, None, anchors, radius=radius)
+def anchors_span(text: str, anchors: list[str] | None,
+                 radius: int = 60, keyword: str | None = None) -> tuple[int, int] | None:
+    """Canonical code-point offsets of the existing anchor window."""
+    cand = [a for a in (anchors or []) if a and a.strip()]
+    if not cand and keyword:
+        cand = [keyword]
+    if not cand or not text:
+        return 0, min(len(text), radius * 2)
+    for anchor in cand:
+        span = _locate_span(text, anchor, radius)
+        if span is not None:
+            return span
+    return None
 
 
 def _anchors_excerpt(text: str, keyword: str, anchors: list[str] | None,
                      radius: int = 60) -> tuple[str, bool]:
-    """锚词序列的命中窗：按序尝试，第一个能定位的锚词给出窗口。
-
-    全量审计 P2-05：有锚词而全部定位失败 → 返回 ("", False)——
-    头部窗是"真的但无关"的文本，冒充命中证据比没有证据更危险；
-    调用方标 excerpt_locator=failed，候选按 fail-closed 处理。
-    无锚词（浏览/无关键词）时头部窗合法，返回 (head, True)。"""
-    if not text:
-        return "", True
-    head = text[:radius * 2] + ("…" if len(text) > radius * 2 else "")
-    cand = [a for a in (anchors or []) if a and a.strip()]
-    if not cand and keyword:
-        cand = [keyword]
-    if not cand:
-        return head, True
-    for a in cand:
-        win = _locate_window(text, a, radius)
-        if win is not None:
-            return win, True
-    return "", False
+    span = anchors_span(text, anchors, radius, keyword)
+    if span is None:
+        return "", False
+    lo, hi = span
+    return ("…" if lo else "") + text[lo:hi] + ("…" if hi < len(text) else ""), True
 
 
 def _evidence_excerpt(row, keyword: str, radius: int = 60) -> str:

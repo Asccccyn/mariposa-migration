@@ -50,13 +50,13 @@ def section_view(name, value, historical_ids=()):
             return [fragment(v, mood_view(v) or {}) for v in value if v.get('text') or v.get('tags')]
         return mood_view(value)
     if name == 'our_words':
-        return [fragment(v, pick(v, ('word_id', 'speaker', 'text', 'source_ref', 'source_binding_version', 'source_gap'))) for v in value
+        return [fragment(v, pick(v, ('word_id', 'speaker', 'text', 'source_ref', 'source_binding_version', 'source_gap', 'coverage_ranges'))) for v in value
                 if isinstance(v.get('text'), str) and v['text'].strip()]
     if name == 'source':
         # Explicit third-layer results are flat messages, not internal binding rows.
         return [fragment(v, pick(v, ('range_index', 'conversation_id', 'conversation_title',
             'message_id', 'speaker', 'normalized_sender', 'occurred_date', 'occurred_at', 'text', 'attachments',
-            'char_offset_start', 'char_offset_end', 'changed', 'unavailable', 'reason')))
+            'char_offset_start', 'char_offset_end', 'changed', 'unavailable', 'reason', 'coverage_ranges')))
             for v in value if 'message_id' in v or v.get('unavailable')]
     if name == 'recollections':
         result = []
@@ -107,6 +107,7 @@ def detail_view(page, historical_ids=()):
     if 'memory' in sections and sections['memory'] is not None:
         memory = sections['memory']
         out.update(memory_view(memory))
+        out.update(pick(memory, ('coverage_ranges',)))
         span = memory.get('text_range')
         if span and (span[0] > 0 or statuses.get('memory') == 'partial'):
             out['text_range'] = deepcopy(span)

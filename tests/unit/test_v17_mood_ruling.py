@@ -66,20 +66,9 @@ class TestForbiddenSourcesNeverRecall:
     def test_forbidden_sources_never_enter_dense(self, actors, monkeypatch):
         """fake embedder：禁检来源词的语义向量不得召回（语料只含正文）。"""
         from mariposa import config as cfg
-        from mariposa.retrieval import semantic
-        import numpy as np
-        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "local_bge_zh")
-
-        def fake_embed(texts):
-            out = []
-            for t in texts:
-                compact = t.replace(" ", "")
-                out.append(np.asarray(
-                    [1.0, 0.0] if "雾隐" in compact else [0.0, 1.0],
-                    dtype=np.float32))
-            return out
-        monkeypatch.setattr(semantic, "embed", fake_embed)
-        from mariposa.memory import listing as mlisting
+        from tests.conftest import fake_qwen
+        monkeypatch.setattr(cfg, "SEMANTIC_PROVIDER", "qwen3e4b")
+        fake_qwen(monkeypatch, "雾隐")
         out = hold(actors["jiaming"], "河边普通散步正文")
         mid = out["memory_id"]
         r = registry.invoke(actors["jiaming"], "memory.recall.start",

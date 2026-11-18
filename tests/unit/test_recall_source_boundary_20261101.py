@@ -270,7 +270,7 @@ def test_t01_registry_echo_cannot_self_prove_and_old_wins(actors, monkeypatch):
     refs = [w["resource_ref"] for w in run_after["winners"]]
     assert f"source_msg:{cur[0]}" not in refs, "T01：当前消息不能自证过去"
     assert f"source_msg:{old[0]}" in refs, "T01：真正旧原文经同一检索路径胜出"
-    assert run_after["source_boundary"] == {"excluded": 1, "in_context": 0}
+    assert run_after["source_boundary"] == {"excluded": 1, "covered_ranges": 0}
 
 
 def test_t02_only_echo_in_store_no_fabrication(actors, monkeypatch):

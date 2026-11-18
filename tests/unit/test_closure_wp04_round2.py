@@ -189,11 +189,11 @@ class TestRound2FullChain:
             _seed_word(actors["jiaming"], "复述：事实支持场景的崧蓝")
             r1 = _start(actors)
             sid = r1["data"]["recall_session_id"]
-            # 闭集外
+            # The strict capability schema rejects an unknown enum before Round2.
             with pytest.raises(Forbidden) as e1:
                 _round2(actors, sid, reason="随便理由")
-            assert e1.value.detail["gate"]["reason_in_closed_set"] \
-                is False
+            assert e1.value.code == "SCHEMA_VIOLATION"
+            assert e1.value.detail["field"] == "reason"
             # 闭集内但无事实支持（Round1 交付正常，宣称无候选）
             with pytest.raises(Forbidden) as e2:
                 _round2(actors, sid, reason="NO_DELIVERABLE_CANDIDATE",

@@ -92,6 +92,14 @@ def _enforce_output_budget(packet: dict) -> dict:
     超限时按序裁剪证据片段并显式标 truncated/budget_truncated，
     不是只依赖 config 常量。"""
     import json as _json
+    from ..retrieval.coverage import slice_metadata
+
+    def crop(holder: dict, key: str, text: str) -> None:
+        metadata = slice_metadata(holder, 0, len(text))
+        holder[key] = text
+        holder.pop("coverage_ranges", None)
+        holder.pop("coverage_text_offset", None)
+        holder.update(metadata)
 
     def _carriers(c: dict) -> list:
         """CB-042：候选上所有正文载体——evidence snippets、excerpt、
@@ -127,12 +135,12 @@ def _enforce_output_budget(packet: dict) -> dict:
             if not isinstance(val, str) or not val:
                 continue
             if room_c <= 0:
-                holder[key] = ""  # 单卡额度耗尽：剩余载体清空
+                crop(holder, key, "")  # 单卡额度耗尽：剩余载体清空
                 over = True
                 continue
             if len(val) > room_c:
                 cut, _tr = _em.excerpt(val, limit=room_c)
-                holder[key] = cut
+                crop(holder, key, cut)
                 over = True
             room_c -= len(holder.get(key) or "")
         if over:
@@ -147,11 +155,11 @@ def _enforce_output_budget(packet: dict) -> dict:
                 if not isinstance(val, str) or not val:
                     continue
                 if exhausted:
-                    holder[key] = ""  # RA-016：额度耗尽清空剩余载体
+                    crop(holder, key, "")  # RA-016：额度耗尽清空剩余载体
                     c.setdefault("budget_flags", []).append("body_4000")
                     continue
                 if len(val) > room:
-                    holder[key] = val[:max(0, room)]
+                    crop(holder, key, val[:max(0, room)])
                     c.setdefault("budget_flags", []).append("body_4000")
                 room -= len(holder.get(key) or "")
                 if room <= 0:
@@ -167,7 +175,7 @@ def _enforce_output_budget(packet: dict) -> dict:
             for ev in reversed(c.get("evidence") or []):
                 snip = ev.get("snippet")
                 if isinstance(snip, str) and len(snip) > 60:
-                    ev["snippet"] = snip[:max(60, len(snip) // 2)]
+                    crop(ev, "snippet", snip[:max(60, len(snip) // 2)])
                     ev["truncated"] = True
                     c.setdefault("budget_flags", []).append("json_24576")
                     trimmed = True
@@ -209,7 +217,7 @@ def _finalize_cards(cards: list[dict]) -> list[dict]:
                          "source_ref", "source_binding_version",
                          "memory_date", "matched_by",
                          "matched_fields", "excerpt", "truncated", "evidence",
-                         "judge", "version_receipt",
+                         "judge", "version_receipt", "coverage_ranges", "coverage_text_offset",
                          "evidence_requirement_met")}
         card["evidence_requirement_met"] = evidence_mod.meets_requirement(
             card.get("evidence") or [], "verbatim_required")

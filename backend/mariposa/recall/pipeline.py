@@ -84,10 +84,16 @@ def raw_deep_search(principal, plan: dict, limit: int = 20,
         anchor_terms=anchors or None,
         exclude_ids=excluded or None,
         limit=limit, offset=offset)
+    from ..retrieval.coverage import source_span
     hits = []
     for h in res["hits"]:
+        ref = f"source_msg:{h['message_id']}"
+        full = h.get("text") or ""
+        span = source_query.anchors_span(full, anchors)
+        metadata = source_span(ref, full, *span, int(span[0] > 0)) if span else {}
         hits.append({
-            "resource_ref": f"source_msg:{h['message_id']}",
+            "resource_ref": ref,
+            **metadata,
             "channel": "raw",
             "provider_message_id": h["provider_message_id"],
             "conversation_id": h["provider_conversation_id"],
