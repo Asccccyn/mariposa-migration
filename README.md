@@ -1,8 +1,10 @@
 # mariposa
 
-当前源码分支为 `main`。生产 M 运行 `~/Projects/mariposa-releases/pkg4-mcp-exit-25c6cd15568b`（太平洋时间 2026-11-19 15:54，代码 `d983ba2ad332`，千问已就绪）。配套生产 E Host 和 Content 运行 `full-mcp-20261120-9385da539353`，E 库为 v79，E 源码分支为 `unified-main-20261102`。共享规则源为 `c52739d`，交付索引为 `e043905`。现行记忆语义见 [CURRENT](docs/memory_runtime/CURRENT.md)，`docs/memory_runtime/BASELINE.md` 保存 2026-09-26 的历史快照。
+当前源码分支为 `main`。太平洋时间 2026-11-20 08:42，生产 M 切至 `joint-hold-20261120-c2a646dc015c`（实现 `4b88973f3d36`，生成合同 `70c54abec599`）。配套 E Host 为 `joint-v80-20261120-1881310aaf67`，聊天库 v80，源码分支为 `unified-main-20261102`。Content 沿用 `full-mcp-20261120-9385da539353`。共享规则源为 `c52739d`，交付索引为 `e043905`。现行记忆语义见 [CURRENT](docs/memory_runtime/CURRENT.md)，`docs/memory_runtime/BASELINE.md` 保存 2026-09-26 的历史快照。
 
-- 2026-11-20（联合审计 D01、D09、V03，本地验证通过，待与 E 成对发布，M `4b88973f3d36`）。模型 MCP 的目录及调用退役手工记忆原文绑定和纠错，聚合 hold 移除会创建绑定的来源选区。普通 hold、原话、episode、本人管理及午夜 HTTP 绑定均通过定向验证。M 随原操作回执提供事务提交后观察时间 `commit_observed_at`，E 用它确认已到期的上海业务日批次。观察时间缺失时仍能按原操作核回，按已核实的确认时间保守分批。存词验收保留 `word_id` 和 `source_ref`。本次配套合同以 M 的生成制品为准。
+- 08:42 生产验收时，新 M 进程完成本地 Qwen3-Embedding-4B 预热，回填为 0 个事件、0 条存词。669 条记忆向量和 481 条词条向量（均为 2560 维）与切换前备份逐行一致。用 E 的模型身份读取 MCP 目录，可见工具由 53 项降至 52 项，来源绑定纠错工具和 hold 的两个绑定参数均已退役。M 首页、引用的 JS/CSS 及健康检查均通过。
+
+- 2026-11-20（联合审计 D01、D09、V03，已与 E Host 成对上线，M `4b88973f3d36`）。模型 MCP 的目录及调用退役手工记忆原文绑定和纠错，聚合 hold 移除会创建绑定的来源选区。普通 hold、原话、episode、本人管理及午夜 HTTP 绑定均通过定向验证。M 随原操作回执提供事务提交后观察时间 `commit_observed_at`，E 用它确认已到期的上海业务日批次。观察时间缺失时仍能按原操作核回，按已核实的确认时间保守分批。存词验收保留 `word_id` 和 `source_ref`。本次配套合同以 M 的生成制品为准。
 
 - 2026-11-19（包 4 已上线，代码 `d983ba2ad332`）。MCP 目录和调用均屏蔽 `source.binding.bind`。estómago 的 HTTP 权限和后台绑定沿用原路径。健康检查返回 HTTP 200，千问完成启动预热。16:03 I 正本迁移至 v11，五条正文与批准稿一致，历史版本和关联保留。estómago 沿原 bootstrap 接口从 M 读取 I。
 
