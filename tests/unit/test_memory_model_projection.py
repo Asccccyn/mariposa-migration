@@ -53,12 +53,21 @@ def test_normal_read_omits_envelope_empty_fields_and_duplicate_source_relations(
     source={'memory_id':'00453','complete':True,'next_cursor':None,'changed_since_surface':None,
             'section_status':{'memory':'complete','our_words':'complete','source':'complete','keeps':'empty'},
             'sections':{'memory':{'memory_id':'00453','original_title':'标题','text':'完整正文','memory_date':'2026-10-19','date_confidence':'unknown','held_at':'wrong-date','text_range':[0,4]},
-             'our_words':[{'word_id':'w1','source_ref':'s1','speaker':'jiaming','text':'！！ '},{'speaker':'qiaosheng','text':'  '}],
+             'our_words':[{'word_id':'w1','source_ref':'source_msg:s1','speaker':'jiaming','text':'！！ ','created_at':'internal'},{'speaker':'qiaosheng','text':'  '}],
              'source':[{'binding_id':'b','messages':[{'text':'duplicate'}]}],
              'recollections':[],'keeps':{'active_keepers':[],'marks':[]},
              'relations':[{'domain':'source_binding','relation_id':'b'},{'domain':'word_source','relation_id':'w1'}]}}
     before=copy.deepcopy(source)
-    assert detail_view(source)=={'memory_id':'00453','title':'标题','date':'2026-10-19','text':'完整正文','our_words':[{'speaker':'jiaming','text':'！！ '}]}
+    projected=detail_view(source)
+    assert {k:projected[k] for k in ('memory_id','title','date','text')}=={
+        'memory_id':'00453','title':'标题','date':'2026-10-19','text':'完整正文'}
+    assert not {'complete','next_cursor','section_status','source','relations','recollections','keeps'} & projected.keys()
+    [word]=projected['our_words']
+    # word_id locates a revision, while source_ref identifies the original evidence.
+    assert word['word_id']==source['sections']['our_words'][0]['word_id']
+    assert word['source_ref']==source['sections']['our_words'][0]['source_ref']
+    assert (word['speaker'],word['text'])==('jiaming','！！ ')
+    assert 'created_at' not in word
     assert source==before
 
 

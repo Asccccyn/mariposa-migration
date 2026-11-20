@@ -112,8 +112,33 @@ class TestAtomicHold:
                              {"operation_id": "hold-1"}, None)["data"]
         assert st["completed"] is True
         assert st["receipt"]["memory_id"] == r["memory_id"]
+        assert st["receipt"]["commit_observed_at"] == r["commit_observed_at"]
         assert st["memory_current"] == {"exists": True,
                                         "visibility": "active", "version": 1}
+
+    def test_losing_timing_evidence_keeps_the_original_committed_receipt(self, seeded):
+        jiaming = seeded["actors"]["jiaming"]
+        args = _hold_args(seeded)
+        # Fail only the metadata write after the independent domain COMMIT.
+        with db.formal() as conn:
+            conn.execute("""
+                CREATE TRIGGER reject_hold_commit_observation
+                BEFORE UPDATE OF result_ref ON idempotency_records
+                WHEN OLD.capability='memory.hold' AND OLD.idempotency_key LIKE 'op:%'
+                BEGIN SELECT RAISE(ABORT, 'synthetic observation unavailable'); END
+            """)
+        try:
+            r = registry.invoke(jiaming, "memory.hold", args, None)["data"]
+        finally:
+            with db.formal() as conn:
+                conn.execute("DROP TRIGGER reject_hold_commit_observation")
+        st = registry.invoke(jiaming, "memory.hold.status",
+                             {"operation_id": args["operation_id"]}, None)["data"]
+        assert st["completed"] is True
+        assert st["receipt"] == r
+        assert "commit_observed_at" not in r
+        with db.formal() as conn:
+            assert conn.execute("SELECT count(*) FROM memories").fetchone()[0] == 1
 
     def test_replay_no_duplicate_bucket(self, seeded):
         jiaming = seeded["actors"]["jiaming"]

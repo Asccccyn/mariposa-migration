@@ -16,7 +16,7 @@ import json
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from ..errors import MariposaError
+from ..errors import Forbidden, MariposaError
 from ..identity import Principal
 from ..identity import service as identity
 from . import registry
@@ -52,12 +52,13 @@ _MCP_FACE_BLOCKED = frozenset({
     "memory.recall.navigate",
     "memory.recall.status",
     "memory.recall.close",
-    # 包4（裁定6，2026-11-18）：source.binding.bind 退出char直连 MCP 面——
-    # 手工绑定记忆原文不再对模型开放。est 走 HTTP /api/capability transport
-    # （午夜后台绑定 sourceBindingDecision 不经 MCP 面，不受影响）；宿主用户本人
-    # 管理与网页在 HTTP 面，同样不受影响。从本集合移除即恢复 MCP 发现。
+    # 包4（裁定6）：手工创建、替换、撤销记忆原文绑定退出模型 MCP 面。
+    # 宿主用户本人管理和午夜可信绑定仍走 HTTP。
     "source.binding.bind",
+    "source.binding.correct",
 })
+
+_HOLD_BINDING_FIELDS = frozenset({"source_selections", "event_source_ranges"})
 
 
 def _transport_name(canonical: str) -> str:
@@ -101,6 +102,12 @@ def _tools_for(principal: Principal) -> list[dict]:
         from . import input_schemas
         schema = input_schemas.schema_for(cap.name) or {
             "type": "object", "properties": {}, "additionalProperties": True}
+        description = cap.description
+        if cap.name == "memory.hold":
+            schema = copy.deepcopy(schema)
+            for field in _HOLD_BINDING_FIELDS:
+                schema["properties"].pop(field, None)
+            description = "写入一条正式记忆（标题、分类、事件、同期心情、我们的话）。"
         # CR-03-R1（2026-10-04 复审 P2）：支持 compact_v1 的能力在
         # **传输层拷贝**的 schema 上声明 output_profile 枚举——标准
         # 客户端按 tools/list 的 inputSchema 构造参数，严格 schema
@@ -118,7 +125,7 @@ def _tools_for(principal: Principal) -> list[dict]:
                                "传 legacy 取全量）"}
         tools.append({
             "name": _transport_name(cap.name),
-            "description": cap.description,
+            "description": description,
             "inputSchema": schema,
             "annotations": {"readOnlyHint": not cap.write,
                             "idempotentHint": cap.idempotent},
@@ -331,14 +338,12 @@ async def handle(request: Request, profile: str) -> JSONResponse:
             _r = _proto_rate_guard(msg_id)
             return _r or _rpc_error(msg_id, -32600, "invalid content_envelope: expected text, single or dual")
         canonical = _canonical_name(name)
-        # RRA-001（回访 2026-10-09）：MCP 面不执行的能力——与 tools/list
-        # 同一套收口（发现/执行一致；web 令牌经 MCP 也不保留政策写权）
+        # 与 tools/list 共用同一套收口（web 令牌经 MCP 也不保留政策写权）。
         if canonical in _MCP_FACE_BLOCKED:
             _r = _proto_rate_guard(msg_id)
             return _r or _rpc_error(
                 msg_id, -32002,
-                "召回判断政策写仅人类网页（REST /api）面可执行；"
-                "MCP 面不导出、不执行该能力")
+                "该能力未向 MCP 开放。")
         # GATE-01：成功调用按能力分类计档（读扣读档、写扣写档，
         # 与 HTTP /api 通道同一档位语义）
         _cap = registry.REGISTRY.get(canonical)
@@ -352,6 +357,9 @@ async def handle(request: Request, profile: str) -> JSONResponse:
                 f"{'写入操作' if _kind == 'write' else '请求'}过于频繁，"
                 f"{_ws}s 后重试", 429, _ws)
         try:
+            if canonical == "memory.hold" and _HOLD_BINDING_FIELDS.intersection(arguments):
+                raise Forbidden("通过 MCP 保存记忆时不能绑定原文。请去掉原文选区后保存。",
+                                code="MCP_HOLD_SOURCE_BINDING_RETIRED")
             # P2-03（2026-10-05 审计）：同 HTTP invoke——同步 handler 让出
             # 事件循环（幂等待/DB busy 不再冻结整个服务）
             # default_output_profile="compact_v1"（审计 1005B）：MCP 面

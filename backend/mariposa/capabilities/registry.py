@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import sys
 import json
+import logging
+import sqlite3
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -566,6 +568,25 @@ def _hold_full(principal: Principal, a: dict) -> dict:
     receipt = atomic_write(principal.principal_id, "memory.hold", op,
                            hold_domain_payload(a), _fn)
     if not receipt.get("idempotent_replay"):
+        # The atomic receipt proves success. Its old timestamp was generated
+        # inside the transaction and does not prove visibility before midnight.
+        # Capture the first post-COMMIT observation before doing any further work.
+        observed_at = datetime.now(timezone.utc).isoformat()
+        observed_receipt = {**receipt, "commit_observed_at": observed_at}
+        try:
+            with db.formal() as conn:
+                stored = conn.execute(
+                    "UPDATE idempotency_records SET result_ref=?"
+                    " WHERE principal_id=? AND capability='memory.hold'"
+                    " AND idempotency_key=? AND status='completed'",
+                    (json.dumps(observed_receipt, ensure_ascii=False),
+                     principal.principal_id, f"op:{op}")).rowcount
+            if stored == 1:
+                receipt = observed_receipt
+        except sqlite3.Error:
+            # The domain transaction is already committed and recoverable by
+            # the original operation. Lack of timing evidence is not a write failure.
+            logging.getLogger(__name__).warning("hold_commit_observation_write_failed")
         from ..retrieval import semantic
         semantic.after_write(receipt["memory_id"])
     return receipt
