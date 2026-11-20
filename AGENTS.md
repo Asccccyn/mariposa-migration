@@ -22,6 +22,16 @@
 
 （背景：同日 estómago 仓 ba41c18 曾把另一路改到一半的 README 卷进提交，内容无损但归属交叉；本仓 debug 期多路进出，同风险。）
 
+## 发布必须带前端 dist（2026-11-19 立规）
+
+2026-11-19 核实，部分只打包后端的 release 缺少 `frontend/dist`，生产首页返回 503。后端 `app.py` 在**启动时**通过 `WEB_DIR.exists()` 判断是否注册页面和静态资源路由，因此补齐 dist 后需要在获批空档重启。当前 release 已补齐与前端源码逐字一致的 pkg2bind 构建产物，并验证首页与静态资源均为 200。发布或切换 release 时遵守以下规则。
+
+1. **打包前核对 `frontend/dist` 存在且非空**；没构建就先 `cd frontend && pnpm install && pnpm build`，
+   或从前端源码**逐文件一致**（diff 过 src 和 package.json）的上一版 release 拷贝。后端无改动的
+   批次也不许省——dist 跟 release 走，不跟代码改动走。
+2. **重启前分别核对当前进程的目录和 `~/Data/mariposa-secrets/start.sh` 的目标。** kickstart 会按启动脚本指向的 release 拉起服务。
+3. 验收不只是 `GET /health` 200：**`GET /` 必须返回前端 HTML（200）**，503 提示页等于发布不完整。
+
 ## 其他
 
 - 本目录与 D:\DevSpace（服务管理）、D:\superposition、D:\bobo-bridge 等同机共存，任何长驻进程都要显式声明端口与生命周期。

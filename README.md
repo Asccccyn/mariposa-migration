@@ -1,8 +1,10 @@
 # mariposa
 
-当前源码分支为 `main`。生产 M 运行 `~/Projects/mariposa-releases/pkg4-mcp-exit-25c6cd15568b`（太平洋时间 2026-11-19 15:54，代码 `d983ba2ad332`，千问已就绪），配套 E host 运行 `pkg4-system-guides-3661a851d849`（包 4 基础提交 `6c9aad7e8a9a`，另含 SDK 选集引导修正），E 源码分支为 `unified-main-20261102`。共享规则源为 `c52739d`，交付索引为 `e043905`。现行记忆语义见 [CURRENT](docs/memory_runtime/CURRENT.md)，`docs/memory_runtime/BASELINE.md` 保存 2026-09-26 的历史快照。
+当前源码分支为 `main`。生产 M 运行 `~/Projects/mariposa-releases/pkg4-mcp-exit-25c6cd15568b`（太平洋时间 2026-11-19 15:54，代码 `d983ba2ad332`，千问已就绪），配套 E host 运行 `pkg4-system-guides-3661a851d849`（包 4 基础提交 `6c9aad7e8a9a`，SDK 选集引导 `4126fbbd3fbc`），E 源码分支为 `unified-main-20261102`。共享规则源为 `c52739d`，交付索引为 `e043905`。现行记忆语义见 [CURRENT](docs/memory_runtime/CURRENT.md)，`docs/memory_runtime/BASELINE.md` 保存 2026-09-26 的历史快照。
 
 - 2026-11-19（包 4 已上线，代码 `d983ba2ad332`）。MCP 目录和调用均屏蔽 `source.binding.bind`。estómago 的 HTTP 权限和后台绑定沿用原路径。健康检查返回 HTTP 200，千问完成启动预热。16:03 I 正本迁移至 v11，五条正文与批准稿一致，历史版本和关联保留。estómago 沿原 bootstrap 接口从 M 读取 I。
+
+- 2026-11-19（生产网页恢复）。在当前 release 补齐 `frontend/dist`，复用前端源码和锁文件均逐字一致的 `pkg2bind-11d7ffa` 构建产物。复核首页 `GET /`、其引用的静态资源和 `/health` 均为 HTTP 200，千问在当前进程已就绪。发布检查见 [AGENTS.md](AGENTS.md)。
 
 - 2026-11-18（召回复审四项修复，已成对部署）。E 实现 `9c2582e`，M 实现 `8ee5596`。存词可定位获准读取的原始消息，以来源版本和范围判断覆盖。不同消息的同字邻句按各自说话人和来源进入判断。预算跳过的原话记为 incomplete，事件已在窗时仍可为原话缺项签发绑定目标和窗口的回执。原仓 223 项定向测试通过，5 项因缺历史评估材料跳过。复审包 8 组反例与对照均经真实 E 回合、隔离 M 和最终确认信封核实，110 项能力合同一致。太平洋时间 05:30:27 核实 E 运行 `recallreview-b7a5295`、M 运行 `recallreview-8889d97`。切换前在途回合为 0，切换后 E live/ready 与 M health 均为 HTTP 200。Qwen 就绪，启动回填 0 个事件、0 条存词。生产未写入测试数据，本次部署未发起付费模型调用。
 
