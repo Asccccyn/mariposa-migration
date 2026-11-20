@@ -52,6 +52,11 @@ _MCP_FACE_BLOCKED = frozenset({
     "memory.recall.navigate",
     "memory.recall.status",
     "memory.recall.close",
+    # 包4（裁定6，2026-11-18）：source.binding.bind 退出char直连 MCP 面——
+    # 手工绑定记忆原文不再对模型开放。est 走 HTTP /api/capability transport
+    # （午夜后台绑定 sourceBindingDecision 不经 MCP 面，不受影响）；宿主用户本人
+    # 管理与网页在 HTTP 面，同样不受影响。从本集合移除即恢复 MCP 发现。
+    "source.binding.bind",
 })
 
 
