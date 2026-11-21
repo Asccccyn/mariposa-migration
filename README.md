@@ -177,3 +177,7 @@ PYTEST
   Quotes/Review/Candidate/Proposal/Workspace Tasks/Legacy Raw/
   Memory archive）不再恢复；能力合同见 contracts/capabilities.v1.json
   （与 Registry 同源生成，`scripts/export_contracts.py` 刷新）
+
+## estómago v1.2 随机记忆本地基线
+
+`estomago_builtin` 绑定已具备 HTTP 只读 `memory.list` 的源码规则，MCP 仍隔离该能力。绑定签发、HTTP 分页与 MCP 隔离的 3 项定向验收通过。这一批提交记录本地实现。生产绑定由其自己的发布流程维护。

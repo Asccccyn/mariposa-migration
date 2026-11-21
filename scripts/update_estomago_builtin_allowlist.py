@@ -71,6 +71,8 @@ ALLOWLIST = [
     # —— 桶读/维护面 ——
     "memory.calendar", "memory.open", "memory.get", "memory.update", "memory.view.confirm",
     "memory.keep.revoke", "memory.keeps.list",
+    # est 宿主心跳：完整合格候选的只读分页，沿既有 HTTP 绑定调用。
+    "memory.list",
     # —— 删除评审面（char决定侧）——
     "memory.deletion.decide", "memory.deletion.get", "memory.deletion.list",
     # —— 媒体正本面（相册重构 P2，GLM_ALBUM_REFACTOR_EXECUTION 20261108）——
@@ -92,7 +94,7 @@ def main() -> int:
     with db.formal() as conn:
         rows = conn.execute(
             "SELECT binding_id, principal_id, revoked, capabilities_allowlist "
-            "FROM client_bindings WHERE entry_source = ? AND revoked = 0",
+            "FROM client_bindings WHERE entry_source = ? AND principal_id = 'jiaming' AND revoked = 0",
             (ENTRY_SOURCE,),
         ).fetchall()
         if not rows:
@@ -111,11 +113,13 @@ def main() -> int:
             if args.dry_run:
                 print(f"{r['binding_id']}: dry-run——将从 {len(json.loads(old)) if old else 'unrestricted'} 项更新为 {len(ALLOWLIST)} 项")
                 continue
-            conn.execute(
-                "UPDATE client_bindings SET capabilities_allowlist = ? WHERE binding_id = ?",
-                (target, r["binding_id"]),
+            written = conn.execute(
+                "UPDATE client_bindings SET capabilities_allowlist = ? WHERE binding_id = ?"
+                " AND entry_source = ? AND principal_id = 'jiaming' AND revoked = 0",
+                (target, r["binding_id"], ENTRY_SOURCE),
             )
-            print(f"{r['binding_id']}: 白名单已更新为 {len(ALLOWLIST)} 项（principal={r['principal_id']}）")
+            if written.rowcount:
+                print(f"{r['binding_id']}: 白名单已更新为 {len(ALLOWLIST)} 项（principal={r['principal_id']}）")
 
     if changed and not args.dry_run:
         backup_path.write_text(json.dumps(

@@ -61,6 +61,13 @@ _MCP_FACE_BLOCKED = frozenset({
 _HOLD_BINDING_FIELDS = frozenset({"source_selections", "event_source_ranges"})
 
 
+def _mcp_face_blocked(principal: Principal, capability: str) -> bool:
+    # est 内置绑定的分页是宿主心跳内部读取，不向模型 MCP 扩展目录。
+    return capability in _MCP_FACE_BLOCKED or (
+        principal.entry_source == "estomago_builtin" and capability == "memory.list"
+    )
+
+
 def _transport_name(canonical: str) -> str:
     return _T_PREFIX + canonical.replace(".", "_")
 
@@ -82,7 +89,7 @@ def _tools_for(principal: Principal) -> list[dict]:
             continue
         # RRA-001（回访 2026-10-09）：MCP 面不导出的能力（政策写网页
         # 独占——发现与执行双收口；含持 web 令牌的合法调用者）
-        if cap.name in _MCP_FACE_BLOCKED:
+        if _mcp_face_blocked(principal, cap.name):
             continue
         # 受限服务凭据（迁移 30）：工具清单与 HTTP invoke 同源过滤——
         # 受限 binding 的 tools/list 不得披露/放行白名单外能力
@@ -339,7 +346,7 @@ async def handle(request: Request, profile: str) -> JSONResponse:
             return _r or _rpc_error(msg_id, -32600, "invalid content_envelope: expected text, single or dual")
         canonical = _canonical_name(name)
         # 与 tools/list 共用同一套收口（web 令牌经 MCP 也不保留政策写权）。
-        if canonical in _MCP_FACE_BLOCKED:
+        if _mcp_face_blocked(principal, canonical):
             _r = _proto_rate_guard(msg_id)
             return _r or _rpc_error(
                 msg_id, -32002,
