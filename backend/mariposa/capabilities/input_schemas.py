@@ -1374,6 +1374,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "operation_id": {"type": "string", "minLength": 1},
             "conversation_scope": {"type": "string", "minLength": 1},
             "candidate_snapshot_ref": {"type": "string", "minLength": 1},
+            "words_view": {"type": "string", "enum": ["memory_with_words"]},
             # R1（裁定 2026-11-03）：预算贯穿 prepare→validate→check，
             # 同 job 同值（属操作载荷）；validate/check 接收并计入
             # payload_hash，消费点在 prepare 的赢家选择。

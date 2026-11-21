@@ -533,6 +533,31 @@ def words_current_state(conn, word_id: str) -> dict | None:
     }
 
 
+def saved_memory_for_words(conn, memory_id: str) -> dict | None:
+    """Read only the current event body and its ordered saved quotations."""
+    from ..errors import NotFound
+    from ..retrieval.coverage import text_ranges, word_ranges
+    try:
+        memory = mem_service.get(conn, memory_id)
+    except NotFound:
+        return None
+    if memory["visibility"] != "active" or memory.get("content_gap") or not memory.get("text"):
+        return None
+    version = str(memory["version"])
+    text = memory["text"]
+    ranges = text_ranges(f"memory:{memory_id}", version, text, text)
+    words = []
+    for row in conn.execute(
+        "SELECT word_id, speaker, text, source_ref, source_binding_version "
+        "FROM memory_our_words WHERE memory_id=? ORDER BY ordinal, word_id", (memory_id,)
+    ):
+        words.append({"speaker": row["speaker"], "text": row["text"]})
+        ranges.extend(word_ranges(conn, f"our_word:{row['word_id']}", version,
+                                  row["source_binding_version"], row["text"], row["text"],
+                                  row["source_ref"], row["speaker"]))
+    return {"matched_memory": {"text": text, "our_words": words}, "coverage_ranges": ranges}
+
+
 def words_facts(entry: dict) -> dict:
     """words 证据的确定性事实面（service/judge 共用）：说话人来自
     our_words 正式字段（不猜）；证据等级 word_verbatim/word_unverified。"""

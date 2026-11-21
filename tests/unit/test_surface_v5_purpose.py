@@ -135,9 +135,9 @@ def _seed_source(conv, rows):
                 " VALUES(?, ?)", (mid, normalize_search_text(text)))
 
 
-def _validate(actors, run_id, text, op="v5-val"):
+def _validate(actors, run_id, text, op="v5-val", **options):
     return _invoke(actors, "memory.surfacing.validate", {
-        "operation_id": op, "conversation_scope": "room-1",
+        **options, "operation_id": op, "conversation_scope": "room-1",
         "candidate_snapshot_ref": run_id,
         "source_input_ref": {"message_id": "m1", "revision": 1},
         "target_input": {"message_id": "m1", "revision": 1, "sequence": 10,

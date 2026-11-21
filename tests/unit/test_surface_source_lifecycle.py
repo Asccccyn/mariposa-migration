@@ -185,6 +185,39 @@ def test_source_continuation_rejects_revision_on_not_yet_read_page(actors, monke
     assert err.value.code == "DETAIL_SNAPSHOT_STALE"
 
 
+def test_word_hit_delivers_current_parent_and_all_saved_words_as_one_unit(actors, monkeypatch):
+    from mariposa.memory import our_words
+    _policy_on(monkeypatch)
+    _seed_source("parent-view", [
+        ("match", "assistant", 1, "月亮原话。"), ("other", "human", 2, "另外一句。"),
+        ("later", "human", 3, "后来补了一句。")])
+    saved = _hold(actors, 0, text="完整的事件正文。", our_words=[
+        {"speaker":"jiaming", "text":"月亮原话。", "source_ref":"source_msg:match"},
+        {"speaker":"qiaosheng", "text":"另外一句。", "source_ref":"source_msg:other"}])
+    judge.set_transport_for_tests(PurposeTransport())
+    plan = {**PLAN, "breadth":"related", "queries":[*PLAN["queries"], {
+        "need_kind":"words", "need":"找另一位说话人的第二句", "semantic":"另外一句",
+        "keywords":["另外一句"], "speaker":"qiaosheng", "time_hint":None}]}
+    prepared = _invoke(actors, "memory.surfacing.prepare", _prepare_args(TEXT, plan))["data"]
+    assert prepared["selected_count"] == 2
+    snap = prepared["candidate_snapshot_ref"]
+    reply = _validate(actors, snap, TEXT, words_view="memory_with_words")
+    item, = reply["items"]
+    assert item["kind"] == "words" and item["memory_id"] == saved["memory_id"]
+    assert item["matched_memory"] == {"text":"完整的事件正文。", "our_words":[
+        {"speaker":"jiaming", "text":"月亮原话。"}, {"speaker":"qiaosheng", "text":"另外一句。"}]}
+    refs = {r["resource_ref"] for r in item["coverage_ranges"]}
+    assert f"memory:{saved['memory_id']}" in refs
+    assert len([r for r in refs if r.startswith("our_word:")]) == 2
+    assert _check(actors, reply["validation_receipt"])["valid"]
+    small = _validate(actors, snap, TEXT, "small-budget", words_view="memory_with_words",
+                      delivery_budget_bytes=10)
+    assert small["items"] == []
+    our_words.append("jiaming", saved["memory_id"], [
+        {"speaker":"qiaosheng","text":"后来补了一句。","source_ref":"source_msg:later"}])
+    assert not _check(actors, reply["validation_receipt"])["valid"]
+
+
 def test_word_grant_does_not_require_raw_context_grant(actors, monkeypatch):
     _policy_on(monkeypatch)
     monkeypatch.setattr(config, "RECALL_RAW_FALLBACK_ENABLED", False)
@@ -202,6 +235,11 @@ def test_word_grant_does_not_require_raw_context_grant(actors, monkeypatch):
     assert view["context_available"] is False and "context" not in view
     v = _validate(actors, p["candidate_snapshot_ref"], TEXT)
     assert v["status"] == "ready" and not v["items"][0].get("source_context_text")
+
+    restricted = _validate(actors, p["candidate_snapshot_ref"], TEXT, "no-event-grant",
+                           words_view="memory_with_words")
+    assert restricted["items"] == []
+    assert restricted["reason_code"] == "SURFACE_OUTBOUND_NOT_GRANTED"
 
 
 def test_event_grant_does_not_authorize_word_body(actors, monkeypatch):
