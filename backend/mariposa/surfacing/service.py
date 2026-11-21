@@ -1019,6 +1019,9 @@ def _validate_inner(principal, a: dict) -> dict:
     labels = {"qiaosheng": names.get("owner", "用户"), "jiaming": names.get("assistant", "助手")}
     access_blocked_needs = set()
     delivered_quotes = set()
+    grants = jp.get("allowed_data") or {}
+    memory_view = a.get("words_view") == "memory_with_words"
+    include_words = bool(grants.get(judge_mod.candidate_grant("words"))) if memory_view else None
 
     def record_quote(winner):
         for ev in [winner["event_id"], *(winner.get("merged_event_ids") or [])]:
@@ -1046,8 +1049,7 @@ def _validate_inner(principal, a: dict) -> dict:
             continue
         parts = w.get("source_context_parts") or []
         selected_parts = [parts[i] for i in asm.checks.get("context_parts", []) if i < len(parts)]
-        full_words = w.get("kind") == "words" and a.get("words_view") == "memory_with_words"
-        if full_words:
+        if memory_view and w.get("kind") == "words":
             selected_parts = []
         if selected_parts or w.get("kind") == "source":
             from ..retrieval import raw_access
@@ -1124,29 +1126,39 @@ def _validate_inner(principal, a: dict) -> dict:
                 items[-1]["source_context_parts"] = context_parts
             record_quote(w)
             continue
-        if w.get("kind") == "words":
-            # words 证据：引语原文/说话人/来源绑定按当前 our_words 行复核
-            if full_words and not (jp.get("allowed_data") or {}).get(judge_mod.candidate_grant("event")):
-                access_blocked_needs.update([w["event_id"], *(w.get("merged_event_ids") or [])])
-                rejected += 1
-                reason_code = reason_code or "SURFACE_OUTBOUND_NOT_GRANTED"
-                continue
+        word_hit = w.get("kind") == "words"
+        if memory_view and not grants.get(judge_mod.candidate_grant("event")):
+            access_blocked_needs.update([w["event_id"], *(w.get("merged_event_ids") or [])])
+            rejected += 1
+            reason_code = reason_code or "SURFACE_OUTBOUND_NOT_GRANTED"
+            continue
+        # The judged hit and the primary model's display material must agree
+        # within a single read transaction. Display fields never go to the judge.
+        try:
             with db.formal() as conn:
                 conn.execute("BEGIN")
-                cur = cand_mod.words_current_state(conn, str(w.get("word_id") or ""))
-                bundle = cand_mod.saved_memory_for_words(conn, cur["memory_id"]) if full_words and cur else None
-            if full_words and (bundle is None or cur["memory_id"] != w.get("memory_id")):
+                word = cand_mod.words_current_state(conn, str(w["word_id"])) if word_hit else None
+                memory = (cand_mod.memory_current_state(conn, w["memory_id"], include_words=include_words)
+                          if memory_view or not word_hit else None)
+        except NotFound:
+            rejected += 1
+            reason_code = reason_code or "SURFACE_VERSION_STALE"
+            continue
+        bundle = memory.get("bundle") if memory else None
+        if memory_view:
+            if bundle is None or (word_hit and (not word or word["memory_id"] != w["memory_id"])):
                 rejected += 1
                 reason_code = reason_code or "SURFACE_VERSION_STALE"
                 continue
-            if bundle is not None:
-                size = len(json.dumps(bundle["matched_memory"], ensure_ascii=False,
-                                      separators=(",", ":")).encode("utf-8"))
-                limit = int(policy.get("max_event_body_bytes") or config.SURFACE_MAX_EVENT_BODY_BYTES)
-                if size > min(limit, int(a.get("delivery_budget_bytes") or limit)):
-                    rejected += 1
-                    reason_code = reason_code or "SURFACE_BODY_TOO_LARGE"
-                    continue
+            size = len(json.dumps(bundle["matched_memory"], ensure_ascii=False,
+                                  separators=(",", ":")).encode("utf-8"))
+            limit = int(policy.get("max_event_body_bytes") or config.SURFACE_MAX_EVENT_BODY_BYTES)
+            if size > min(limit, int(a.get("delivery_budget_bytes") or limit)):
+                rejected += 1
+                reason_code = reason_code or "SURFACE_BODY_TOO_LARGE"
+                continue
+        if word_hit:
+            cur = word
             if cur is None:
                 rejected += 1
                 reason_code = reason_code or "SURFACE_VERSION_STALE"
@@ -1198,7 +1210,8 @@ def _validate_inner(principal, a: dict) -> dict:
                 "source_body_hash": w.get("source_body_hash"),
             })
             if bundle is not None:
-                items[-1].update(bundle)
+                items[-1].update(bundle, memory_date=memory["memory_date"],
+                                 date_confidence=memory["date_confidence"])
                 # The automatic words view contains saved material from the parent,
                 # without the separate raw-message review context.
                 for field in ("source_context_text", "source_context_parts", "source_context_ranges"):
@@ -1207,13 +1220,7 @@ def _validate_inner(principal, a: dict) -> dict:
             continue
         # 版本/正文/跨域向量复核：赢家与当前正式状态不一致 → 该事件
         # 零注入（不退第二名，R23/R34）
-        try:
-            with db.formal() as conn:
-                cur = cand_mod.memory_current_state(conn, w["memory_id"])
-        except NotFound:
-            rejected += 1
-            reason_code = reason_code or "SURFACE_VERSION_STALE"
-            continue
+        cur = memory
         stale = (str(cur["content_version"]) != str(w["content_version"])
                  or _hash(cur["event_text"]) != w["body_hash"]
                  or cur["domain_versions"] != (w.get("domain_versions")
@@ -1255,18 +1262,20 @@ def _validate_inner(principal, a: dict) -> dict:
             "body_hash": w["body_hash"],
             "coverage_ranges": w.get("coverage_ranges") or [],
             "detail_ref": detail_ref,
+            **(bundle or {}),
         })
 
     # A bucket's full projection covers all its word hits and its event hit.
     # Keep a single validated reference while preserving the order of other buckets.
-    bundled = {item["memory_id"] for item in items if "matched_memory" in item}
-    if bundled:
+    word_buckets = {item["memory_id"] for item in items
+                    if item.get("kind") == "words" and "matched_memory" in item}
+    if word_buckets:
         unique_items = []
         sent_buckets = set()
         for item in items:
             mid = item.get("memory_id")
-            if mid in bundled:
-                if "matched_memory" not in item or mid in sent_buckets:
+            if mid in word_buckets:
+                if item.get("kind") != "words" or mid in sent_buckets:
                     continue
                 sent_buckets.add(mid)
             unique_items.append(item)
@@ -1370,39 +1379,51 @@ def check(principal, a: dict) -> dict:
                     or not raw_access.judge_outbound_authorization(jp)[0]):
                 grant_denied = True
                 continue
-        with db.formal() as conn:
-            if item.get("kind") == "words":
-                conn.execute("BEGIN")
-                cur = cand_mod.words_current_state(
-                    conn, str(item.get("word_id") or ""))
-                if cur is None or _hash(cur["quote_text"]) != item["body_hash"]:
-                    continue
-                if "matched_memory" in item:
-                    if not (jp.get("allowed_data") or {}).get(judge_mod.candidate_grant("event")):
-                        grant_denied = True
-                        continue
-                    if cur["memory_id"] != item["memory_id"] or cur["memory_version"] != item["memory_version"]:
-                        continue
-                    current = cand_mod.saved_memory_for_words(conn, cur["memory_id"])
-                    if current is None or any(current[key] != item[key] for key in current):
-                        continue
-                accepted.append(item["detail_ref"])
-                continue
-            if item.get("kind") == "source":
-                cur = cand_mod.source_current_state(
-                    conn, str(item.get("source_id") or ""))
-                if cur is None or _hash(cur["text"]) != item["body_hash"]:
-                    continue
-                accepted.append(item["detail_ref"])
-                continue
-            try:
-                cur = cand_mod.memory_current_state(
-                    conn, item["memory_id"])
-            except Exception:
-                continue   # 桶已删 → 该项不通过（DETAIL_NOT_FOUND 语义）
-        if (str(cur["content_version"]) != item["memory_version"]
-                or _hash(cur["event_text"]) != item["body_hash"]):
+        view = item.get("matched_memory")
+        grants = jp.get("allowed_data") or {}
+        words_granted = bool(grants.get(judge_mod.candidate_grant("words")))
+        if view is not None and (not grants.get(judge_mod.candidate_grant("event"))
+                                 or (view["our_words"] and not words_granted)):
+            grant_denied = True
             continue
+        with db.formal() as conn:
+            conn.execute("BEGIN")
+            if item.get("kind") == "source":
+                cur = cand_mod.source_current_state(conn, str(item.get("source_id") or ""))
+                if cur is not None and _hash(cur["text"]) == item["body_hash"]:
+                    accepted.append(item["detail_ref"])
+                continue
+            if item.get("kind") == "words":
+                word = cand_mod.words_current_state(conn, str(item.get("word_id") or ""))
+                if word is None or _hash(word["quote_text"]) != item["body_hash"]:
+                    continue
+                if view is None:
+                    accepted.append(item["detail_ref"])
+                    continue
+                if word["memory_id"] != item["memory_id"]:
+                    continue
+            try:
+                cur = cand_mod.memory_current_state(conn, item["memory_id"],
+                      include_words=words_granted if view is not None else None)
+            except NotFound:
+                continue
+        if cur["content_version"] != item["memory_version"]:
+            continue
+        if item.get("kind") != "words" and _hash(cur["event_text"]) != item["body_hash"]:
+            continue
+        if view is not None:
+            current = cur["bundle"]
+            if current is None:
+                continue
+            if "mood_tags" not in view:
+                # Existing receipts froze just text and words. Validate their
+                # exact historical projection without inventing new fields.
+                current["matched_memory"].pop("mood_tags", None)
+                current["matched_memory"].pop("title", None)
+            elif cur["memory_date"] != item["memory_date"] or cur["date_confidence"] != item["date_confidence"]:
+                continue
+            if any(current[key] != item[key] for key in current):
+                continue
         accepted.append(item["detail_ref"])
     if not accepted and receipt["status"] != "issued_missing":
         return invalid("SURFACE_OUTBOUND_NOT_GRANTED" if grant_denied else "SURFACE_VERSION_STALE")

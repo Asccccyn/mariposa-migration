@@ -79,10 +79,10 @@ def domain_version_vector(conn, memory_id: str) -> dict:
     }
 
 
-def memory_current_state(conn, memory_id: str) -> dict:
+def memory_current_state(conn, memory_id: str, *, include_words: bool | None = None) -> dict:
     """check/detail/validate 复核用：当前正文+日期（单日与区间）+版本向量。"""
     full = mem_service.get(conn, memory_id)
-    return {
+    state = {
         "memory_id": memory_id,
         "content_version": str(full.get("version") or ""),
         "memory_date": full.get("memory_date"),
@@ -92,6 +92,9 @@ def memory_current_state(conn, memory_id: str) -> dict:
         "event_text": full.get("text") or "",
         "domain_versions": domain_version_vector(conn, memory_id),
     }
+    if include_words is not None:
+        state["bundle"] = _memory_delivery_bundle(conn, full, include_words)
+    return state
 
 
 # ======================================================================
@@ -533,29 +536,28 @@ def words_current_state(conn, word_id: str) -> dict | None:
     }
 
 
-def saved_memory_for_words(conn, memory_id: str) -> dict | None:
-    """Read only the current event body and its ordered saved quotations."""
-    from ..errors import NotFound
+def _memory_delivery_bundle(conn, memory: dict, include_words: bool) -> dict | None:
+    """Owner/model display fields of the current memory, read in one formal snapshot."""
     from ..retrieval.coverage import text_ranges, word_ranges
-    try:
-        memory = mem_service.get(conn, memory_id)
-    except NotFound:
-        return None
     if memory["visibility"] != "active" or memory.get("content_gap") or not memory.get("text"):
         return None
+    memory_id = memory["memory_id"]
     version = str(memory["version"])
     text = memory["text"]
     ranges = text_ranges(f"memory:{memory_id}", version, text, text)
-    words = []
-    for row in conn.execute(
-        "SELECT word_id, speaker, text, source_ref, source_binding_version "
-        "FROM memory_our_words WHERE memory_id=? ORDER BY ordinal, word_id", (memory_id,)
-    ):
-        words.append({"speaker": row["speaker"], "text": row["text"]})
-        ranges.extend(word_ranges(conn, f"our_word:{row['word_id']}", version,
-                                  row["source_binding_version"], row["text"], row["text"],
-                                  row["source_ref"], row["speaker"]))
-    return {"matched_memory": {"text": text, "our_words": words}, "coverage_ranges": ranges}
+    view = {"text": text, "our_words": [], "mood_tags": (memory.get("mood") or {}).get("tags", [])}
+    if memory.get("original_title"):
+        view["title"] = memory["original_title"]
+    if include_words:
+        for row in conn.execute(
+            "SELECT word_id, speaker, text, source_ref, source_binding_version "
+            "FROM memory_our_words WHERE memory_id=? ORDER BY ordinal, word_id", (memory_id,)
+        ):
+            view["our_words"].append({"speaker": row["speaker"], "text": row["text"]})
+            ranges.extend(word_ranges(conn, f"our_word:{row['word_id']}", version,
+                                      row["source_binding_version"], row["text"], row["text"],
+                                      row["source_ref"], row["speaker"]))
+    return {"matched_memory": view, "coverage_ranges": ranges}
 
 
 def words_facts(entry: dict) -> dict:

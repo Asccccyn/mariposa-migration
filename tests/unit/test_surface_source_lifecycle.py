@@ -204,7 +204,7 @@ def test_word_hit_delivers_current_parent_and_all_saved_words_as_one_unit(actors
     reply = _validate(actors, snap, TEXT, words_view="memory_with_words")
     item, = reply["items"]
     assert item["kind"] == "words" and item["memory_id"] == saved["memory_id"]
-    assert item["matched_memory"] == {"text":"完整的事件正文。", "our_words":[
+    assert item["matched_memory"] == {"title":"标题0", "mood_tags":[], "text":"完整的事件正文。", "our_words":[
         {"speaker":"jiaming", "text":"月亮原话。"}, {"speaker":"qiaosheng", "text":"另外一句。"}]}
     refs = {r["resource_ref"] for r in item["coverage_ranges"]}
     assert f"memory:{saved['memory_id']}" in refs
@@ -216,6 +216,57 @@ def test_word_hit_delivers_current_parent_and_all_saved_words_as_one_unit(actors
     our_words.append("jiaming", saved["memory_id"], [
         {"speaker":"qiaosheng","text":"后来补了一句。","source_ref":"source_msg:later"}])
     assert not _check(actors, reply["validation_receipt"])["valid"]
+
+
+def test_event_hit_carries_saved_scene_and_rechecks_its_display_fields(actors, monkeypatch):
+    from mariposa.memory import extras
+    _policy_on(monkeypatch)
+    saved_text = "我们去海边散步。"
+    saved_quote = "合成的当时原话。"
+    saved = _hold(actors, 0, text=saved_text, original_title="蓝色信封",
+                  mood={"tags":["开心"], "text":"这段心情笔记不进入浮现"},
+                  our_words=[{"speaker":"qiaosheng", "text":saved_quote}])
+    transport = PurposeTransport()
+    judge.set_transport_for_tests(transport)
+    query = "一起去海边散步"
+    plan = {"purpose":"找海边散步的记忆", "route":"event", "breadth":"single",
+            "queries":[{"need_kind":"event", "need":"海边散步的经历",
+                        "semantic":query, "keywords":["海边"]}]}
+    prep = _invoke(actors, "memory.surfacing.prepare", _prepare_args(query, plan))["data"]
+    ref = prep["candidate_snapshot_ref"]
+    legacy = _validate(actors, ref, query, "legacy")
+    assert "matched_memory" not in legacy["items"][0]
+    result = _validate(actors, ref, query, "scene", words_view="memory_with_words")
+    item, = result["items"]
+    assert item["kind"] == "event" and item["memory_date"] == "2026-07-09"
+    assert item["matched_memory"] == {"title":"蓝色信封", "mood_tags":["开心"],
+                                      "text":saved_text, "our_words":[
+                                          {"speaker":"qiaosheng", "text":saved_quote}]}
+    assert {r["resource_ref"].split(":")[0] for r in item["coverage_ranges"]} == {"memory", "our_word"}
+    assert _check(actors, result["validation_receipt"])["valid"]
+    # The primary model may see the bucket title. The independent judge still
+    # receives its approved event evidence without the new display material.
+    assert transport.calls
+    for call in transport.calls:
+        for candidate in call["state"]["candidates"]:
+            assert candidate["text"] == saved_text
+            assert not ({"title", "original_title", "mood_tags", "our_words"} & candidate.keys())
+    assert "这段心情笔记" not in json.dumps(item, ensure_ascii=False)
+    extras.update_mood("jiaming", saved["memory_id"], {"tags":["爱"]})
+    assert not _check(actors, result["validation_receipt"])["valid"]
+
+    refreshed = _validate(actors, ref, query, "new-mood", words_view="memory_with_words")
+    assert refreshed["items"][0]["matched_memory"]["mood_tags"] == ["爱"]
+    with db.formal() as conn:
+        conn.execute("UPDATE recall_judge_policy SET allowed_data=? WHERE id=1",
+                     (json.dumps({"event_excerpt":True, "current_dialogue":True, "structured_metadata":True}),))
+    assert _check(actors, refreshed["validation_receipt"])["reason_code"] == "SURFACE_OUTBOUND_NOT_GRANTED"
+    event_only = _validate(actors, ref, query, "event-grant", words_view="memory_with_words")
+    allowed, = event_only["items"]
+    assert allowed["matched_memory"]["text"] == saved_text
+    assert allowed["matched_memory"]["our_words"] == []
+    assert [r["resource_ref"] for r in allowed["coverage_ranges"]] == [f"memory:{saved['memory_id']}"]
+    assert _check(actors, event_only["validation_receipt"])["valid"]
 
 
 def test_word_grant_does_not_require_raw_context_grant(actors, monkeypatch):
