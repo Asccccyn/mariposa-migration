@@ -218,6 +218,73 @@ def test_word_hit_delivers_current_parent_and_all_saved_words_as_one_unit(actors
     assert not _check(actors, reply["validation_receipt"])["valid"]
 
 
+def test_raw_context_and_saved_words_use_distinct_delivery_views(actors, monkeypatch):
+    _policy_on(monkeypatch)
+    quote = "月亮原话：我们周末见。"
+    correction = "是说周六，不是周日。"
+    worker = archive_actor.__wrapped__(actors)
+    archived = ingest.ingest(worker, _req("context-view", [
+        _msg("center", 1, quote, sender="assistant"),
+        _msg("correction", 2, correction, sender="user",
+             pred={"origin_message_id": "center", "revision": 1}),
+        _msg("other", 3, "这句与问题无关。", sender="user",
+             pred={"origin_message_id": "correction", "revision": 1}),
+    ]))["messages"]
+    center_ref, correction_ref = ["source_msg:" + message["source_message_id"] for message in archived[:2]]
+    parent_text = "完整的事件正文。"
+    _hold(actors, 0, text=parent_text, our_words=[
+        {"speaker": "jiaming", "text": quote, "source_ref": center_ref}])
+    judge.set_transport_for_tests(PurposeTransport(context_parts=[0]))
+    raw_query = {**PLAN["queries"][0], "source_mode": "raw_context"}
+    saved_query = {**PLAN["queries"][0], "source_mode": "words_only"}
+    plan = {**PLAN, "breadth": "related", "queries": [saved_query, raw_query]}
+    prepared = _invoke(actors, "memory.surfacing.prepare", _prepare_args(TEXT, plan))["data"]
+    snapshot = prepared["candidate_snapshot_ref"]
+
+    delivered = _validate(actors, snapshot, TEXT, words_view="memory_with_words")
+    assert delivered["status"] == "ready" and "missing" not in delivered
+    saved, raw = delivered["items"]
+    assert saved["matched_memory"]["text"] == parent_text
+    assert "source_context_parts" not in saved
+    assert raw["kind"] == "words" and raw["quote_text"] == quote
+    assert raw["raw_context_needs"] == ["ev_2"]
+    assert "matched_memory" not in raw
+    part, = raw["source_context_parts"]
+    assert part["text"] == correction and correction in raw["source_context_text"]
+    assert [r["resource_ref"] for r in raw["source_context_ranges"]] == [correction_ref]
+    assert center_ref in {r["resource_ref"] for r in raw["coverage_ranges"]}
+    assert _check(actors, delivered["validation_receipt"])["accepted_detail_refs"] == [
+        saved["detail_ref"], raw["detail_ref"]]
+
+    raw_plan = {**PLAN, "queries": [raw_query]}
+    prepared = _invoke(actors, "memory.surfacing.prepare",
+                       _prepare_args(TEXT, raw_plan, "raw-only"))["data"]
+    short = _validate(actors, prepared["candidate_snapshot_ref"], TEXT, "low-budget",
+                      words_view="memory_with_words", delivery_budget_bytes=1)
+    assert short["items"] == [] and short["status"] == "ready"
+    assert short["missing"] == [{"kind": "raw_context", "status": "incomplete"}]
+    assert _check(actors, short["validation_receipt"])["accepted_detail_refs"] == []
+
+    tiny_args = {**_prepare_args(TEXT, raw_plan, "raw-only-small"), "delivery_budget_bytes": 1}
+    skipped = _invoke(actors, "memory.surfacing.prepare", tiny_args)["data"]
+    assert skipped["status"] == "prepared" and skipped["selected_count"] == 0
+    assert skipped["coverage"]["budget_skipped"] == 1
+    missing = _validate(actors, skipped["candidate_snapshot_ref"], TEXT, "prepared-with-gap",
+                        words_view="memory_with_words", delivery_budget_bytes=1)
+    assert missing["items"] == [] and missing["status"] == "ready"
+    assert missing["missing"] == [{"kind": "raw_context", "status": "incomplete"}]
+
+    ingest.ingest(worker, _req("context-view-revised", [
+        _msg("correction", 2, "改成周日。", sender="user", rev=2, prev_rev=1,
+             pred={"origin_message_id": "center", "revision": 1}),
+    ]))
+    stale = _validate(actors, prepared["candidate_snapshot_ref"], TEXT, "stale-context",
+                      words_view="memory_with_words")
+    assert stale["items"] == []
+    assert stale["missing"] == [{"kind": "raw_context", "status": "incomplete"}]
+    assert _check(actors, delivered["validation_receipt"])["accepted_detail_refs"] == [saved["detail_ref"]]
+
+
 def test_event_hit_carries_saved_scene_and_rechecks_its_display_fields(actors, monkeypatch):
     from mariposa.memory import extras
     _policy_on(monkeypatch)

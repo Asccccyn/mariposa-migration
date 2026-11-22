@@ -535,8 +535,10 @@ def _prepare_inner(principal, a: dict, policy: dict, op_key: str,
         coverage["quote_supplement"] = quote_stage
     covered_event = any(g.event_id in covered_groups and q["need_kind"] == "event"
                         for g, q in zip(groups, plan["queries"]))
-    allow_missing_only = covered_event and any(g.event_id not in covered_groups and q["need_kind"] == "words"
-                                              for g, q in zip(groups, plan["queries"]))
+    allow_missing_only = any(
+        g.event_id not in covered_groups and q["need_kind"] == "words"
+        and (covered_event or q.get("source_mode") == "raw_context")
+        for g, q in zip(groups, plan["queries"]))
     if not selection_pool and not allow_missing_only:
         coverage["judge_requests_prepare"] = 0
         reasons = {stage["stage"] for stage in quote_stage.values()}
@@ -1022,16 +1024,20 @@ def _validate_inner(principal, a: dict) -> dict:
     grants = jp.get("allowed_data") or {}
     memory_view = a.get("words_view") == "memory_with_words"
     include_words = bool(grants.get(judge_mod.candidate_grant("words"))) if memory_view else None
-
-    def record_quote(winner):
-        for ev in [winner["event_id"], *(winner.get("merged_event_ids") or [])]:
-            query = run["snapshot"]["plan"]["queries"][int(ev[3:]) - 1]
-            if query.get("source_mode") != "raw_context" or cand_mod.verified_raw_context(winner):
-                delivered_quotes.add(ev)
+    delivery_budget = a.get("delivery_budget_bytes")
+    queries = run["snapshot"]["plan"]["queries"]
+    raw_needs = {f"ev_{i}" for i, query in enumerate(queries, 1)
+                 if query.get("source_mode") == "raw_context"}
 
     for w, asm in zip(winners, decision.assessments):
-        if not (jp.get("allowed_data") or {}).get(judge_mod.candidate_grant(w.get("kind") or "event")):
-            access_blocked_needs.update([w["event_id"], *(w.get("merged_event_ids") or [])])
+        needs = {w["event_id"], *(w.get("merged_event_ids") or [])}
+        word_hit = w.get("kind") == "words"
+        raw_matches = needs & raw_needs if cand_mod.verified_raw_context(w) else set()
+        # A verified raw-context request delivers the exact quote and its
+        # approved source fragments. Saved words can use the parent memory view.
+        use_bundle = memory_view and not raw_matches
+        if not grants.get(judge_mod.candidate_grant(w.get("kind") or "event")):
+            access_blocked_needs.update(needs)
             rejected += 1
             reason_code = reason_code or "SURFACE_OUTBOUND_NOT_GRANTED"
             continue
@@ -1048,17 +1054,23 @@ def _validate_inner(principal, a: dict) -> dict:
                 "SURFACE_UNCERTAIN")
             continue
         parts = w.get("source_context_parts") or []
-        selected_parts = [parts[i] for i in asm.checks.get("context_parts", []) if i < len(parts)]
-        if memory_view and w.get("kind") == "words":
-            selected_parts = []
-        if selected_parts or w.get("kind") == "source":
+        selected_indices = [] if use_bundle and word_hit else asm.checks.get("context_parts", [])
+        selected_parts = [parts[i] for i in selected_indices if i < len(parts)]
+        if selected_parts or raw_matches or w.get("kind") == "source":
             from ..retrieval import raw_access
             if (not raw_access.raw_search_authorized()
                     or not raw_access.judge_outbound_authorization(jp)[0]):
-                access_blocked_needs.update([w["event_id"], *(w.get("merged_event_ids") or [])])
+                access_blocked_needs.update(needs)
                 rejected += 1
                 reason_code = reason_code or "SURFACE_OUTBOUND_NOT_GRANTED"
                 continue
+        if (raw_matches and delivery_budget
+                and sel_mod.wire_estimate_bytes({**w, "context_parts": selected_indices}) > delivery_budget):
+            rejected += 1
+            reason_code = reason_code or "SURFACE_BUDGET_NO_ROOM"
+            continue
+        quote_needs = (needs - raw_needs) | raw_matches
+        raw_projection = {"raw_context_needs": sorted(raw_matches)} if raw_matches else {}
         # Only the source fragments whose necessity was checked enter the main
         # request. The background judgment window itself is never projected.
         context_parts = [{**p, "speaker": labels.get(p["speaker"], p["speaker"])}
@@ -1113,6 +1125,7 @@ def _validate_inner(principal, a: dict) -> dict:
                 "quote_text": w.get("quote_text"),
                 "source_ref": w.get("source_ref"),
                 "coverage_ranges": w.get("coverage_ranges") or [],
+                **raw_projection,
                 **({"coverage_text_offset": w["coverage_text_offset"]}
                    if w.get("coverage_text_offset") else {}),
             })
@@ -1124,11 +1137,10 @@ def _validate_inner(principal, a: dict) -> dict:
             if context_ranges:
                 items[-1]["source_context_ranges"] = context_ranges
                 items[-1]["source_context_parts"] = context_parts
-            record_quote(w)
+            delivered_quotes.update(quote_needs)
             continue
-        word_hit = w.get("kind") == "words"
-        if memory_view and not grants.get(judge_mod.candidate_grant("event")):
-            access_blocked_needs.update([w["event_id"], *(w.get("merged_event_ids") or [])])
+        if use_bundle and not grants.get(judge_mod.candidate_grant("event")):
+            access_blocked_needs.update(needs)
             rejected += 1
             reason_code = reason_code or "SURFACE_OUTBOUND_NOT_GRANTED"
             continue
@@ -1138,14 +1150,15 @@ def _validate_inner(principal, a: dict) -> dict:
             with db.formal() as conn:
                 conn.execute("BEGIN")
                 word = cand_mod.words_current_state(conn, str(w["word_id"])) if word_hit else None
-                memory = (cand_mod.memory_current_state(conn, w["memory_id"], include_words=include_words)
-                          if memory_view or not word_hit else None)
+                memory = (cand_mod.memory_current_state(
+                    conn, w["memory_id"], include_words=include_words if use_bundle else None)
+                    if use_bundle or not word_hit else None)
         except NotFound:
             rejected += 1
             reason_code = reason_code or "SURFACE_VERSION_STALE"
             continue
         bundle = memory.get("bundle") if memory else None
-        if memory_view:
+        if use_bundle:
             if bundle is None or (word_hit and (not word or word["memory_id"] != w["memory_id"])):
                 rejected += 1
                 reason_code = reason_code or "SURFACE_VERSION_STALE"
@@ -1153,7 +1166,7 @@ def _validate_inner(principal, a: dict) -> dict:
             size = len(json.dumps(bundle["matched_memory"], ensure_ascii=False,
                                   separators=(",", ":")).encode("utf-8"))
             limit = int(policy.get("max_event_body_bytes") or config.SURFACE_MAX_EVENT_BODY_BYTES)
-            if size > min(limit, int(a.get("delivery_budget_bytes") or limit)):
+            if size > min(limit, int(delivery_budget or limit)):
                 rejected += 1
                 reason_code = reason_code or "SURFACE_BODY_TOO_LARGE"
                 continue
@@ -1205,7 +1218,9 @@ def _validate_inner(principal, a: dict) -> dict:
                 # The judge may select necessary lines from the authorised
                 # source without projecting its full review window.
                 "source_context_text": context_text or None,
-                **({"source_context_ranges": context_ranges, "source_context_parts": context_parts} if context_ranges else {}),
+                **({"source_context_ranges": context_ranges, "source_context_parts": context_parts}
+                   if context_ranges else {}),
+                **raw_projection,
                 "source_context_version": w.get("source_context_version"),
                 "source_body_hash": w.get("source_body_hash"),
             })
@@ -1216,7 +1231,7 @@ def _validate_inner(principal, a: dict) -> dict:
                 # without the separate raw-message review context.
                 for field in ("source_context_text", "source_context_parts", "source_context_ranges"):
                     items[-1].pop(field, None)
-            record_quote(w)
+            delivered_quotes.update(quote_needs)
             continue
         # 版本/正文/跨域向量复核：赢家与当前正式状态不一致 → 该事件
         # 零注入（不退第二名，R23/R34）
@@ -1265,8 +1280,8 @@ def _validate_inner(principal, a: dict) -> dict:
             **(bundle or {}),
         })
 
-    # A bucket's full projection covers all its word hits and its event hit.
-    # Keep a single validated reference while preserving the order of other buckets.
+    # Deduplicate full bucket projections. Raw evidence has its own source
+    # and version coverage even when its quote belongs to the same bucket.
     word_buckets = {item["memory_id"] for item in items
                     if item.get("kind") == "words" and "matched_memory" in item}
     if word_buckets:
@@ -1274,7 +1289,7 @@ def _validate_inner(principal, a: dict) -> dict:
         sent_buckets = set()
         for item in items:
             mid = item.get("memory_id")
-            if mid in word_buckets:
+            if mid in word_buckets and "matched_memory" in item:
                 if item.get("kind") != "words" or mid in sent_buckets:
                     continue
                 sent_buckets.add(mid)
@@ -1290,12 +1305,14 @@ def _validate_inner(principal, a: dict) -> dict:
         store.complete_operation(principal.principal_id, op_key, result)
         return result
     missing = []
-    if items or allow_missing_only:
+    if items or allow_missing_only or (memory_view and raw_needs):
         stages = run["snapshot"].get("coverage", {}).get("quote_supplement", {})
-        for i, query in enumerate(run["snapshot"]["plan"]["queries"], 1):
+        for i, query in enumerate(queries, 1):
             ev = f"ev_{i}"
             stage = stages.get(ev, {}).get("stage")
             if query["need_kind"] != "words" or ev in delivered_quotes or stage == "already_in_window":
+                continue
+            if not (items or allow_missing_only or ev in raw_needs):
                 continue
             if stage == "source_access_blocked" or ev in access_blocked_needs:
                 missing_status = "access_blocked"
@@ -1373,7 +1390,7 @@ def check(principal, a: dict) -> dict:
             continue
         if item.get("source_ref") and not cand_mod.source_evidence_current(item):
             continue
-        if item.get("source_context_text") or item.get("kind") == "source":
+        if item.get("source_context_text") or item.get("raw_context_needs") or item.get("kind") == "source":
             from ..retrieval import raw_access
             if (not raw_access.raw_search_authorized()
                     or not raw_access.judge_outbound_authorization(jp)[0]):

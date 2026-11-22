@@ -159,7 +159,7 @@ def _evidence_priority(cand: dict) -> int:
     return 0
 
 
-def _wire_estimate_bytes(w: dict) -> int:
+def wire_estimate_bytes(w: dict) -> int:
     """E 最终投影的近似计量（R1/R3，裁定 2026-11-03：跨线统一 UTF-8
     bytes，量的是最终投影对象——NOTICE+JSON 包装+正文）。
 
@@ -175,7 +175,7 @@ def _wire_estimate_bytes(w: dict) -> int:
         "date": w.get("memory_date"),
         "speaker": (w.get("speaker")
                     if w.get("kind") in ("words", "source") else None),
-        # R5：词条/原文交付均不再携带原文展开窗，估算同形不含 context
+        # Quote and source evidence carry only the selected neighboring lines.
         "text": w.get("quote_text") or w.get("event_text") or "",
     }
     parts = w.get("source_context_parts") or []
@@ -209,10 +209,10 @@ def finalize_prepare(winners: list[dict], policy: dict,
             w["skipped_reason"] = "SURFACE_BODY_TOO_LARGE"
         elif len(body.encode("utf-8")) > max_bytes:
             w["skipped_reason"] = "SURFACE_BODY_TOO_LARGE"
-        elif budget_left is not None and _wire_estimate_bytes(w) > budget_left:
+        elif budget_left is not None and wire_estimate_bytes(w) > budget_left:
             w["skipped_reason"] = "SURFACE_BUDGET_NO_ROOM"
         else:
             if budget_left is not None:
-                budget_left -= _wire_estimate_bytes(w)
+                budget_left -= wire_estimate_bytes(w)
             w["skipped_reason"] = None
     return winners

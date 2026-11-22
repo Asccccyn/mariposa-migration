@@ -104,5 +104,5 @@ def test_finalize_prepare_budget_skips_whole_items_in_order():
 def test_wire_estimate_matches_projection_shape():
     w = {"kind": "words", "quote_text": "我是你的月亮",
          "memory_date": "2026-09-29", "speaker": "jiaming"}
-    n = sel._wire_estimate_bytes(w)
+    n = sel.wire_estimate_bytes(w)
     assert 256 < n < 512, "短词条的投影估算应为百字节级（不含原文窗）"
