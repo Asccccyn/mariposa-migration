@@ -25,6 +25,7 @@ from .scope import (OFFSET_CONVENTION, _COLS, _find_conversation,
                      _find_message_any, _validate_range_on, validate_range)
 from ..errors import Forbidden, NotFound
 from ..retrieval import projection
+from . import ingest as _ingest
 
 SPEAKER_DISPLAY = {"qiaosheng": "宿主用户", "jiaming": "char"}
 
@@ -804,15 +805,18 @@ def conversations_list(limit: int = 50, offset: int = 0,
         raise MariposaError(
             f"未知排序 {order!r}；可选：{'、'.join(_CONV_ORDER_BY)}",
             code="INVALID_ARGUMENT", http_status=400)
+    params: list = []
     where = ["EXISTS (SELECT 1 FROM source_messages m WHERE"
              " m.conversation_id=source_conversations.id"
              " AND m.published=1 AND m.live_superseded=0)"]
     if titled:
         # 只留有标题会话；空标题壳（官方导出 name 为空）默认值是
         # "(未命名对话)"，在 WHERE 层过滤保证 total/has_more 分页
-        # 计数与展示一致——不能只在展示层藏
-        where.append("title IS NOT NULL AND title != ''")
-    params: list = []
+        # 计数与展示一致——不能只在展示层藏。
+        # 2026-11-22 根治（她裁定 E 侧不设标题）：estomago 实时会话
+        # 从不携带标题，空标题只遮导入壳、不遮实时渠道
+        where.append("((title IS NOT NULL AND title != '') OR provider=?)")
+        params.append(_ingest.PROVIDER)
     if provider:
         where.append("provider=?")
         params.append(provider)

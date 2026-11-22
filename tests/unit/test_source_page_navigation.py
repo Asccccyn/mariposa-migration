@@ -230,3 +230,40 @@ def test_mcp_discovery_and_call_use_runtime_page_schema(conversation):
         assert [m['text'] for m in data['messages']] == ['Message ' + ident for ident in expected[4:6]]
         assert data['next_after_cursor']
         assert all(m['message_id'] for m in data['messages'])
+
+
+def test_titled_filter_hides_import_shells_but_keeps_live_channel(
+        actors, tmp_path):
+    """2026-11-22：E 不设标题的裁定下，titled 只遮导入壳不遮实时渠道。"""
+    _import(tmp_path, [
+        {'uuid': 'titled-conv', 'name': 'Named conversation',
+         'chat_messages': [_message('named-m0')]},
+        {'uuid': 'shell-conv', 'name': '',
+         'chat_messages': [_message('shell-m0')]},
+    ])
+    with db.formal() as conn:
+        conn.execute(
+            "INSERT INTO source_conversations(id, provider,"
+            " provider_conversation_id, title, created_at, updated_at,"
+            " message_count, first_import_batch_id, last_import_batch_id)"
+            " VALUES('sc_live_probe', 'estomago', 'live-probe', NULL,"
+            " '2026-11-22T00:00:00Z', '2026-11-22T00:00:00Z', 1,"
+            " 'sib_probe', 'sib_probe')")
+        conn.execute(
+            "INSERT INTO source_messages(id, conversation_id, provider,"
+            " provider_conversation_id, provider_message_id,"
+            " normalized_sender, text, sequence, import_batch_id,"
+            " published, live_superseded, created_at, occurred_date)"
+            " VALUES('sm_live_probe', 'sc_live_probe', 'estomago',"
+            " 'live-probe', 'esm-live-probe', 'human', 'hi', 1,"
+            " 'sib_probe', 1, 0, '2026-11-22T00:00:00Z', '2026-11-22')")
+    visible = query.conversations_list(titled=True)['conversations']
+    by_title = {row['title']: row for row in visible}
+    # 无标题导入壳仍被遮；有标题导入会话照常在
+    assert 'Named conversation' in by_title
+    assert all(row['title'] not in (None, '') for row in visible
+               if row['provider'] != 'estomago')
+    # 无标题实时会话不被遮，计数一致
+    live_rows = [row for row in visible if row['provider'] == 'estomago']
+    assert [row['id'] for row in live_rows] == ['sc_live_probe']
+    assert query.conversations_list(titled=True)['total'] == len(visible)

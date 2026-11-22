@@ -1231,7 +1231,7 @@ function Thinking({ steps }: { steps: { kind: 'think' | 'tool'; text: string }[]
 }
 
 type ConvItem = {
-  id: string; title: string; summary?: string | null
+  id: string; title: string; summary?: string | null; provider?: string
   message_count: number; first_message_at?: string; last_message_at?: string
   provider_conversation_id: string
 }
@@ -1431,7 +1431,7 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
             <button onClick={closeConversation} className="shrink-0 py-1 text-sm text-[#1f3a68]">‹ {sHits ? '搜索结果' : '全部会话'}</button>
             <span className="text-[10px] text-[#a8862c] tabular-nums">{view.total} 条 · {fmtTime(view.conv.first_message_at)} → {fmtTime(view.conv.last_message_at)}</span>
           </div>
-          <h3 className="mt-1 serif font-bold text-lg text-[#1f3a68] break-words">{view.conv.title}</h3>
+          <h3 className="mt-1 serif font-bold text-lg text-[#1f3a68] break-words">{view.conv.title || (view.conv.provider === 'estomago' ? '现行窗口' : '（未命名会话）')}</h3>
           {view.totalPages > 1 && <Pager compact page={view.page} total={view.totalPages} onChange={goMessagePage} disabled={viewLoading} />}
         </div>
         {bindings.length > 0 && (
@@ -1579,7 +1579,7 @@ function SourcePage({ jump, clearJump, buckets, onOpen, refreshBuckets }: {
           <button key={c.id} disabled={loading || importBusy} onClick={() => openConv(c.id)}
             className="block w-full text-left py-2.5 border-b border-[#e6dcc3] hover:bg-[#f5ead0]/50 transition-colors">
             <div className="flex items-baseline gap-2">
-              <span className="serif font-bold text-[14px] text-[#1f3a68] truncate flex-1">{c.title || '（未命名会话）'}</span>
+              <span className="serif font-bold text-[14px] text-[#1f3a68] truncate flex-1">{c.title || (c.provider === 'estomago' ? '现行窗口' : '（未命名会话）')}</span>
               <span className="text-[11px] text-[#a8862c] tabular-nums shrink-0">{(fmtTime(c.first_message_at) || '').slice(0, 10)}</span>
               <span className="text-[11px] text-[#9aa3b8] shrink-0">{c.message_count} 条</span>
             </div>
