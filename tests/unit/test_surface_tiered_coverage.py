@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from pathlib import Path
 
 import pytest
 
@@ -23,10 +22,9 @@ from mariposa.memory import service as memory
 from mariposa.recall import judge_policy
 from mariposa.surfacing import contract as C
 from mariposa.surfacing import judge as surface_judge
-from tests.conftest import reset_all
+from tests.conftest import history_eval_dir, reset_all
 
-EVAL_SCRIPT = Path("/Users/owner/Projects/devspace-workspace/"
-                   "audit-verify-20261019/mariposa/scripts/jev_real_eval_20261019.py")
+EVAL_SCRIPT = history_eval_dir() / "mariposa/scripts/jev_real_eval_20261019.py"
 pytestmark = pytest.mark.skipif(not EVAL_SCRIPT.exists(), reason="历史评估脚本不在本机")
 
 

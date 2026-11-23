@@ -1,4 +1,4 @@
-"""历史真实 JEV 分数经 v2 合同离线重放（零 API；她 2026-10-20 P0 验收项）。
+"""历史真实 JEV 分数经**现行**选择合同离线重放（零 API；她 2026-10-20 P0 验收项）。
 
 数据源：audit-verify-20261019 的 run4/4b/4c/4d 七份产物中的四份新合同批
 （resolved jev-1.13.0），wire[].raw_answers 里的真实 same_occurrence /
@@ -7,9 +7,12 @@ relevant_now noul；候选与原话取自评估脚本模块级 SCENARIOS（impor
 
 口径：
 - .98（生产默认）→ 任何候选不得 CONFIRMED、零赢家（默认值保守=不自动确认）；
-- .45（run4 记录的实验阈值，**replay-only，不是生产校准**）→ 合同一致性：
-  S01 恰 1 赢家、S05（.72 但 7.9 vs 8/19）REJECT_FACTS、S13 REJECT 竞争者
-  不阻断、S03 两事件各自胜出、S11 同分区 UNKNOWN 竞争者保守弃权；
+- .45（run4 记录的实验阈值，**replay-only，不是生产校准**）→ 与现行合同
+  （v5 按用途选择，2026-10-30 起）一致：S01 恰 1 赢家、S05（.72 但 7.9 vs
+  8/19）REJECT_FACTS、S13 REJECT 竞争者不阻断、S03 两事件各自胜出、S11 已
+  合格的 a11 入选而未核日期的 b11 保持 UNKNOWN；
+- 历史 v2 预期（已退役，仅作对照）：S11 因同分区 UNKNOWN 竞争者整分区弃权。
+  v2 选择器已不在代码里，本文件只断言现行合同；
 - 非 vacuous：按 SCENARIOS.expect 的每个候选逐项核，缺项即失败；
 - 与旧 oracle 的已知差异只允许一处：S04（原话给了 7.9、候选无日期）由她
   1020 修订（有约束必须核验）从 confirmed 变 UNKNOWN。
@@ -18,7 +21,6 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from pathlib import Path
 
 import pytest
 
@@ -26,9 +28,9 @@ from mariposa.surfacing import contract as C
 from mariposa.surfacing import facts as F
 from mariposa.surfacing import selection as sel
 from mariposa.surfacing.models import surface_policy_snapshot
+from tests.conftest import history_eval_dir
 
-AUDIT = Path("/Users/owner/Projects/devspace-workspace/"
-             "audit-verify-20261019")
+AUDIT = history_eval_dir()
 EVAL_SCRIPT = AUDIT / "mariposa/scripts/jev_real_eval_20261019.py"
 RUNS = ("jev_real_eval_run4.json", "jev_real_eval_run4b.json",
         "jev_real_eval_run4c.json", "jev_real_eval_run4d.json")
@@ -202,11 +204,13 @@ def test_replay_threshold_contract_consistency():
     s03 = result["S03-two-events-same-day"]
     assert sorted(s03["winners"]) == ["memory:a3", "memory:b3"]
 
-    # S11：a11 确认，但 b11（无日期、原话有 7.9）UNKNOWN 同分区竞争 → 保守弃权
+    # S11：a11 确认；b11（无日期、原话有 7.9）UNKNOWN，与 a11 同分区。
+    # 现行 v5：未知竞争者不否决已合格证据 → a11 入选，b11 仍 UNKNOWN，不弃权。
+    # 历史 v2 预期是整分区弃权 SURFACE_EVENT_AMBIGUOUS，已随 v2 选择器退役。
     s11 = result["S11-partial-reliable"]
     assert s11["outcomes"]["memory:a11"][0] == C.CONFIRMED_SEMANTIC
     assert s11["outcomes"]["memory:b11"] == (C.UNKNOWN, "FACT_UNVERIFIED_TIME")
-    assert s11["winners"] == [] and s11["abstain"] == {"ev_1": "SURFACE_EVENT_AMBIGUOUS"}
+    assert s11["winners"] == ["memory:a11"] and s11["abstain"] == {}
 
     # S16 中间带 → UNKNOWN（期望 uncertain）
     assert result["S16-middle-band-vague"]["outcomes"]["memory:a16"][0] == C.UNKNOWN
@@ -215,8 +219,9 @@ def test_replay_threshold_contract_consistency():
     assert all(not a.deliverable
                for a in result["S17-delivery-topic-change"]["delivery"].values())
 
-    # 其余场景零赢家
+    # 有赢家的只有 S01/S03/S11/S13，其余场景零赢家
     others = {sid for sid, r in result.items() if "winners" in r
               and r["winners"]} - {"S01-exact-hit", "S03-two-events-same-day",
+                                    "S11-partial-reliable",
                                     "S13-multi-similar-one-accurate"}
     assert others == set()

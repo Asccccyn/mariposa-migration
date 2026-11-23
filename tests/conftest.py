@@ -13,6 +13,18 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def history_eval_dir() -> Path:
+    """历史评估材料目录（devspace-workspace/audit-verify-20261019）。
+
+    材料只存在于做过评估的机器上：默认按与本仓相邻的位置查找，别处可用
+    MARIPOSA_HISTORY_EVAL_DIR 指定；找不到时相关测试自行 skip。
+    """
+    override = os.environ.get("MARIPOSA_HISTORY_EVAL_DIR")
+    if override:
+        return Path(override)
+    return _REPO_ROOT.parent / "devspace-workspace" / "audit-verify-20261019"
+
+
 def _real(path) -> Path:
     return Path(os.path.realpath(str(path)))
 
