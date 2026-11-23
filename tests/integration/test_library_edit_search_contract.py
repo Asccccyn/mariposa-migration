@@ -1,5 +1,6 @@
 """Library editing and navigation regressions using public capability contracts."""
 import json
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,6 +20,59 @@ def invoke(actor, name, **args):
 def hold(actor, text='合成编辑内容', date=None, title='合成记忆'):
     return memory.hold(actor, text, original_title=title, categories=['daily'],
                        creation_mode='retrospective', memory_date=date)['memory_id']
+
+
+def test_new_plan_hold_creates_link_and_replays_original_receipt(actors):
+    args = {'text': '下周一起试一条新路线', 'original_title': '试一条新路线',
+            'categories': ['plan'], 'creation_mode': 'contemporaneous',
+            'operation_id': 'test-hold-new-plan'}
+    with TestClient(app) as client:
+        def post(capability, arguments):
+            response = client.post('/api/capability/' + capability,
+                                   headers={'Authorization': 'Bearer tok-j'},
+                                   json={'arguments': arguments})
+            assert response.status_code == 200, response.json()
+            return response.json()['data']
+
+        saved = post('memory.hold', args)
+        plan_id, = saved['plan_ids']
+        replay = post('memory.hold', args)
+        assert (replay['memory_id'], replay['plan_ids']) == (saved['memory_id'], [plan_id])
+        recovery = post('memory.hold.status', {'operation_id': args['operation_id']})
+        assert recovery['receipt']['plan_ids'] == [plan_id]
+        linked = post('memory.hold', {**args, 'plan_ids': [plan_id],
+                                     'operation_id': 'test-hold-existing-plan'})
+        assert linked['plan_ids'] == [plan_id]
+        assert post('memory.get', {'memory_id': saved['memory_id']})['categories'] == ['plan']
+    with db.formal() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM plans').fetchone()[0] == 1
+        assert tuple(conn.execute('SELECT state, title, content, date_start, due_at '
+                                  'FROM plan_versions WHERE plan_id=?', (plan_id,)).fetchone()) == (
+            'planned', args['original_title'], args['text'], None, None)
+        assert {r[0] for r in conn.execute('SELECT memory_id FROM plan_memory_links WHERE plan_id=?',
+                                          (plan_id,))} == {saved['memory_id'], linked['memory_id']}
+
+
+def test_plan_hold_cannot_create_without_plan_permission_or_leave_partial_plan(actors):
+    j = actors['jiaming']
+    args = {'text': '试一条新路线', 'original_title': '试一条新路线',
+            'categories': ['plan'], 'creation_mode': 'contemporaneous',
+            'operation_id': 'test-hold-plan-rollback'}
+    limited = replace(j, capabilities_allowlist=frozenset({'memory.hold'}))
+    with pytest.raises(Forbidden) as denied:
+        invoke(limited, 'memory.hold', **args)
+    assert denied.value.detail['capability'] == 'plan.create'
+    with pytest.raises(NotFound) as missing:
+        invoke(j, 'memory.hold', **args, source_selections=[{
+            'conversation_id': 'sc_missing', 'members': [
+                {'source_message_id': 'sm_missing', 'content_hash': '0' * 64},
+            ],
+        }])
+    assert missing.value.detail['source_message_id'] == 'sm_missing'
+    with db.formal() as conn:
+        assert tuple(conn.execute('SELECT (SELECT COUNT(*) FROM memories), '
+                                  '(SELECT COUNT(*) FROM plans), '
+                                  '(SELECT COUNT(*) FROM plan_memory_links)').fetchone()) == (0, 0, 0)
 
 
 def test_atomic_edit_rejects_invalid_category_without_partial_version(actors):

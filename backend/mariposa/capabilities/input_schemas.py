@@ -1460,6 +1460,9 @@ _hold["properties"]["categories"]["description"] = (
     "普通分类可并列多选；" + "、".join(sorted(EXCLUSIVE)) + " 各自单分类隔离。" +
     "；".join(f"{name}={DESCRIPTIONS[name]}" for name in CATEGORIES))
 _hold["properties"]["categories"]["x-exclusive"] = sorted(EXCLUSIVE)
+_hold["properties"]["plan_ids"]["description"] = (
+    "关联已有计划时填写真实 plan_id。记录新计划时选 plan 分类并省略此字段，"
+    "由服务端在保存记忆的同一事务创建并关联计划，需要 plan.create 权限。")
 _hold["properties"]["date_confidence"]["default"] = DEFAULT_DATE_CONFIDENCE
 _hold["properties"]["creation_mode"]["description"] = "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。"
 _hold["properties"]["memory_date"]["description"] = "事件发生日期（ISO 日期），补记必填；不以记录时间代替过去的事件日期。"

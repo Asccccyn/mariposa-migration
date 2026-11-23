@@ -13,6 +13,7 @@ from mariposa.capabilities.input_schemas import schema_for
 
 sources = ["backend/mariposa/capabilities/registry.py", "backend/mariposa/capabilities/input_schemas.py",
            "backend/mariposa/memory/categories.py", "backend/mariposa/memory/service.py", "backend/mariposa/memory/relations.py",
+           "backend/mariposa/plans/service.py", "backend/mariposa/canonical.py",
            "backend/mariposa/recall/models.py", "backend/mariposa/retrieval/query_plan.py",
            "backend/mariposa/recall/round2.py", "backend/mariposa/config.py", "scripts/export_contracts.py"]
 source_commit = subprocess.check_output(["git", "log", "-1", "--format=%H", "--", *sources], cwd=root, text=True).strip()

@@ -33,7 +33,7 @@ def memory_view(value):
 def hold_view(receipt):
     if not receipt.get('memory_id'):
         raise ValueError('hold receipt has no memory identity')
-    return {'saved': True, 'memory_id': receipt['memory_id']}
+    return {'saved': True, 'memory_id': receipt['memory_id'], **pick(receipt, ('plan_ids',))}
 
 
 def fragment(value, out):

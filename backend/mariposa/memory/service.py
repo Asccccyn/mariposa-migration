@@ -5,14 +5,14 @@
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import uuid
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from .. import audit, config, db
+from ..canonical import canonical_hash as canonical_hash
 from ..errors import Forbidden, NotFound
+from ..plans import service as plans
 from ..retrieval import projection
 from . import categories as categories_mod
 from . import our_words as our_words_mod
@@ -21,12 +21,6 @@ from . import our_words as our_words_mod
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def canonical_hash(payload: dict) -> str:
-    return hashlib.sha256(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
 
 
 def representation_version(conn, memory_id: str) -> int:
@@ -245,6 +239,8 @@ def hold(
     creation_mode: str | None = None,
     occurred_start: str | None = None,
     occurred_end: str | None = None,
+    *,
+    create_missing_plan: bool = False,
 ) -> dict:
     # 校验与写入都在 hold_in_tx 内（单事务版本，两入口一致）
     with db.formal() as conn:
@@ -257,7 +253,8 @@ def hold(
                 original_title=original_title, categories=categories,
                 plan_ids=plan_ids, mood=mood, our_words=our_words,
                 creation_mode=creation_mode,
-                occurred_start=occurred_start, occurred_end=occurred_end)
+                occurred_start=occurred_start, occurred_end=occurred_end,
+                create_missing_plan=create_missing_plan)
             conn.execute("COMMIT")
             # SOL_R31/D3（M06）：提交后增量索引接线——事务外尽力补嵌
             # （幂等有界；模型未就绪/失败不回滚写入，缺失向量由
@@ -292,6 +289,7 @@ def hold_in_tx(
     *,
     now: str | None = None,
     memory_id: str | None = None,
+    create_missing_plan: bool = False,
 ) -> dict:
     """hold 的单事务版本（CB-003，2026-10-02 审计 P1）。
 
@@ -328,10 +326,8 @@ def hold_in_tx(
         raise _F(f"标题超长（{len(title)} > {HOLD_TITLE_MAX} 字符）：标题是提要不是正文",
                  code="ORIGINAL_TITLE_TOO_LONG", length=len(title))
     original_title = title
-    # 全量审计 P1-08：plan 分类必须显式绑定 plan 资源——无绑定的
-    # plan 桶在召回时会静默退出普通检索（PLAN_MAPPING_GAP），把
-    # 静默失效前移为写入时结构化拒绝
-    if "plan" in cats and not plan_ids:
+    new_plan = "plan" in cats and not plan_ids
+    if new_plan and not create_missing_plan:
         raise _F("plan 分类必须绑定 plan 资源：plan_ids 非空且指向"
                  "存在的 plan（全量审计 P1-08）",
                  code="PLAN_BINDING_REQUIRED")
@@ -376,14 +372,18 @@ def hold_in_tx(
         date_confidence=date_confidence, mode=mode,
         original_title=original_title, now=now,
         occurred_start=occurred_start, occurred_end=occurred_end)
+    if new_plan:
+        plan = plans.create_in_tx(conn, principal.principal_id, original_title,
+                                  content=text, link_memory_ids=[memory_id], now=now)
+        plan_ids = [plan["plan_id"]]
     # plan 绑定先于分层写入（categories.add 的 PLAN 绑定守卫
     # 依赖链接已存在——同事务内顺序保证）
     # WR-02（2026-10-04 全量审计）：非空 plan_ids 一律写绑定——
     # 不再依赖分类恰含 plan（此前 daily+plan_ids 静默丢绑定）
-    if plan_ids:
+    elif plan_ids:
         # 2026-11-08 林石见裁定：不存在的 plan 独立成码 PLAN_NOT_FOUND 并带回
         # 全部无效 id（旧裸 NOT_FOUND 被 est 拼成 HOLD_NOT_FOUND，模型误读成
-        # "记忆不存在"）；不自动建 plan、不静默丢弃——校验失败整事务回滚
+        # "记忆不存在"）；显式指定的 ID 必须存在，失败整事务回滚。
         missing = [
             pid for pid in dict.fromkeys(plan_ids)
             if not conn.execute(
@@ -407,7 +407,8 @@ def hold_in_tx(
                  "creation_mode": mode or "legacy_unknown",
                  "v2_layered": True},
     )
-    return {"memory_id": memory_id, "version": 1}
+    return {"memory_id": memory_id, "version": 1,
+            **({"plan_ids": list(dict.fromkeys(plan_ids))} if plan_ids else {})}
 
 
 def get(conn, memory_id: str) -> dict:

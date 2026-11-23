@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 
 from .. import audit, config, db
-from ..memory import service as memory
+from ..canonical import canonical_hash
 from ..errors import Forbidden, NotFound
 
 STATES = {"planned", "active", "waiting", "blocked", "done", "cancelled"}
@@ -22,10 +22,6 @@ TERMINAL_STATES = {"done": "completed_at", "cancelled": "abandoned_at"}
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _hash(payload: dict) -> str:
-    return memory.canonical_hash(payload)
 
 
 def _tz_of(v) -> str:
@@ -44,56 +40,69 @@ def create(principal_id: str, title: str, content: str | None = None,
            date_start: str | None = None, date_end: str | None = None,
            timezone_name: str | None = None, all_day: bool = False,
            weight: str | None = None, link_memory_ids: list[str] | None = None) -> dict:
+    with db.formal() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            result = create_in_tx(
+                conn, principal_id, title, content, state, starts_at, due_at,
+                date_start, date_end, timezone_name, all_day, weight, link_memory_ids)
+            conn.execute("COMMIT")
+            return result
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+
+
+def create_in_tx(conn, principal_id: str, title: str, content: str | None = None,
+                 state: str = "planned", starts_at: str | None = None, due_at: str | None = None,
+                 date_start: str | None = None, date_end: str | None = None,
+                 timezone_name: str | None = None, all_day: bool = False,
+                 weight: str | None = None, link_memory_ids: list[str] | None = None,
+                 *, now: str | None = None) -> dict:
+    """Create a plan using the caller's formal write transaction."""
     if not title or not str(title).strip():
         raise Forbidden("plan title required")
     if state not in STATES:
         raise Forbidden(f"invalid state: {state}")
     pid = f"plan_{uuid.uuid4().hex[:10]}"
-    now = _now()
+    now = now or _now()
     tzname = timezone_name or config.RELATIONSHIP_TIMEZONE
     anchors = _terminal_anchors(now, tzname) if state in TERMINAL_STATES else {}
     version_payload = {"title": title, "content": content, "state": state,
                        "starts_at": starts_at, "due_at": due_at, "date_start": date_start,
                        "date_end": date_end, "weight": weight}
-    with db.formal() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            conn.execute(
-                "INSERT INTO plans(id, current_version_no, state, created_at,"
-                " updated_at, completed_at, terminal_date, due_date,"
-                " policy_timezone, terminal_revision)"
-                " VALUES(?,1,?,?,?,?,?,?,?,?)",
-                (pid, state, now, now,
-                 now if state == "done" else None,
-                 anchors.get("terminal_date"), anchors.get("due_date"),
-                 tzname, 1 if state in TERMINAL_STATES else 0))
-            if state == "cancelled":
-                conn.execute(
-                    "UPDATE plans SET completed_at=NULL, abandoned_at=? WHERE id=?",
-                    (now, pid))
-            conn.execute(
-                "INSERT INTO plan_versions(plan_id, version_no, title, content, state,"
-                " starts_at, due_at, date_start, date_end, timezone, all_day, weight,"
-                " payload_hash, created_by, created_at)"
-                " VALUES(?,1,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (pid, title, content, state, starts_at, due_at, date_start, date_end,
-                 timezone_name, int(all_day), weight, _hash(version_payload),
-                 principal_id, now))
-            for mid in link_memory_ids or []:
-                exists = conn.execute(
-                    "SELECT 1 FROM memories WHERE memory_id=?", (mid,)).fetchone()
-                if not exists:
-                    raise NotFound("linked memory not found", memory_id=mid)
-                conn.execute(
-                    "INSERT OR IGNORE INTO plan_memory_links(link_id,"
-                    " plan_id, memory_id) VALUES(?,?,?)",
-                    (f"pml_{uuid.uuid4().hex[:16]}", pid, mid))
-            audit.record(conn, "plan.changed", principal_id, resource_id=pid,
-                         resource_version=1, payload={"action": "create", "state": state})
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
+    conn.execute(
+        "INSERT INTO plans(id, current_version_no, state, created_at,"
+        " updated_at, completed_at, terminal_date, due_date,"
+        " policy_timezone, terminal_revision)"
+        " VALUES(?,1,?,?,?,?,?,?,?,?)",
+        (pid, state, now, now,
+         now if state == "done" else None,
+         anchors.get("terminal_date"), anchors.get("due_date"),
+         tzname, 1 if state in TERMINAL_STATES else 0))
+    if state == "cancelled":
+        conn.execute(
+            "UPDATE plans SET completed_at=NULL, abandoned_at=? WHERE id=?",
+            (now, pid))
+    conn.execute(
+        "INSERT INTO plan_versions(plan_id, version_no, title, content, state,"
+        " starts_at, due_at, date_start, date_end, timezone, all_day, weight,"
+        " payload_hash, created_by, created_at)"
+        " VALUES(?,1,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (pid, title, content, state, starts_at, due_at, date_start, date_end,
+         timezone_name, int(all_day), weight, canonical_hash(version_payload),
+         principal_id, now))
+    for mid in link_memory_ids or []:
+        exists = conn.execute(
+            "SELECT 1 FROM memories WHERE memory_id=?", (mid,)).fetchone()
+        if not exists:
+            raise NotFound("linked memory not found", memory_id=mid)
+        conn.execute(
+            "INSERT OR IGNORE INTO plan_memory_links(link_id,"
+            " plan_id, memory_id) VALUES(?,?,?)",
+            (f"pml_{uuid.uuid4().hex[:16]}", pid, mid))
+    audit.record(conn, "plan.changed", principal_id, resource_id=pid,
+                 resource_version=1, payload={"action": "create", "state": state})
     return {"plan_id": pid, "version": 1, "state": state}
 
 
@@ -178,7 +187,7 @@ def update(principal_id: str, plan_id: str, expected_version: int, **changes) ->
                 (plan_id, new_version, merged["title"], merged["content"],
                  merged["state"], merged["starts_at"], merged["due_at"],
                  merged["date_start"], merged["date_end"], v["timezone"],
-                 v["all_day"], merged["weight"], _hash(merged), principal_id, now))
+                 v["all_day"], merged["weight"], canonical_hash(merged), principal_id, now))
             conn.execute(
                 f"UPDATE plans SET current_version_no=?, updated_at=?, {sets}"
                 " WHERE id=?",

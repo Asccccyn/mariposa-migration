@@ -393,20 +393,24 @@ def _register() -> dict[str, Capability]:
     return caps
 
 
+def _require_capability(principal: Principal, cap: Capability) -> None:
+    identity.require_any(principal, cap.allowed_principals)
+    # 受限服务凭据（迁移 30）：binding 级白名单在分发前强制——HTTP 与
+    # MCP 同一门，tools/list 过滤同源（不能只藏工具列表而 HTTP 仍可调）
+    if principal.capabilities_allowlist is not None and \
+            cap.name not in principal.capabilities_allowlist:
+        raise Forbidden(
+            "binding 未获此能力授权（受限服务凭据）", code="FORBIDDEN",
+            capability=cap.name)
+
+
 def invoke(principal: Principal, capability: str, arguments: dict,
            idempotency_key: str | None, *,
            default_output_profile: str = "legacy") -> dict:
     cap = REGISTRY.get(capability)
     if cap is None:
         raise NotFound("unknown capability", capability=capability)
-    identity.require_any(principal, cap.allowed_principals)
-    # 受限服务凭据（迁移 30）：binding 级白名单在分发前强制——HTTP 与
-    # MCP 同一门，tools/list 过滤同源（不能只藏工具列表而 HTTP 仍可调）
-    if principal.capabilities_allowlist is not None and \
-            capability not in principal.capabilities_allowlist:
-        raise Forbidden(
-            "binding 未获此能力授权（受限服务凭据）", code="FORBIDDEN",
-            capability=capability)
+    _require_capability(principal, cap)
     # compact_v1 出站 profile（JSON 瘦身 2026-10-04 五）：传输层参数，
     # 业务执行前剥离——不进 schema 校验/payload 哈希/request_ref 载荷，
     # 同 operation 切换 profile 不重做业务；支持性先验后验（fail fast）
@@ -499,6 +503,9 @@ def _hold_full(principal: Principal, a: dict) -> dict:
     op = a.get("operation_id")
     sels = a.get("source_selections")
     events = a.get("event_source_ranges")
+    create_missing_plan = "plan" in (a.get("categories") or []) and not a.get("plan_ids")
+    if create_missing_plan:
+        _require_capability(principal, REGISTRY["plan.create"])
     if op is None and sels is None and events is None:
         return memory.hold(
             principal,
@@ -516,6 +523,7 @@ def _hold_full(principal: Principal, a: dict) -> dict:
             creation_mode=a.get("creation_mode"),
             occurred_start=a.get("occurred_start"),
             occurred_end=a.get("occurred_end"),
+            create_missing_plan=create_missing_plan,
         )
     if not isinstance(op, str) or not op:
         raise Forbidden("带 source_selections 的自动化 hold 必须提供"
@@ -541,7 +549,8 @@ def _hold_full(principal: Principal, a: dict) -> dict:
             our_words=a.get("our_words"),
             creation_mode=a.get("creation_mode"),
             occurred_start=a.get("occurred_start"),
-            occurred_end=a.get("occurred_end"))
+            occurred_end=a.get("occurred_end"),
+            create_missing_plan=create_missing_plan)
         binding_ids = []
         for frag in (sels or []):
             members = frag.get("members")
@@ -561,8 +570,7 @@ def _hold_full(principal: Principal, a: dict) -> dict:
                 span["conversation_id"], members[0]["source_message_id"], members[-1]["source_message_id"],
                 conn=conn, members=members, event_scope=True)
             binding_ids.append(b["binding_id"])
-        return {"operation_id": op, "memory_id": out["memory_id"],
-                "version": out["version"], "binding_ids": binding_ids,
+        return {"operation_id": op, **out, "binding_ids": binding_ids,
                 "committed_at": datetime.now(timezone.utc).isoformat()}
 
     receipt = atomic_write(principal.principal_id, "memory.hold", op,
