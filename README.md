@@ -9,6 +9,8 @@
 - 已上线明确核对原始聊天时的必要邻句和缺项处理，保留 `srclist-livefix-20261122` 中的原文列表修复。候选从 Git 归档并重新构建前端，发布清单按实际源码和产物更新。两仓能力合同逐字节相同。
 - 已核对重启前后的启动目标和进程目录。`/health`、首页及其 JS/CSS 返回 200，Qwen 就绪，回填 0 个事件、0 条原话。正式库、回忆运行库和工作区库均完成备份校验。
 
+- 2026-11-27（本地验证，未部署）· `5a09064` 按 `2026-11-27` 日历统一映射裁定升级 M 正本与接口（正式库 schema v44）：`plans`/`memories` 增加 `origin_trigger`（可信宿主头仅限 `estomago_builtin`，web 恒为 `direct`）；收口 `plan_versions.due_at` 为唯一 DDL 正本（新建必填、支持全天 `YYYY-MM-DD` 与带时区时刻、禁止清空、终态互切修正、`plan.calendar`/`plan.unlinked_buckets`）；`memory.hold` 补 `plan_due_at` 校验；`memory.calendar` 排除 `diary`/`plan` 分类及心跳/自主来源并支持 `origin_group`；新增只读直查 `memory.bucket.read` 与双人作者日记读接口 `memory.diary.list`/`memory.diary.get`（作者读当前版本 `authored_by`）；导出 115 项能力合同（与 E 逐字节一致），同步 `update_estomago_builtin_allowlist.py` 与 `PlansBlock` 前端接线。20 个定向/回归单元测试文件 186/186 通过，`export_contracts.py --check` 通过；未切生产，配套 E `3267711e`、S `c028a1f`。
+
 - 2026-11-23（随 11 月 23 日发布上线）· `7e4366f` 新建 `plan` 分类记忆时由 Mariposa 同事务创建正式计划并写关联，保存回执返回计划 ID。23 项定向测试通过。
 
 - 2026-11-23（本地验证，未部署）· `b3a3955` 两份历史浮现评估测试不再写死另一台机器的路径，改为按仓库相邻位置定位材料，可用 `MARIPOSA_HISTORY_EVAL_DIR` 覆盖；S11 断言对齐现行 v5 选择合同，旧 v2 预期只作历史说明。本机 5 项通过，现行选择器 22 项通过。
