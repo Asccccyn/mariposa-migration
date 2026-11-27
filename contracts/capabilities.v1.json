@@ -3,12 +3,12 @@
   "generated_from": "backend/mariposa/capabilities/registry.py",
   "source_commit": "7e4366f8f324391c0465b43793cd14f183e12ddc",
   "source_files": {
-    "backend/mariposa/capabilities/registry.py": "447b073a8c6f4dd3adf947ddc5ee286ed9a5722fbe5fc9c804043f2bc7cdb7f7",
-    "backend/mariposa/capabilities/input_schemas.py": "89cc9a4fe2e809a0d066cabfc9040acb2e58a7158cf7e8a7ddef10e676504320",
+    "backend/mariposa/capabilities/registry.py": "cd63e7faca9ef2302d95c96c4c9f4cb99062182b9323b5d25cae0ed72af84363",
+    "backend/mariposa/capabilities/input_schemas.py": "1b6511460b543d183c78a394c6540a8feb28b7f3d47c5c05e97cc870500368f0",
     "backend/mariposa/memory/categories.py": "cbc96a59341f6c58ed2ac452457ae40bab87cffec1e05965cd5010e03215a88d",
-    "backend/mariposa/memory/service.py": "445e097e13d7698cd3e711baa2c1a4bf2a1a835269c3aa6ca0287d69bccc8d26",
+    "backend/mariposa/memory/service.py": "a0fb76cc0f438aa4d6856116a427cd78cf125b3658fabd7e83d4e57cb55da32a",
     "backend/mariposa/memory/relations.py": "437a58ae6603f572e2519db6db6c828aa42eda7746bb6a7cfe5e39aebdfdd527",
-    "backend/mariposa/plans/service.py": "926efe757dba7a02dff6ab914b361d8f94817a8484f72678ca73942ad6836568",
+    "backend/mariposa/plans/service.py": "79c03671dc04a07e07002ae2d36ca7964d57f2176fd304c338f41e19f33be7c7",
     "backend/mariposa/canonical.py": "ffbc168159027603e01a9426a56573065928f6fca518840007e90267e0372926",
     "backend/mariposa/recall/models.py": "ab36f6441608413c97818626672d38f1208646bf9de7edd9a81c9b0a254003b4",
     "backend/mariposa/retrieval/query_plan.py": "aeeb426055278665f23dcf74a02f38f8ba7f3d86ec1038c9045d8e7fd8d0d8e8",
@@ -1135,6 +1135,48 @@
       }
     },
     {
+      "canonical_name": "memory.bucket.read",
+      "transport_name": "mariposa_memory_bucket_read",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "已认证用户完整记忆桶直读（复用 build_sections + 五域关系含 plan_link，零模型召回、纯只读分页）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "memory",
+              "relations",
+              "source"
+            ]
+          },
+          "page_bytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 262144
+          }
+        }
+      }
+    },
+    {
       "canonical_name": "memory.calendar",
       "transport_name": "mariposa_memory_calendar",
       "allowed_principals": [
@@ -1144,7 +1186,7 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "上海日历的记忆桶数量、缺原文数和按日标题，仅读取当前有效桶",
+      "description": "上海日历的普通记忆桶数量、缺原文数和按日标题（排除日记/计划类/自动唤醒与心跳）",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
@@ -1164,6 +1206,13 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 200
+          },
+          "origin_group": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "unverified"
+            ]
           }
         }
       }
@@ -1467,6 +1516,92 @@
       }
     },
     {
+      "canonical_name": "memory.diary.get",
+      "transport_name": "mariposa_memory_diary_get",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "独立日记本单篇完整读取（仅限 diary 分类桶）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "memory_id"
+        ],
+        "properties": {
+          "memory_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "memory.diary.list",
+      "transport_name": "mariposa_memory_diary_list",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "独立日记本按作者读取既有 diary 桶列表（作者取当前版本行 authored_by，创建时间取 memories.created_at）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "type": "string",
+            "enum": [
+              "jiaming",
+              "qiaosheng",
+              "unknown"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "cursor_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursor": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "memory_date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "memory_id": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "canonical_name": "memory.get",
       "transport_name": "mariposa_memory_get",
       "allowed_principals": [
@@ -1601,6 +1736,11 @@
               "minLength": 1
             },
             "description": "关联已有计划时填写真实 plan_id。记录新计划时选 plan 分类并省略此字段，由服务端在保存记忆的同一事务创建并关联计划，需要 plan.create 权限。"
+          },
+          "plan_due_at": {
+            "type": "string",
+            "minLength": 1,
+            "description": "自动新建计划的明确 DDL（YYYY-MM-DD 或带时区 ISO 日期时间）；仅当 categories 含 plan 且未绑定已有 plan_ids 时必填"
           },
           "mood": {
             "type": "object",
@@ -4249,6 +4389,47 @@
       }
     },
     {
+      "canonical_name": "plan.calendar",
+      "transport_name": "mariposa_plan_calendar",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "按规范化 DDL（plan_versions.due_at）读取计划月计数与日分页（含已完成/已取消，排除心跳/自动唤醒）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "period"
+        ],
+        "properties": {
+          "period": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$"
+          },
+          "after": {
+            "type": "string",
+            "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "origin_group": {
+            "type": "string",
+            "enum": [
+              "normal",
+              "unverified"
+            ]
+          }
+        }
+      }
+    },
+    {
       "canonical_name": "plan.cancel",
       "transport_name": "mariposa_plan_cancel",
       "allowed_principals": [
@@ -4395,6 +4576,19 @@
               }
             ]
           },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "all_day": {
+            "type": "boolean"
+          },
           "weight": {
             "type": "integer"
           },
@@ -4456,6 +4650,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "missing_due_only": {
+            "type": "boolean"
           }
         }
       }
@@ -4500,6 +4697,29 @@
           "operation_id": {
             "type": "string",
             "minLength": 1
+          }
+        }
+      }
+    },
+    {
+      "canonical_name": "plan.unlinked_buckets",
+      "transport_name": "mariposa_plan_unlinked_buckets",
+      "allowed_principals": [
+        "jiaming",
+        "qiaosheng"
+      ],
+      "write": false,
+      "status": "available",
+      "idempotent": false,
+      "description": "历史带 plan 分类但缺少 plan_memory_links 的桶列表与总数（PLAN_MAPPING_GAP 同源入口）",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
           }
         }
       }
@@ -4595,6 +4815,9 @@
                 "type": "null"
               }
             ]
+          },
+          "all_day": {
+            "type": "boolean"
           },
           "weight": {
             "type": "integer"

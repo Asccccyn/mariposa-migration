@@ -338,7 +338,17 @@ def _register() -> dict[str, Capability]:
     add("media.list", _media_list, _owners(), False, description="媒体对象列表")
     add("media.get", _media_get_meta, _owners(), False, description="媒体元数据")
     add("memory.calendar", _memory_calendar, _owners(), False,
-        description="上海日历的记忆桶数量、缺原文数和按日标题，仅读取当前有效桶")
+        description="上海日历的普通记忆桶数量、缺原文数和按日标题（排除日记/计划类/自动唤醒与心跳）")
+    add("memory.bucket.read", _memory_bucket_read, _owners(), False,
+        description="已认证用户完整记忆桶直读（复用 build_sections + 五域关系含 plan_link，零模型召回、纯只读分页）")
+    add("plan.calendar", _plan_calendar, _owners(), False,
+        description="按规范化 DDL（plan_versions.due_at）读取计划月计数与日分页（含已完成/已取消，排除心跳/自动唤醒）")
+    add("plan.unlinked_buckets", _plan_unlinked_buckets, _owners(), False,
+        description="历史带 plan 分类但缺少 plan_memory_links 的桶列表与总数（PLAN_MAPPING_GAP 同源入口）")
+    add("memory.diary.list", _diary_list, _owners(), False,
+        description="独立日记本按作者读取既有 diary 桶列表（作者取当前版本行 authored_by，创建时间取 memories.created_at）")
+    add("memory.diary.get", _diary_get, _owners(), False,
+        description="独立日记本单篇完整读取（仅限 diary 分类桶）")
     add("memory.list", _memory_list, _owners(), False,
         description="记忆倒序列表（历史 forgotten_summary 只给摘要表示）")
     add("maintenance.rebuild_index", _rebuild_index, _ops_maintainers(), True,
@@ -503,7 +513,11 @@ def _hold_full(principal: Principal, a: dict) -> dict:
     op = a.get("operation_id")
     sels = a.get("source_selections")
     events = a.get("event_source_ranges")
-    create_missing_plan = "plan" in (a.get("categories") or []) and not a.get("plan_ids")
+    plan_ids_val = a.get("plan_ids")
+    has_nonempty_plan_ids = isinstance(plan_ids_val, list) and len(plan_ids_val) > 0
+    create_missing_plan = "plan" in (a.get("categories") or []) and not has_nonempty_plan_ids
+    plan_due_at = a["plan_due_at"] if "plan_due_at" in a else memory._UNSET
+    origin_trigger = identity.resolve_origin_trigger(principal)
     if create_missing_plan:
         _require_capability(principal, REGISTRY["plan.create"])
     if op is None and sels is None and events is None:
@@ -517,13 +531,15 @@ def _hold_full(principal: Principal, a: dict) -> dict:
             raw_pending=bool(a.get("raw_pending", True)),
             original_title=a.get("original_title"),
             categories=a.get("categories"),
-            plan_ids=a.get("plan_ids"),
+            plan_ids=plan_ids_val,
             mood=a.get("mood"),
             our_words=a.get("our_words"),
             creation_mode=a.get("creation_mode"),
             occurred_start=a.get("occurred_start"),
             occurred_end=a.get("occurred_end"),
             create_missing_plan=create_missing_plan,
+            plan_due_at=plan_due_at,
+            origin_trigger=origin_trigger,
         )
     if not isinstance(op, str) or not op:
         raise Forbidden("带 source_selections 的自动化 hold 必须提供"
@@ -544,13 +560,15 @@ def _hold_full(principal: Principal, a: dict) -> dict:
             raw_refs=a.get("raw_refs"),
             original_title=a.get("original_title"),
             categories=a.get("categories"),
-            plan_ids=a.get("plan_ids"),
+            plan_ids=plan_ids_val,
             mood=a.get("mood"),
             our_words=a.get("our_words"),
             creation_mode=a.get("creation_mode"),
             occurred_start=a.get("occurred_start"),
             occurred_end=a.get("occurred_end"),
-            create_missing_plan=create_missing_plan)
+            create_missing_plan=create_missing_plan,
+            plan_due_at=plan_due_at,
+            origin_trigger=origin_trigger)
         binding_ids = []
         for frag in (sels or []):
             members = frag.get("members")
@@ -1060,10 +1078,14 @@ def _plan_create(principal: Principal, a: dict) -> dict:
         principal.principal_id,
         title=str(a.get("title", "")), content=a.get("content"),
         state=str(a.get("state", "planned")),
-        starts_at=a.get("starts_at"), due_at=a.get("due_at"),
-        date_start=a.get("date_start"), date_end=a.get("date_end"),
-        timezone_name=a.get("timezone"), all_day=bool(a.get("all_day", False)),
+        starts_at=a.get("starts_at"),
+        due_at=a["due_at"] if "due_at" in a else plans._UNSET,
+        date_start=a.get("date_start"),
+        date_end=a["date_end"] if "date_end" in a else plans._UNSET,
+        timezone_name=a.get("timezone"),
+        all_day=a["all_day"] if "all_day" in a else plans._UNSET,
         weight=a.get("weight"), link_memory_ids=a.get("link_memory_ids"),
+        origin_trigger=identity.resolve_origin_trigger(principal),
     )
 
 
@@ -1073,11 +1095,24 @@ def _plan_update(principal: Principal, a: dict) -> dict:
         _int_arg(a, "expected_version", 0, 0, 1 << 31), **{
             k: a[k] for k in
             ("title", "content", "state", "starts_at", "due_at", "date_start",
-             "date_end", "weight") if k in a})
+             "date_end", "all_day", "weight") if k in a})
 
 
 def _plan_list(principal: Principal, a: dict) -> dict:
-    return {"plans": plans.list_plans(a.get("states"))}
+    return {"plans": plans.list_plans(
+        a.get("states"), missing_due_only=bool(a.get("missing_due_only", False))
+    )}
+
+
+def _plan_calendar(principal: Principal, a: dict) -> dict:
+    return plans.calendar(
+        a["period"], a.get("after"), a.get("limit", 50),
+        origin_group=a.get("origin_group", "normal"),
+    )
+
+
+def _plan_unlinked_buckets(principal: Principal, a: dict) -> dict:
+    return plans.unlinked_plan_buckets(limit=_int_arg(a, "limit", 50, 1, 200))
 
 
 def _plan_get(principal: Principal, a: dict) -> dict:
@@ -1439,7 +1474,39 @@ def _media_get_meta(principal: Principal, a: dict) -> dict:
 
 
 def _memory_calendar(principal: Principal, a: dict) -> dict:
-    return listing.calendar(a["period"], a.get("after"), a.get("limit", 50))
+    return listing.calendar(
+        a["period"], a.get("after"), a.get("limit", 50),
+        origin_group=a.get("origin_group", "normal"),
+    )
+
+
+def _memory_bucket_read(principal: Principal, a: dict) -> dict:
+    from ..memory import detail as memory_detail
+    return memory_detail.read_bucket_direct(
+        str(a.get("memory_id", "")),
+        cursor=a.get("cursor"),
+        section=a.get("section"),
+        page_bytes=a.get("page_bytes"),
+    )
+
+
+def _diary_list(principal: Principal, a: dict) -> dict:
+    cur = a.get("cursor")
+    cursor_date = a.get("cursor_date")
+    cursor_id = None
+    if isinstance(cur, dict):
+        cursor_date = cur.get("memory_date", cursor_date)
+        cursor_id = cur.get("memory_id")
+    return listing.diary_list(
+        author=a.get("author"),
+        limit=_int_arg(a, "limit", 50, 1, 200),
+        cursor_date=cursor_date,
+        cursor_id=cursor_id,
+    )
+
+
+def _diary_get(principal: Principal, a: dict) -> dict:
+    return listing.diary_get(str(a.get("memory_id", "")))
 
 
 def _memory_list(principal: Principal, a: dict) -> dict:

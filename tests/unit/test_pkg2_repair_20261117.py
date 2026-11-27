@@ -268,13 +268,17 @@ class TestIngestEmptyText:
 def test_calendar_uses_event_date_and_current_bucket(jiaming):
     event_day = "2025-07-09"
     result = memory.hold(jiaming, text="当天记忆", original_title="当天标题", categories=["daily"],
-                         creation_mode="retrospective", memory_date=event_day, raw_pending=False)
+                         creation_mode="retrospective", memory_date=event_day, raw_pending=False,
+                         origin_trigger="chat")
     mid = result["memory_id"]
     def calendar(period):
         return registry.invoke(jiaming, "memory.calendar", {"period": period}, None)["data"]
-    assert calendar(event_day[:7])["days"] == [{"date":event_day, "total":1, "unbound":1}]
+    assert calendar(event_day[:7])["days"] == [
+        {"date": event_day, "total": 1, "unbound": 1, "unverified_total": 0, "unverified_unbound": 0}
+    ]
     assert calendar(event_day)["items"] == [
-        {"memory_id":mid, "memory_date":event_day, "title":"当天标题", "source_count":0}]
+        {"memory_id": mid, "memory_date": event_day, "title": "当天标题", "origin_trigger": "chat", "source_count": 0}
+    ]
     from mariposa.deletion.service import direct_delete
     direct_delete("jiaming", mid)
     assert calendar(event_day)["items"] == []

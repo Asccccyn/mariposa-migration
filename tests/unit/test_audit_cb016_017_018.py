@@ -122,7 +122,8 @@ class TestPlanConcurrentVersion:
         裁决，恰一成功，输家结构化 VERSION_CONFLICT（不再 500），
         双方幂等记录都非 running 残留。"""
         from mariposa.plans import service as plans
-        plan = plans.create("jiaming", "并发计划", state="active")
+        plan = plans.create("jiaming", "并发计划", state="active",
+                            due_at="2026-12-31")
         pid = plan["plan_id"]
 
         barrier = threading.Barrier(2)

@@ -1276,6 +1276,14 @@ CREATE INDEX IF NOT EXISTS idx_src_att_meta_smid
 -- start/continue/correct 引用集合变化时刷新；pause/label 类转移不动。
 ALTER TABLE semantic_episodes ADD COLUMN last_ref_at TEXT;
 """),
+    (44, """
+-- 2026-11-27 日历统一映射裁定（§11）：对象创建可信触发来源元数据。
+-- 取值：chat / direct / heartbeat / autonomous / unknown；历史记录默认 unknown，不猜来源。
+ALTER TABLE memories ADD COLUMN origin_trigger TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE plans ADD COLUMN origin_trigger TEXT NOT NULL DEFAULT 'unknown';
+CREATE INDEX IF NOT EXISTS idx_memories_origin ON memories(origin_trigger, memory_date);
+CREATE INDEX IF NOT EXISTS idx_plans_origin ON plans(origin_trigger);
+"""),
 ]
 
 

@@ -35,9 +35,11 @@ def test_f13_upcoming_window_uses_local_date(actors):
     是上海 10-07（第 4 天）不得纳入；同一时刻 `+08:00` 书写（第 3 天）
     必须纳入——两写法是同一计划语义，只差时区书写。"""
     p4 = plans.create("jiaming", "上海第四天", state="planned",
-                      starts_at="2026-10-06T18:00:00Z")
+                      starts_at="2026-10-06T18:00:00Z",
+                      due_at="2026-10-06T18:00:00Z")
     p3 = plans.create("jiaming", "上海第三天", state="planned",
-                      starts_at="2026-10-06T18:00:00+08:00")
+                      starts_at="2026-10-06T18:00:00+08:00",
+                      due_at="2026-10-06T18:00:00+08:00")
     ids = {p["plan_id"] for p in plans.bootstrap_plans(date(2026, 10, 3), 3)}
     assert p4["plan_id"] not in ids, "UTC 锚的上海第 4 天不得进 0..3 窗口"
     assert p3["plan_id"] in ids, "+08 锚的上海第 3 天必须进窗口"
@@ -89,7 +91,8 @@ def test_negative_offset_crossing_business_day(actors):
     = 上海 10-07（第 4 天）——字符串前 10 位是 10-06（书写地日期），
     不得据此纳入 0..3 窗口。"""
     p = plans.create("jiaming", "负offset第四天", state="planned",
-                     starts_at="2026-10-06T22:00:00-05:00")
+                     starts_at="2026-10-06T22:00:00-05:00",
+                     due_at="2026-10-06T22:00:00-05:00")
     ids = {p["plan_id"]
            for p in plans.bootstrap_plans(date(2026, 10, 3), 3)}
     assert p["plan_id"] not in ids, \

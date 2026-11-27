@@ -107,7 +107,8 @@ class TestDirectionDomainFilters:
     def test_plan_link_direction_from_memory_is_in(self, actors):
         a = _hold(actors, "计划方向")["memory_id"]
         from mariposa.plans import service as plans
-        plans.create("jiaming", "P", state="active", link_memory_ids=[a])
+        plans.create("jiaming", "P", state="active", due_at="2026-12-31",
+                     link_memory_ids=[a])
         out = routing.list_relations({"resource": {"type": "memory",
                                                    "memory_id": a},
                                       "direction": "in",
@@ -119,7 +120,7 @@ class TestDirectionDomainFilters:
         a = _hold(actors, "域过滤")["memory_id"]
         from mariposa.plans import service as plans
         plan = plans.create("jiaming", "P2", state="active",
-                            link_memory_ids=[a])
+                            due_at="2026-12-31", link_memory_ids=[a])
         out = routing.list_relations({
             "resource": {"type": "plan", "plan_id": plan["plan_id"]},
             "domains": ["memory_relation"]})

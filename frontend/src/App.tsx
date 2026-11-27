@@ -503,12 +503,35 @@ const PLAN_STATES = ['planned', 'active', 'waiting', 'blocked', 'done', 'cancell
 const PLAN_STATE_LABEL: Record<string, string> = {
   planned: '计划中', active: '进行中', waiting: '等待', blocked: '受阻', done: '完成', cancelled: '取消',
 }
-type Plan = { plan_id: string; title: string; content?: string | null; state: string; version: number; due_at?: string | null; starts_at?: string | null }
+type PlanLink = { link_id: string; memory_id: string; memory_title?: string | null; memory_date?: string | null }
+type Plan = {
+  plan_id: string; title: string; content?: string | null; state: string; version: number;
+  created_at?: string | null; due_at?: string | null; deadline_date?: string | null;
+  due_precision?: 'date' | 'datetime' | null; deadline_missing?: boolean;
+  overdue?: boolean; completion_timing?: 'early' | 'on_time' | 'late' | 'same_day_late' | null;
+  starts_at?: string | null; completed_at?: string | null; abandoned_at?: string | null;
+  links?: PlanLink[];
+}
+
+function fmtLocalDay(iso?: string | null): string {
+  if (!iso) return ''
+  try {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(iso))
+  } catch { return iso.slice(0, 10) }
+}
+
+const TIMING_LABEL: Record<string, string> = {
+  early: '提前', on_time: '当日', late: '延后', same_day_late: '当日晚于约定时刻',
+}
 
 function PlansBlock() {
   const [plans, setPlans] = useState<Plan[]>([])
   const [title, setTitle] = useState('')
   const [due, setDue] = useState('')
+  const [editingDueId, setEditingDueId] = useState<string | null>(null)
+  const [editingDueVal, setEditingDueVal] = useState('')
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [detailMap, setDetailMap] = useState<Record<string, Plan>>({})
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const inflight = useRef(false)
@@ -523,11 +546,14 @@ function PlansBlock() {
   }
   useEffect(() => { load(); return () => { loadRequest.current++ } }, [])
   const create = async () => {
-    if (!title.trim() || inflight.current) return
+    if (!title.trim() || !due.trim() || inflight.current) {
+      if (title.trim() && !due.trim()) setErr('请填写计划截止日期（DDL）')
+      return
+    }
     inflight.current = true
     setErr(''); setBusy(true)
     try {
-      const args = { title: title.trim(), state: 'planned', ...(due ? { due_at: due } : {}) }
+      const args = { title: title.trim(), state: 'planned', due_at: due.trim() }
       const payload = JSON.stringify(args)
       if (createAttempt.current?.payload !== payload) createAttempt.current = { payload, key: operationId('ui-plan') }
       await api('plan.create', args, createAttempt.current.key)
@@ -540,10 +566,34 @@ function PlansBlock() {
     if (inflight.current) return
     inflight.current = true; setBusy(true); setErr('')
     try {
-      await api('plan.update', { plan_id: p.plan_id, expected_version: p.version, state })
+      if (state === 'done') await api('plan.complete', { plan_id: p.plan_id, expected_version: p.version })
+      else if (state === 'cancelled') await api('plan.cancel', { plan_id: p.plan_id, expected_version: p.version })
+      else await api('plan.update', { plan_id: p.plan_id, expected_version: p.version, state })
       await load()
+      if (expandedId === p.plan_id) {
+        const d = await api<Plan>('plan.get', { plan_id: p.plan_id, include_links: true })
+        setDetailMap((m) => ({ ...m, [p.plan_id]: d }))
+      }
     } catch (e) { setErr(errorMessage(e)); await load() }
     finally { inflight.current = false; setBusy(false) }
+  }
+  const saveDue = async (p: Plan) => {
+    if (!editingDueVal.trim() || inflight.current) return
+    inflight.current = true; setBusy(true); setErr('')
+    try {
+      await api('plan.update', { plan_id: p.plan_id, expected_version: p.version, due_at: editingDueVal.trim() })
+      setEditingDueId(null); setEditingDueVal('')
+      await load()
+    } catch (e) { setErr(errorMessage(e)) }
+    finally { inflight.current = false; setBusy(false) }
+  }
+  const toggleDetail = async (p: Plan) => {
+    if (expandedId === p.plan_id) { setExpandedId(null); return }
+    setExpandedId(p.plan_id)
+    try {
+      const d = await api<Plan>('plan.get', { plan_id: p.plan_id, include_links: true })
+      setDetailMap((m) => ({ ...m, [p.plan_id]: d }))
+    } catch (e) { setErr(errorMessage(e)) }
   }
   const stateTag = (s: string) =>
     s === 'done' ? 'bg-[#f5ead0] text-[#7a5d14]'
@@ -557,24 +607,59 @@ function PlansBlock() {
         <input value={title} onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && create()}
           placeholder="新计划标题…" className="flex-1 min-w-[140px] bg-transparent border-0 border-b border-dashed border-[#d9b44a]/70 py-1 text-[14px] text-[#1f3a68] outline-none focus:border-solid focus:border-[#1f3a68] placeholder:text-[#c2b48f] placeholder:italic" />
-        <input type="date" value={due} onChange={(e) => setDue(e.target.value)} className="bg-transparent border-0 border-b border-dashed border-[#d9b44a]/70 py-1 text-[12px] text-[#7a5d14] tabular-nums outline-none focus:border-solid" />
-        <button onClick={create} disabled={!title.trim() || busy}
+        <input type="date" required value={due} onChange={(e) => setDue(e.target.value)} aria-label="计划截止日期"
+          className="bg-transparent border-0 border-b border-dashed border-[#d9b44a]/70 py-1 text-[12px] text-[#7a5d14] tabular-nums outline-none focus:border-solid" />
+        <button onClick={create} disabled={!title.trim() || !due.trim() || busy}
           className="serif italic text-[13px] text-[#1f3a68] px-2 pb-0.5 border-b border-[#1f3a68] disabled:text-[#c2b48f] disabled:border-transparent">创建</button>
       </div>
       <div className="mt-2 space-y-1.5">
-        {plans.map((p) => (
-          <div key={p.plan_id} className="flex items-center gap-2 py-1 border-b border-[#ece3cc] last:border-0">
-            <span className={`shrink-0 text-[11px] px-2 py-0.5 rounded-full ${stateTag(p.state)}`}>{PLAN_STATE_LABEL[p.state] || p.state}</span>
-            <span className={`serif font-bold text-[14px] text-[#1f3a68] truncate flex-1 ${p.state === 'cancelled' ? 'opacity-50' : ''}`}>{p.title}</span>
-            {p.due_at && <span className="shrink-0 text-[11px] text-[#a8862c] tabular-nums">{p.due_at.slice(0, 10)} 到期</span>}
-            <span className="shrink-0 flex gap-1">
-              {PLAN_STATES.filter((s) => s !== p.state).map((s) => (
-                <button key={s} disabled={busy} onClick={() => setState_(p, s)} title={`改为 ${PLAN_STATE_LABEL[s]}`}
-                  className="text-[10.5px] text-[#8a7a52] hover:text-[#1f3a68] border-b border-transparent hover:border-[#a8862c]">{PLAN_STATE_LABEL[s]}</button>
-              ))}
-            </span>
+        {plans.map((p) => {
+          const detail = detailMap[p.plan_id]
+          const isOpen = expandedId === p.plan_id
+          return (
+          <div key={p.plan_id} className="py-1.5 border-b border-[#ece3cc] last:border-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className={`shrink-0 text-[11px] px-2 py-0.5 rounded-full ${stateTag(p.state)}`}>{PLAN_STATE_LABEL[p.state] || p.state}</span>
+              <button type="button" onClick={() => toggleDetail(p)}
+                className={`serif font-bold text-[14px] text-left text-[#1f3a68] truncate flex-1 ${p.state === 'cancelled' ? 'opacity-50' : ''}`}>{p.title}</button>
+              <span className="shrink-0 text-[11px] text-[#a8862c] tabular-nums">
+                {p.deadline_missing ? '待补计划日期' : `${p.deadline_date || p.due_at?.slice(0, 10)} 截止`}
+                {p.overdue ? ' · 已逾期' : ''}
+                {p.completion_timing && TIMING_LABEL[p.completion_timing] ? ` · ${TIMING_LABEL[p.completion_timing]}` : ''}
+              </span>
+              <button type="button" disabled={busy} onClick={() => { setEditingDueId(p.plan_id); setEditingDueVal(p.deadline_date || '') }}
+                className="text-[10.5px] text-[#8a7a52] hover:text-[#1f3a68]">改日期</button>
+              <span className="shrink-0 flex gap-1">
+                {PLAN_STATES.filter((s) => s !== p.state).map((s) => (
+                  <button key={s} disabled={busy} onClick={() => setState_(p, s)} title={`改为 ${PLAN_STATE_LABEL[s]}`}
+                    className="text-[10.5px] text-[#8a7a52] hover:text-[#1f3a68] border-b border-transparent hover:border-[#a8862c]">{PLAN_STATE_LABEL[s]}</button>
+                ))}
+              </span>
+            </div>
+            <div className="mt-0.5 flex gap-3 flex-wrap text-[11px] text-[#8a7a52] tabular-nums">
+              {p.created_at && <span>写入：{fmtLocalDay(p.created_at)}</span>}
+              {p.completed_at && <span>完成：{fmtLocalDay(p.completed_at)}</span>}
+              {p.abandoned_at && <span>取消：{fmtLocalDay(p.abandoned_at)}</span>}
+            </div>
+            {editingDueId === p.plan_id && (
+              <div className="mt-1 flex items-center gap-2">
+                <input type="date" value={editingDueVal} onChange={(e) => setEditingDueVal(e.target.value)}
+                  className="text-[12px] border-b border-[#a8862c] bg-transparent outline-none tabular-nums" />
+                <button type="button" disabled={!editingDueVal || busy} onClick={() => saveDue(p)} className="text-[11px] text-[#1f3a68]">保存</button>
+                <button type="button" onClick={() => setEditingDueId(null)} className="text-[11px] text-[#8a7a52]">取消</button>
+              </div>
+            )}
+            {isOpen && (
+              <div className="mt-1.5 pl-2 border-l-2 border-[#e6dcc3] text-[12px] text-[#4a5568] space-y-1">
+                {(detail?.content ?? p.content) && <p className="whitespace-pre-wrap">{detail?.content ?? p.content}</p>}
+                {detail?.links && detail.links.length > 0 && (
+                  <p className="text-[11px] text-[#7a5d14]">关联记忆：{detail.links.map((l) => `${l.memory_title || l.memory_id}${l.memory_date ? `（${l.memory_date}）` : ''}`).join('、')}</p>
+                )}
+              </div>
+            )}
           </div>
-        ))}
+          )
+        })}
         {!plans.length && <p className="text-[12px] text-[#9aa3b8] py-1">还没有计划</p>}
       </div>
       {err && <p className="mt-1.5 text-[11.5px] text-[#c0392b]">{err}</p>}

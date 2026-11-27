@@ -114,7 +114,7 @@ class TestR:
         # plan
         from mariposa.plans import service as plans
         plan = plans.create("jiaming", "R计划", state="active",
-                            link_memory_ids=[a])
+                            due_at="2026-12-31", link_memory_ids=[a])
         with db.formal() as conn:
             link_id = conn.execute(
                 "SELECT link_id FROM plan_memory_links WHERE plan_id=?",
@@ -152,7 +152,7 @@ class TestR:
         from mariposa.memory import relations as rel
         a, b = self._pair(actors)
         plan = plans.create("jiaming", "状态不变计划", state="active",
-                            link_memory_ids=[a])
+                            due_at="2026-12-31", link_memory_ids=[a])
         out = rel.link("jiaming", a, b, "related_to")
         plans.update("jiaming", plan["plan_id"], 1, state="done")
         plans.update("jiaming", plan["plan_id"], 2, state="active")
@@ -204,8 +204,8 @@ class TestR:
             date_confidence="exact", original_title="p",
             categories=["plan"], creation_mode="contemporaneous",
             raw_pending=False,
-            plan_ids=[plans.create("jiaming", "唯一链接", state="active")
-                      ["plan_id"]])
+            plan_ids=[plans.create("jiaming", "唯一链接", state="active",
+                                   due_at="2026-12-31")["plan_id"]])
         mid = out["memory_id"]
         with db.formal() as conn:
             link_id = conn.execute(

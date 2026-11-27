@@ -53,7 +53,8 @@ class TestPlansPaging:
     def test_plans_offset_cursor(self, actors):
         # open 状态计划全量进 bootstrap：造 55 个 active
         for i in range(55):
-            plans.create("jiaming", title=f"分页计划 {i}", state="active")
+            plans.create("jiaming", title=f"分页计划 {i}", state="active",
+                         due_at="2026-12-31")
         first = bootstrap.get("jiaming", "cc", "cc")
         pl = first["plans"]
         assert pl["count"] == 50 and pl["total"] == 55

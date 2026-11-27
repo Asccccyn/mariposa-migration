@@ -44,7 +44,8 @@ class TestPlanLifecycle:
     def test_create_get_update_state(self, actors):
         p = plans.create("jiaming", "生命周期计划",
                          state="planned",
-                         starts_at="2026-12-01T09:00:00+08:00")
+                         starts_at="2026-12-01T09:00:00+08:00",
+                         due_at="2026-12-05")
         from mariposa import db
         with db.formal() as conn:
             got = plans.get(conn, p["plan_id"])
@@ -54,7 +55,7 @@ class TestPlanLifecycle:
     def test_terminal_state_records_anchors(self, actors):
         from mariposa import db
         from mariposa.capabilities import registry
-        p = plans.create("jiaming", "完成锚计划", state="active")
+        p = plans.create("jiaming", "完成锚计划", state="active", due_at="2026-12-10")
         with db.formal() as conn:
             cur = plans.get(conn, p["plan_id"])
         registry.invoke(
@@ -83,7 +84,7 @@ class TestPlanPromotionC2:
             assert not reg.REGISTRY[cap].description.startswith(
                 "[v1.1"), f"{cap} 应为主表描述"
         c = reg.invoke(P, "plan.create",
-                       {"title": "转正验收", "content": "正文"}, None)["data"]
+                       {"title": "转正验收", "content": "正文", "due_at": "2026-12-10"}, None)["data"]
         pid, ver = c["plan_id"], c["version"]
         g = reg.invoke(J, "plan.get", {"plan_id": pid}, None)["data"]
         assert g["title"] == "转正验收" and g["version"] == ver
@@ -91,7 +92,7 @@ class TestPlanPromotionC2:
                           {"plan_id": pid, "expected_version": ver},
                           None)["data"]
         assert done["state"] == "done" and done["version"] == ver + 1
-        c2 = reg.invoke(P, "plan.create", {"title": "弃"}, None)["data"]
+        c2 = reg.invoke(P, "plan.create", {"title": "弃", "due_at": "2026-12-11"}, None)["data"]
         x = reg.invoke(P, "plan.cancel",
                        {"plan_id": c2["plan_id"],
                         "expected_version": c2["version"]}, None)["data"]

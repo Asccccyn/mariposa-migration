@@ -86,6 +86,7 @@ def build_sections(memory_id: str, conn) -> tuple[dict, dict, dict]:
     sections["memory"] = {k: full.get(k) for k in (
         "memory_id", "version", "original_title", "memory_date",
         "date_confidence", "occurred_start", "occurred_end", "held_at",
+        "created_at", "updated_at", "author", "authored_by", "origin_trigger",
         "representation", "creation_mode", "visibility", "text")}
     status["memory"] = "complete"
     sections["categories"] = full.get("categories") or []
@@ -624,3 +625,152 @@ def _read_source_snapshot(principal, item: dict, a: dict) -> dict:
     elif page_no > 1:
         result["previous_cursor"] = f"source:{version}:{page_no - 1}:last"
     return result
+
+
+# --------------------------------------------------------------- 已认证用户完整桶直读（§7.2-7.4）
+
+def _enrich_relations(conn, edges: list[dict] | None) -> list[dict] | None:
+    """为前端直读补全 relations 里的 plan_link / memory_relation 目标摘要，不另建第二套计划链接正本。"""
+    if edges is None:
+        return None
+    from ..plans import service as plans_mod
+    enriched: list[dict] = []
+    for edge in edges:
+        item = dict(edge)
+        other = dict(edge.get("other") or {})
+        domain = edge.get("domain")
+        try:
+            if domain == "plan_link" and other.get("plan_id"):
+                p = plans_mod.get(conn, other["plan_id"])
+                other.update({
+                    "title": p.get("title"),
+                    "state": p.get("state"),
+                    "version": p.get("version"),
+                    "due_at": p.get("due_at"),
+                    "deadline_date": p.get("deadline_date"),
+                    "due_precision": p.get("due_precision"),
+                    "deadline_missing": p.get("deadline_missing"),
+                    "overdue": p.get("overdue"),
+                    "created_at": p.get("created_at"),
+                    "completed_at": p.get("completed_at"),
+                    "abandoned_at": p.get("abandoned_at"),
+                })
+            elif domain == "memory_relation" and other.get("memory_id"):
+                m = mem_service.get(conn, other["memory_id"])
+                other.update({
+                    "title": m.get("original_title"),
+                    "memory_date": m.get("memory_date"),
+                })
+        except NotFound:
+            item["unavailable"] = True
+        item["other"] = other
+        enriched.append(item)
+    return enriched
+
+
+def read_bucket_direct(memory_id: str, *, cursor: str | None = None,
+                       section: str | None = None,
+                       page_bytes: int | None = None) -> dict:
+    """已认证用户直接读取完整记忆桶（§7.2-7.4）。
+
+    - 复用 build_sections / detail_sections，不跑 Sol/Jev/recall，不要求 detail_ref 票据；
+    - 严格只读：不写 memory_view_receipts，不触发明确打开确认；
+    - 翻页游标绑定版本与跨域版本向量，中途桶变更返回 DETAIL_SNAPSHOT_STALE，不拼接新旧版本。
+    """
+    import hashlib
+    from ..errors import Forbidden
+
+    if section is not None and section not in ("memory", "relations", "source"):
+        raise Forbidden("section 必须是 memory / relations / source",
+                        code="INVALID_ARGUMENT")
+
+    with db.formal() as conn:
+        active = conn.execute(
+            "SELECT visibility, current_version_no FROM memories WHERE memory_id=?",
+            (memory_id,),
+        ).fetchone()
+        if active is None or active["visibility"] != "active":
+            raise NotFound("memory not found", memory_id=memory_id)
+        current_version = str(active["current_version_no"])
+        current_vector = domain_version_vector(conn, memory_id)
+        if section in ("source", "relations"):
+            from .detail_sections import fingerprint
+            current_vector["_detail_section"] = fingerprint(conn, memory_id, section)
+
+    attempts = 0
+    while True:
+        with db.formal() as conn:
+            if section:
+                from .detail_sections import build as build_selected, fingerprint
+                sections, status = build_selected(memory_id, section, conn)
+                if section == "relations" and isinstance(sections.get("relations"), list):
+                    sections["relations"] = _enrich_relations(conn, sections["relations"])
+                vector = domain_version_vector(conn, memory_id)
+                if section in ("source", "relations"):
+                    vector["_detail_section"] = fingerprint(conn, memory_id, section)
+            else:
+                sections, status, vector = build_sections(memory_id, conn)
+                if isinstance(sections.get("relations"), list):
+                    sections["relations"] = _enrich_relations(conn, sections["relations"])
+            source_count = conn.execute(
+                "SELECT count(*) FROM memory_source_bindings WHERE memory_id=?",
+                (memory_id,),
+            ).fetchone()[0]
+        if vector == current_vector:
+            break
+        attempts += 1
+        if attempts > int(config.SURFACE_MAX_SNAPSHOT_RETRIES):
+            raise Forbidden("桶在读取期间持续变更，请重试", code="DETAIL_SNAPSHOT_UNSTABLE")
+        with db.formal() as conn:
+            row = conn.execute(
+                "SELECT current_version_no FROM memories WHERE memory_id=?",
+                (memory_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFound("memory not found", memory_id=memory_id)
+            current_version = str(row["current_version_no"])
+            current_vector = domain_version_vector(conn, memory_id)
+            if section in ("source", "relations"):
+                from .detail_sections import fingerprint
+                current_vector["_detail_section"] = fingerprint(conn, memory_id, section)
+
+    vec_sig = hashlib.sha256(
+        json.dumps(vector, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+    budget = int(page_bytes) if page_bytes is not None else int(config.SURFACE_DETAIL_PAGE_BYTES)
+    pages = _paginate(sections, status, budget)
+
+    index = 0
+    if cursor:
+        parts = str(cursor).split(":")
+        expected_prefix = section or "full"
+        if len(parts) != 4 or parts[0] != expected_prefix or not parts[3].startswith("p"):
+            raise Forbidden("无效分页游标", code="INVALID_CURSOR")
+        c_ver, c_sig, c_page = parts[1], parts[2], parts[3][1:]
+        if c_ver != current_version or c_sig != vec_sig:
+            raise Forbidden("记忆桶已更新，请重新读取详情", code="DETAIL_SNAPSHOT_STALE")
+        try:
+            index = int(c_page)
+        except ValueError:
+            raise Forbidden("无效分页游标", code="INVALID_CURSOR")
+        if not 0 <= index < len(pages):
+            raise Forbidden("分页游标越界", code="INVALID_CURSOR")
+
+    page = pages[index]
+    last = index == len(pages) - 1
+    page_status = dict(status) if last else dict(page.get("status") or {})
+    prefix = section or "full"
+    next_cursor = None if last else f"{prefix}:{current_version}:{vec_sig}:p{index + 1}"
+
+    return {
+        "memory_id": memory_id,
+        "memory_version": current_version,
+        "domain_version_vector": vector,
+        "source_count": int(source_count or 0),
+        "page_index": index,
+        "total_pages": len(pages),
+        "sections": page.get("sections") or {},
+        "section_status": page_status,
+        "complete": bool(last),
+        "next_cursor": next_cursor,
+    }

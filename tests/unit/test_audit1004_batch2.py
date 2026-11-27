@@ -91,7 +91,7 @@ class TestBootstrapContinuationContract:
         from mariposa.bootstrap import service as boot
         long_body = "计划长文。" + "正文填充。" * 900
         plans.create("jiaming", "续页分节计划", content=long_body,
-                     state="active")
+                     state="active", due_at="2026-12-31")
         pkg = boot.get("jiaming", "cc", "cc")
         item = next(p for p in pkg["plans"]["items"]
                     if p.get("content_truncated"))

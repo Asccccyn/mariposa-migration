@@ -56,6 +56,10 @@ ALLOWLIST = [
     #    已接，此前生产绑定缺这两项导致模型无法完成/取消计划）——
     "plan.create", "plan.update", "plan.list", "plan.get",
     "plan.complete", "plan.cancel",
+    # 2026-11-27 日历统一映射裁定：计划日历、待补关联入口、完整桶直读与独立日记只读面
+    "plan.calendar", "plan.unlinked_buckets",
+    "memory.bucket.read",
+    "memory.diary.list", "memory.diary.get",
     # —— 订正/关系面 ——
     "memory.relations.correct", "memory.relations.link", "memory.relations.list",
     "relations.corrections.list", "source.binding.correct",

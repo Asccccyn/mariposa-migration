@@ -24,6 +24,10 @@ PRINCIPALS = [
 # 这里只回答“这个绑定是谁、是否还能用”。
 
 
+ORIGIN_TRIGGERS = frozenset({"chat", "direct", "heartbeat", "autonomous", "unknown"})
+TRUSTED_HOST_ENTRY_SOURCES = frozenset({"estomago_builtin"})
+
+
 @dataclass(frozen=True)
 class Principal:
     principal_id: str
@@ -35,6 +39,19 @@ class Principal:
     # None = 不受限（既有 owner/editorial token 全部如此）。estómago 归档
     # worker 等自动凭据即使 principal 映射同主体，也只放行白名单能力
     capabilities_allowlist: frozenset | None = None
+    # 2026-11-27 日历统一映射裁定（§11）：服务端可信触发来源（不接受模型/浏览器伪造）
+    origin_trigger: str | None = None
+
+
+def resolve_origin_trigger(principal: Principal | None) -> str:
+    """解析可信触发来源：web 恒为 direct；受信宿主边界由请求头派生；其余 unknown。"""
+    if principal is None:
+        return "unknown"
+    if principal.entry_source == "web":
+        return "direct"
+    if principal.origin_trigger in ORIGIN_TRIGGERS:
+        return principal.origin_trigger
+    return "unknown"
 
 
 def _hash_token(token: str) -> str:

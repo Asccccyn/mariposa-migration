@@ -252,7 +252,10 @@ _DOMAIN_PAYLOAD_BUILDERS = {
 
 
 def hold_domain_payload(a: dict) -> dict:
-    """memory.hold 的领域归一化载荷（handler 与传输恢复共用一份）。"""
+    """memory.hold 的领域归一化载荷（handler 与传输恢复共用一份）。
+
+    §5.7：plan_due_at 改变业务结果，出现时进入指纹；缺席时不补 null，保持旧请求指纹不变。
+    """
     return {
         "text": a.get("text"),
         "memory_date": a.get("memory_date"),
@@ -261,6 +264,7 @@ def hold_domain_payload(a: dict) -> dict:
         "original_title": a.get("original_title"),
         "categories": a.get("categories"),
         "plan_ids": a.get("plan_ids"),
+        **({"plan_due_at": a["plan_due_at"]} if "plan_due_at" in a else {}),
         "mood": a.get("mood"),
         "our_words": a.get("our_words"),
         "creation_mode": a.get("creation_mode"),

@@ -579,7 +579,20 @@ def _authenticate_tracked(request: Request):
                 retry_after=max(1, math.ceil(wait)))
         raise
     gate.note_auth_success(ip)
-    return principal
+    return _attach_origin_trigger(principal, request)
+
+
+def _attach_origin_trigger(principal: Principal, request: Request) -> Principal:
+    """§11.4：仅对受信宿主绑定采纳 X-Estomago-Origin-Trigger；web 入口强制 direct，防浏览器伪造。"""
+    from dataclasses import replace
+    if principal.entry_source == "web":
+        return replace(principal, origin_trigger="direct")
+    if principal.entry_source in identity.TRUSTED_HOST_ENTRY_SOURCES:
+        raw = (request.headers.get("x-estomago-origin-trigger") or "").strip().lower()
+        if raw in ("chat", "direct", "heartbeat", "autonomous"):
+            return replace(principal, origin_trigger=raw)
+        return replace(principal, origin_trigger="unknown")
+    return replace(principal, origin_trigger="unknown")
 
 
 def _gate_wait_seconds(wait: float) -> int:

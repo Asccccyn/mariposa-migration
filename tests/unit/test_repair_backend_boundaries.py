@@ -92,7 +92,7 @@ def test_frozen_word_page_rechecks_mutations(actors, tmp_path, mutation):
 
 
 def test_frozen_page_and_replay_recheck_plan_phase(actors):
-    pid = plans.create("jiaming", "测试计划", state="active")["plan_id"]
+    pid = plans.create("jiaming", "测试计划", state="active", due_at="2026-12-31")["plan_id"]
     for _ in range(11):
         hold(actors["jiaming"], original_title="鸢尾花计划", categories=["plan"], plan_ids=[pid])
     packet = start(actors["jiaming"], "鸢尾花")
@@ -127,7 +127,7 @@ def assert_budget(packet):
 
 def test_bootstrap_combined_sections_paginate_without_loss(actors):
     plan_content = "计" * 2500
-    expected_plans = {plans.create("jiaming", str(i), plan_content, state="active")["plan_id"]
+    expected_plans = {plans.create("jiaming", str(i), plan_content, state="active", due_at="2026-12-31")["plan_id"]
                       for i in range(7)}
     i_content = "\x01" * 4500
     identity_i.item_create("jiaming", i_content)
@@ -184,7 +184,7 @@ def test_bootstrap_combined_sections_paginate_without_loss(actors):
 
 
 def test_bootstrap_oversize_metadata_fails_without_empty_loop(actors):
-    plans.create("jiaming", "巨" * 30000, state="active")
+    plans.create("jiaming", "巨" * 30000, state="active", due_at="2026-12-31")
     packet = bootstrap.get("jiaming", "estomago", "estomago")
     assert_budget(packet)
     assert packet["plans"]["next_cursor"] == {"plans_offset": 0}

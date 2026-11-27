@@ -34,7 +34,7 @@ def test_f06_plan_create_schema_accepts_operation_id():
 
 
 def test_plan_create_idempotent_replay_no_duplicate(actors):
-    args = {"title": "烤串节的准备", "operation_id": "es-pw-create-1"}
+    args = {"title": "烤串节的准备", "due_at": "2026-12-20", "operation_id": "es-pw-create-1"}
     r1 = registry.invoke(actors["jiaming"], "plan.create", args,
                          "es-pw-create-1")
     assert "plan_id" in r1["data"]
@@ -53,7 +53,7 @@ def test_plan_create_idempotent_replay_no_duplicate(actors):
 def test_plan_update_idempotent_replay_version_advances_once(actors):
     created = registry.invoke(
         actors["jiaming"], "plan.create",
-        {"title": "更新场景计划", "operation_id": "es-pw-c-2"},
+        {"title": "更新场景计划", "due_at": "2026-12-21", "operation_id": "es-pw-c-2"},
         "es-pw-c-2")["data"]
     pid, ver = created["plan_id"], created["version"]
     args = {"plan_id": pid, "expected_version": ver, "title": "改过的标题",
@@ -79,5 +79,5 @@ def test_plan_update_idempotent_replay_version_advances_once(actors):
 
 def test_plan_create_without_operation_id_still_allowed(actors):
     r = registry.invoke(actors["jiaming"], "plan.create",
-                        {"title": "不带操作身份的旧调用"}, None)
+                        {"title": "不带操作身份的旧调用", "due_at": "2026-12-22"}, None)
     assert "plan_id" in r["data"], "旧调用方（无 operation_id/键）不受影响"

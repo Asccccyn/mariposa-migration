@@ -156,13 +156,16 @@ class TestBootstrapV2:
         today = datetime.now(timezone.utc).astimezone(ZoneInfo(TZ)).date()
         p3 = plans.create("jiaming", "差三天",
                           state="planned",
-                          starts_at=f"{today + timedelta(days=3)}T23:55:00+08:00")
+                          starts_at=f"{today + timedelta(days=3)}T23:55:00+08:00",
+                          due_at=f"{today + timedelta(days=3)}T23:55:00+08:00")
         p4 = plans.create("jiaming", "差四天",
                           state="planned",
-                          starts_at=f"{today + timedelta(days=4)}T00:05:00+08:00")
+                          starts_at=f"{today + timedelta(days=4)}T00:05:00+08:00",
+                          due_at=f"{today + timedelta(days=4)}T00:05:00+08:00")
         overdue = plans.create("jiaming", "逾期未完成",
                                state="planned",
-                               starts_at=f"{today - timedelta(days=5)}T10:00:00+08:00")
+                               starts_at=f"{today - timedelta(days=5)}T10:00:00+08:00",
+                               due_at=f"{today - timedelta(days=5)}T10:00:00+08:00")
         got = plans.bootstrap_plans(today, bootstrap.BOOT_UPCOMING_DAYS)
         ids = {p["plan_id"] for p in got}
         assert p3["plan_id"] in ids      # 23:55 仍属提前3自然日（按日期）
@@ -214,7 +217,7 @@ class TestPlanContentSectioning:
     def test_long_plan_content_sectioned_and_continuable(self, actors):
         long_body = "计划长文锚词。" + "这是很长的计划正文。" * 1600
         p = plans.create("jiaming", "长正文计划", content=long_body,
-                         state="active")
+                         state="active", due_at="2026-12-31")
         out = bootstrap.get("jiaming", "cc", "cc")
         item = next(x for x in out["plans"]["items"]
                     if x["plan_id"] == p["plan_id"])

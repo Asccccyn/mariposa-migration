@@ -55,7 +55,7 @@ class TestPlansAndCalendar:
                          link_memory_ids=[hold["memory_id"]])
         assert p["state"] == "active"
         with pytest.raises(NotFound):
-            plans.create("jiaming", title="坏链接", link_memory_ids=["mem_missing"])
+            plans.create("jiaming", title="坏链接", due_at="2026-09-27", link_memory_ids=["mem_missing"])
         u = plans.update("jiaming", p["plan_id"], expected_version=1, state="waiting")
         assert u["version"] == 2 and u["state"] == "waiting"
         with pytest.raises(Forbidden):
@@ -63,14 +63,28 @@ class TestPlansAndCalendar:
 
     def test_bootstrap_plans_filter(self, actors):
         from zoneinfo import ZoneInfo
+        from mariposa import db
         today = datetime.now(timezone.utc).astimezone(ZoneInfo("Asia/Shanghai")).date()
-        plans.create("jiaming", title="进行中", state="active")
+        plans.create("jiaming", title="进行中", state="active",
+                     due_at=(today + timedelta(days=10)).isoformat())
         plans.create("jiaming", title="近七日开始", state="planned",
-                     starts_at=(today + timedelta(days=3)).isoformat())
+                     starts_at=(today + timedelta(days=3)).isoformat(),
+                     due_at=(today + timedelta(days=3)).isoformat())
         plans.create("jiaming", title="远期无期日", state="planned",
-                     starts_at=(today + timedelta(days=30)).isoformat())
-        plans.create("jiaming", title="无日期planned", state="planned")
-        plans.create("jiaming", title="已完成", state="done")
+                     starts_at=(today + timedelta(days=30)).isoformat(),
+                     due_at=(today + timedelta(days=30)).isoformat())
+        # 历史遗留无 DDL planned 行：直接写库测试 bootstrap 仍过滤掉无日期 planned
+        with db.formal() as conn:
+            conn.execute(
+                "INSERT INTO plans(id, current_version_no, state, created_at, updated_at, origin_trigger)"
+                " VALUES('plan_legacy_undated', 1, 'planned', '2026-09-01T00:00:00+00:00', '2026-09-01T00:00:00+00:00', 'unknown')"
+            )
+            conn.execute(
+                "INSERT INTO plan_versions(plan_id, version_no, title, content, state, payload_hash, created_at, created_by)"
+                " VALUES('plan_legacy_undated', 1, '无日期planned', '', 'planned', 'legacyhash', '2026-09-01T00:00:00+00:00', 'jiaming')"
+            )
+        plans.create("jiaming", title="已完成", state="done",
+                     due_at=today.isoformat())
         got = {p["title"] for p in plans.bootstrap_plans(today)}
         assert "进行中" in got and "近七日开始" in got
         assert "远期无期日" not in got and "无日期planned" not in got and "已完成" not in got

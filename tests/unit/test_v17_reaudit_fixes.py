@@ -732,7 +732,8 @@ class TestP2Fixes:
     def test_plan_api_no_stale_20day_wording(self, actors):
         from mariposa.capabilities import registry as reg
         created = reg.invoke(actors["jiaming"], "plan.create",
-                             {"title": "口径计划", "content": "x"}, None)
+                             {"title": "口径计划", "content": "x",
+                              "due_at": "2026-12-31"}, None)
         pid = created["data"]["plan_id"]
         got = reg.invoke(actors["jiaming"], "plan.get",
                          {"plan_id": pid}, None)

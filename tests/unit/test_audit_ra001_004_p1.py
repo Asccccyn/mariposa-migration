@@ -51,7 +51,8 @@ class TestPlanUpdateContract:
 
     def test_flat_fields_modify_state_title_and_phase(self, actors):
         from mariposa.plans import service as plans
-        plan = plans.create("jiaming", "RA001计划", state="active")
+        plan = plans.create("jiaming", "RA001计划", state="active",
+                            due_at="2026-12-31")
         pid = plan["plan_id"]
         out = registry.invoke(actors["jiaming"], "plan.update", {
             "plan_id": pid, "expected_version": 1,
@@ -67,7 +68,8 @@ class TestPlanUpdateContract:
 
     def test_nested_changes_no_longer_accepted_silently(self, actors):
         from mariposa.plans import service as plans
-        plan = plans.create("jiaming", "嵌套反例", state="planned")
+        plan = plans.create("jiaming", "嵌套反例", state="planned",
+                            due_at="2026-12-31")
         with pytest.raises(Forbidden):
             registry.invoke(actors["jiaming"], "plan.update", {
                 "plan_id": plan["plan_id"], "expected_version": 1,

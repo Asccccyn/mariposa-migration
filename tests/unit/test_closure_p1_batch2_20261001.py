@@ -83,7 +83,8 @@ class TestPlanMapping:
 
     def _old_plan_memory(self, actors, state):
         from mariposa.plans import service as plans
-        plan = plans.create("jiaming", "新年旅行计划", state=state)
+        plan = plans.create("jiaming", "新年旅行计划", state=state,
+                            due_at="2026-12-31")
         out = memory.hold(
             actors["jiaming"], text="计划里的备选路线都写在纸上",
             memory_date="2025-03-01", date_confidence="exact",
@@ -144,7 +145,8 @@ class TestPlanMapping:
 
     def test_plan_link_with_unknown_plan_rejected(self, actors):
         from mariposa.plans import service as plans
-        real = plans.create("jiaming", "真实计划", state="active")
+        real = plans.create("jiaming", "真实计划", state="active",
+                            due_at="2026-12-31")
         with db.formal() as conn:
             before = conn.execute(
                 "SELECT (SELECT COUNT(*) FROM memories) +"

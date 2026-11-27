@@ -252,7 +252,8 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                                               "description": f"continuation_of 延续链深度，默认 {TRACE_DEFAULT_DEPTH}，整数 1–{TRACE_PUBLIC_MAX_DEPTH}"}}},
     "plan.list": {"type": "object", "additionalProperties": False,
                    "properties": {"states": {"type": "array",
-                                              "items": {"type": "string"}}}},
+                                              "items": {"type": "string"}},
+                                  "missing_due_only": {"type": "boolean"}}},
     # C 档选 2（她 2026-10-10）：三动作从 v1 薄实现转正——schema 与
     # E 客户端现行调用形状一致（plan_id / plan_id+expected_version）
     "plan.get": {
@@ -542,6 +543,8 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "due_at": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "date_start": {"anyOf": [{"type": "string"}, {"type": "null"}]},
             "date_end": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "timezone": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            "all_day": {"type": "boolean"},
             "weight": {"type": "integer"},
             "link_memory_ids": {"type": "array",
                                 "items": {"type": "string",
@@ -571,6 +574,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                                      {"type": "null"}]},
             "date_end": {"anyOf": [{"type": "string"},
                                    {"type": "null"}]},
+            "all_day": {"type": "boolean"},
             "weight": {"type": "integer"},
             "operation_id": {"type": "string"}},
     },
@@ -860,6 +864,8 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
             "categories": {"type": "array", "items": {"type": "string", "enum": list(CATEGORIES)}},
             "plan_ids": {"type": "array",
                          "items": {"type": "string", "minLength": 1}},
+            "plan_due_at": {"type": "string", "minLength": 1,
+                            "description": "自动新建计划的明确 DDL（YYYY-MM-DD 或带时区 ISO 日期时间）；仅当 categories 含 plan 且未绑定已有 plan_ids 时必填"},
             "mood": {"type": "object", "additionalProperties": False,
                       "properties": {"text": {"type": "string"},
                                      "tags": {"type": "array",
@@ -1615,5 +1621,42 @@ V2_INPUT_SCHEMAS["memory.calendar"] = {
     "type": "object", "additionalProperties": False, "required": ["period"],
     "properties": {"period": {"type": "string", "pattern": r"^\d{4}-\d{2}(-\d{2})?$"},
                    "after": {"type": "string", "minLength": 1},
-                   "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+                   "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                   "origin_group": {"type": "string", "enum": ["normal", "unverified"]}},
+}
+V2_INPUT_SCHEMAS["memory.bucket.read"] = {
+    "type": "object", "additionalProperties": False, "required": ["memory_id"],
+    "properties": {
+        "memory_id": {"type": "string", "minLength": 1},
+        "cursor": {"type": "string", "minLength": 1},
+        "section": {"type": "string", "enum": ["memory", "relations", "source"]},
+        "page_bytes": {"type": "integer", "minimum": 1024, "maximum": 262144},
+    },
+}
+V2_INPUT_SCHEMAS["plan.calendar"] = {
+    "type": "object", "additionalProperties": False, "required": ["period"],
+    "properties": {"period": {"type": "string", "pattern": r"^\d{4}-\d{2}(-\d{2})?$"},
+                   "after": {"type": "string", "minLength": 1},
+                   "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+                   "origin_group": {"type": "string", "enum": ["normal", "unverified"]}},
+}
+V2_INPUT_SCHEMAS["plan.unlinked_buckets"] = {
+    "type": "object", "additionalProperties": False,
+    "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+}
+V2_INPUT_SCHEMAS["memory.diary.list"] = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "author": {"type": "string", "enum": ["jiaming", "qiaosheng", "unknown"]},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+        "cursor_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "cursor": {"type": "object", "additionalProperties": False,
+                   "properties": {
+                       "memory_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                       "memory_id": {"type": "string", "minLength": 1}}},
+    },
+}
+V2_INPUT_SCHEMAS["memory.diary.get"] = {
+    "type": "object", "additionalProperties": False, "required": ["memory_id"],
+    "properties": {"memory_id": {"type": "string", "minLength": 1}},
 }

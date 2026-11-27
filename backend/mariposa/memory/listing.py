@@ -54,28 +54,163 @@ def list_memories(state: str | None = None, limit: int = 50,
             "next_cursor": next_cursor}
 
 
-def calendar(period: str, after: str | None, limit: int) -> dict:
-    """月格与日卡共用 M 的有效桶和现存来源；翻页游标为最后返回的桶号。"""
+_CALENDAR_ELIGIBLE_SQL = (
+    "m.visibility='active'"
+    " AND NOT EXISTS (SELECT 1 FROM memory_categories mc"
+    " WHERE mc.memory_id=m.memory_id AND mc.category IN ('diary','plan'))"
+    " AND COALESCE(m.origin_trigger, 'unknown') NOT IN ('heartbeat','autonomous')"
+)
+_NORMAL_ORIGIN_SQL = "COALESCE(m.origin_trigger, 'unknown') IN ('chat','direct')"
+_UNVERIFIED_ORIGIN_SQL = "COALESCE(m.origin_trigger, 'unknown') = 'unknown'"
+
+
+def calendar(period: str, after: str | None = None, limit: int = 50,
+             origin_group: str = "normal") -> dict:
+    """月格与日卡共用 M 的统一日历筛选口径（§7.1 / §11.7）。
+
+    - 排除 diary 分类与含 plan 分类的桶（混合分类同样以计划优先）；
+    - 普通非 plan 记忆仅因存在 plan_memory_links 不被排除；
+    - 在计数与分页前排除 heartbeat / autonomous；
+    - 区分已确认正常来源（normal: chat/direct）与历史待核实（unverified: unknown）。
+    """
     try:
         datetime.strptime(period, "%Y-%m" if len(period) == 7 else "%Y-%m-%d")
     except ValueError:
         raise Forbidden("无效日历日期", code="INVALID_ARGUMENT")
+    if origin_group not in ("normal", "unverified"):
+        raise Forbidden("origin_group 必须是 normal 或 unverified",
+                        code="INVALID_ARGUMENT")
     with db.formal() as conn:
         if len(period) == 7:
             rows = conn.execute(
-                "SELECT m.memory_date AS date, count(*) AS total,"
-                " sum(NOT EXISTS (SELECT 1 FROM memory_source_bindings b WHERE b.memory_id=m.memory_id)) AS unbound"
-                " FROM memories m WHERE m.visibility='active' AND m.memory_date BETWEEN ? AND ?"
-                " GROUP BY m.memory_date ORDER BY m.memory_date", (period + "-01", period + "-31"))
-            return {"days": [dict(row) for row in rows]}
+                "SELECT m.memory_date AS date,"
+                f" sum(CASE WHEN {_NORMAL_ORIGIN_SQL} THEN 1 ELSE 0 END) AS total,"
+                f" sum(CASE WHEN {_NORMAL_ORIGIN_SQL} AND NOT EXISTS"
+                " (SELECT 1 FROM memory_source_bindings b WHERE b.memory_id=m.memory_id)"
+                " THEN 1 ELSE 0 END) AS unbound,"
+                f" sum(CASE WHEN {_UNVERIFIED_ORIGIN_SQL} THEN 1 ELSE 0 END) AS unverified_total,"
+                f" sum(CASE WHEN {_UNVERIFIED_ORIGIN_SQL} AND NOT EXISTS"
+                " (SELECT 1 FROM memory_source_bindings b WHERE b.memory_id=m.memory_id)"
+                " THEN 1 ELSE 0 END) AS unverified_unbound"
+                f" FROM memories m WHERE {_CALENDAR_ELIGIBLE_SQL}"
+                " AND m.memory_date BETWEEN ? AND ?"
+                " GROUP BY m.memory_date ORDER BY m.memory_date",
+                (period + "-01", period + "-31"),
+            ).fetchall()
+            undated = conn.execute(
+                f"SELECT count(*) FROM memories m WHERE {_CALENDAR_ELIGIBLE_SQL}"
+                " AND m.memory_date IS NULL"
+            ).fetchone()[0]
+            return {"days": [dict(row) for row in rows], "undated_count": undated}
+
+        origin_sql = _NORMAL_ORIGIN_SQL if origin_group == "normal" else _UNVERIFIED_ORIGIN_SQL
         rows = conn.execute(
             "SELECT m.memory_id, m.memory_date, v.original_title AS title,"
+            " COALESCE(m.origin_trigger, 'unknown') AS origin_trigger,"
             " (SELECT count(*) FROM memory_source_bindings b WHERE b.memory_id=m.memory_id) AS source_count"
-            " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
-            " WHERE m.visibility='active' AND m.memory_date=? AND m.memory_id>? ORDER BY m.memory_id LIMIT ?",
-            (period, after or "", limit + 1)).fetchall()
-        return {"items": [dict(row) for row in rows[:limit]],
-                "next_cursor": rows[limit - 1]["memory_id"] if len(rows) > limit else None}
+            " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id"
+            " AND v.version_no=m.current_version_no"
+            f" WHERE {_CALENDAR_ELIGIBLE_SQL} AND {origin_sql}"
+            " AND m.memory_date=? AND m.memory_id>?"
+            " ORDER BY m.memory_id LIMIT ?",
+            (period, after or "", limit + 1),
+        ).fetchall()
+        unverified_row = conn.execute(
+            "SELECT count(*) AS cnt,"
+            " sum(NOT EXISTS (SELECT 1 FROM memory_source_bindings b WHERE b.memory_id=m.memory_id)) AS unbound"
+            f" FROM memories m WHERE {_CALENDAR_ELIGIBLE_SQL}"
+            f" AND {_UNVERIFIED_ORIGIN_SQL} AND m.memory_date=?",
+            (period,),
+        ).fetchone()
+        items = [dict(row) for row in rows[:limit]]
+        next_cursor = rows[limit - 1]["memory_id"] if len(rows) > limit else None
+        return {
+            "date": period,
+            "origin_group": origin_group,
+            "items": items,
+            "next_cursor": next_cursor,
+            "has_more": next_cursor is not None,
+            "unverified_count": int(unverified_row["cnt"] or 0),
+            "unverified_unbound": int(unverified_row["unbound"] or 0),
+        }
+
+
+def diary_list(author: str | None = None, limit: int = 50,
+               cursor_date: str | None = None,
+               cursor_id: str | None = None) -> dict:
+    """独立日记本按作者读取既有 diary 桶（§8.1-8.5）。
+
+    作者读当前版本行（current_version_no）上保持不变的 authored_by，
+    禁止假设 version_no=1 仍存在；创建时间取 memories.created_at/held_at。
+    """
+    if author is not None and author not in ("jiaming", "qiaosheng", "unknown"):
+        raise Forbidden("author 必须是 jiaming / qiaosheng / unknown",
+                        code="INVALID_ARGUMENT")
+    where = [
+        "m.visibility='active'",
+        "EXISTS (SELECT 1 FROM memory_categories mc WHERE mc.memory_id=m.memory_id AND mc.category='diary')",
+    ]
+    params: list = []
+    if author in ("jiaming", "qiaosheng"):
+        where.append("v.authored_by=?")
+        params.append(author)
+    elif author == "unknown":
+        where.append("(v.authored_by IS NULL OR v.authored_by NOT IN ('jiaming','qiaosheng'))")
+    if cursor_date is not None and cursor_id is None:
+        raise Forbidden("游标不完整：有 memory_date 无 memory_id", code="INVALID_ARGUMENT")
+    if cursor_id is not None:
+        if cursor_date is None:
+            where.append("(m.memory_date IS NULL AND m.memory_id < ?)")
+            params.append(cursor_id)
+        else:
+            where.append("(m.memory_date < ? OR (m.memory_date = ? AND m.memory_id < ?) OR m.memory_date IS NULL)")
+            params.extend([cursor_date, cursor_date, cursor_id])
+    q = (
+        "SELECT m.memory_id, m.memory_date, m.created_at, m.held_at, m.updated_at,"
+        " m.current_version_no, v.original_title, v.authored_by, v.event_text, v.hold_text"
+        " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id"
+        " AND v.version_no=m.current_version_no"
+        " WHERE " + " AND ".join(where) +
+        " ORDER BY m.memory_date DESC, m.memory_id DESC LIMIT ?"
+    )
+    with db.formal() as conn:
+        rows = conn.execute(q, (*params, limit + 1)).fetchall()
+    has_more = len(rows) > limit
+    items = []
+    for r in rows[:limit]:
+        raw_author = r["authored_by"]
+        known_author = raw_author if raw_author in ("jiaming", "qiaosheng") else "unknown"
+        body = r["event_text"] if r["event_text"] is not None else (r["hold_text"] or "")
+        items.append({
+            "memory_id": r["memory_id"],
+            "version": r["current_version_no"],
+            "original_title": r["original_title"] or (body[:12] or "(无标题)"),
+            "memory_date": r["memory_date"],
+            "created_at": r["created_at"],
+            "held_at": r["held_at"],
+            "updated_at": r["updated_at"],
+            "author": known_author,
+            "authored_by": raw_author,
+            "excerpt": body[:160],
+        })
+    next_cursor = None
+    if has_more and items:
+        last = items[-1]
+        next_cursor = {"memory_date": last["memory_date"], "memory_id": last["memory_id"]}
+    return {"author": author, "items": items, "count": len(items),
+            "has_more": has_more, "next_cursor": next_cursor}
+
+
+def diary_get(memory_id: str) -> dict:
+    """读取单篇日记完整正文与可信作者（仅限 diary 分类桶）。"""
+    with db.formal() as conn:
+        has_diary = conn.execute(
+            "SELECT 1 FROM memory_categories WHERE memory_id=? AND category='diary'",
+            (memory_id,),
+        ).fetchone()
+        if not has_diary:
+            raise NotFound("diary not found", memory_id=memory_id)
+        return memory.get(conn, memory_id)
 
 
 def by_date(date_str: str, limit: int = 200) -> dict:

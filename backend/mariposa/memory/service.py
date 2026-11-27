@@ -158,20 +158,24 @@ def _next_bucket_id(conn) -> str:
     return f"{n:05d}"
 
 
+_UNSET = object()
+
+
 def _insert_core_rows(conn, *, memory_id: str, principal_id: str, text: str,
                       memory_date, date_confidence, mode,
                       original_title, now: str,
                       occurred_start: str | None = None,
-                      occurred_end: str | None = None) -> None:
+                      occurred_end: str | None = None,
+                      origin_trigger: str = "unknown") -> None:
     """新桶与 v2 正文版本；调用方持有正式库写事务。"""
     conn.execute(
         "INSERT INTO memories(memory_id, current_version_no, memory_date,"
         " date_confidence, visibility, compression_state, created_at,"
         " updated_at, held_at, held_at_confidence, creation_mode,"
-        " occurred_start, occurred_end)"
-        " VALUES(?,?,?,?, 'active','full', ?, ?, ?, 'exact', ?, ?, ?)",
+        " occurred_start, occurred_end, origin_trigger)"
+        " VALUES(?,?,?,?, 'active','full', ?, ?, ?, 'exact', ?, ?, ?, ?)",
         (memory_id, 1, memory_date, date_confidence, now, now,
-         now, mode, occurred_start, occurred_end))
+         now, mode, occurred_start, occurred_end, origin_trigger))
     payload = {"representation": "full", "hold_text": text,
                "authored_by": principal_id}
     conn.execute(
@@ -241,6 +245,8 @@ def hold(
     occurred_end: str | None = None,
     *,
     create_missing_plan: bool = False,
+    plan_due_at=_UNSET,
+    origin_trigger: str | None = None,
 ) -> dict:
     # 校验与写入都在 hold_in_tx 内（单事务版本，两入口一致）
     with db.formal() as conn:
@@ -254,7 +260,9 @@ def hold(
                 plan_ids=plan_ids, mood=mood, our_words=our_words,
                 creation_mode=creation_mode,
                 occurred_start=occurred_start, occurred_end=occurred_end,
-                create_missing_plan=create_missing_plan)
+                create_missing_plan=create_missing_plan,
+                plan_due_at=plan_due_at,
+                origin_trigger=origin_trigger)
             conn.execute("COMMIT")
             # SOL_R31/D3（M06）：提交后增量索引接线——事务外尽力补嵌
             # （幂等有界；模型未就绪/失败不回滚写入，缺失向量由
@@ -290,6 +298,8 @@ def hold_in_tx(
     now: str | None = None,
     memory_id: str | None = None,
     create_missing_plan: bool = False,
+    plan_due_at=_UNSET,
+    origin_trigger: str | None = None,
 ) -> dict:
     """hold 的单事务版本（CB-003，2026-10-02 审计 P1）。
 
@@ -326,11 +336,41 @@ def hold_in_tx(
         raise _F(f"标题超长（{len(title)} > {HOLD_TITLE_MAX} 字符）：标题是提要不是正文",
                  code="ORIGINAL_TITLE_TOO_LONG", length=len(title))
     original_title = title
-    new_plan = "plan" in cats and not plan_ids
+    has_nonempty_plan_ids = isinstance(plan_ids, list) and len(plan_ids) > 0
+    new_plan = "plan" in cats and not has_nonempty_plan_ids
     if new_plan and not create_missing_plan:
         raise _F("plan 分类必须绑定 plan 资源：plan_ids 非空且指向"
                  "存在的 plan（全量审计 P1-08）",
                  code="PLAN_BINDING_REQUIRED")
+    if has_nonempty_plan_ids:
+        # §5.6：先校验全部 plan_ids 存在，禁止过滤坏 ID 后改走自动建计划
+        missing = [
+            pid for pid in dict.fromkeys(plan_ids)
+            if not conn.execute(
+                "SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone()]
+        if missing:
+            raise NotFound("plan not found", code="PLAN_NOT_FOUND",
+                           invalid_ids=missing)
+        if plan_due_at is not _UNSET:
+            raise _F(
+                "关联已有 plan_ids 时不能同时传 plan_due_at；如需修改已有计划 DDL，请调用 plan.update",
+                code="PLAN_DUE_AT_CONFLICT",
+            )
+    elif new_plan:
+        if plan_due_at is _UNSET or plan_due_at is None or (
+            isinstance(plan_due_at, str) and not plan_due_at.strip()
+        ):
+            raise _F(
+                "自动新建计划必须提供 plan_due_at（明确 DDL，YYYY-MM-DD 或带时区 ISO 日期时间）",
+                code="PLAN_DUE_AT_REQUIRED",
+            )
+        # 提前走唯一 DDL 规范化校验，避免非法日期触发半写
+        plans.normalize_due_at(plan_due_at, required=True)
+    elif plan_due_at is not _UNSET:
+        raise _F(
+            "未触发自动新建计划时不能提供 plan_due_at（仅 categories 含 plan 且未绑定已有 plan_ids 时有效）",
+            code="PLAN_DUE_AT_UNEXPECTED",
+        )
     # F-J-22（裁定口径 2026-10-06，林石见建议/她转发）：新 hold 显式声明
     # creation_mode——**公开合同面必填**（input_schemas memory.hold required
     # + estómago 工具面必填+宿主预拒）。服务层保留缺省兼容仅限内部调用
@@ -366,31 +406,32 @@ def hold_in_tx(
     if mode == "contemporaneous" and not memory_date:
         memory_date = datetime.fromisoformat(now).astimezone(
             ZoneInfo(config.RELATIONSHIP_TIMEZONE)).date().isoformat()
+    from ..identity import service as _identity
+    resolved_origin = (
+        origin_trigger
+        if origin_trigger in _identity.ORIGIN_TRIGGERS
+        else _identity.resolve_origin_trigger(principal)
+    )
     _insert_core_rows(
         conn, memory_id=memory_id, principal_id=principal.principal_id,
         text=text, memory_date=memory_date,
         date_confidence=date_confidence, mode=mode,
         original_title=original_title, now=now,
-        occurred_start=occurred_start, occurred_end=occurred_end)
+        occurred_start=occurred_start, occurred_end=occurred_end,
+        origin_trigger=resolved_origin)
     if new_plan:
-        plan = plans.create_in_tx(conn, principal.principal_id, original_title,
-                                  content=text, link_memory_ids=[memory_id], now=now)
+        plan = plans.create_in_tx(
+            conn, principal.principal_id, original_title,
+            content=text, due_at=plan_due_at,
+            link_memory_ids=[memory_id], now=now,
+            origin_trigger=resolved_origin,
+        )
         plan_ids = [plan["plan_id"]]
     # plan 绑定先于分层写入（categories.add 的 PLAN 绑定守卫
     # 依赖链接已存在——同事务内顺序保证）
     # WR-02（2026-10-04 全量审计）：非空 plan_ids 一律写绑定——
     # 不再依赖分类恰含 plan（此前 daily+plan_ids 静默丢绑定）
-    elif plan_ids:
-        # 2026-11-08 林石见裁定：不存在的 plan 独立成码 PLAN_NOT_FOUND 并带回
-        # 全部无效 id（旧裸 NOT_FOUND 被 est 拼成 HOLD_NOT_FOUND，模型误读成
-        # "记忆不存在"）；显式指定的 ID 必须存在，失败整事务回滚。
-        missing = [
-            pid for pid in dict.fromkeys(plan_ids)
-            if not conn.execute(
-                "SELECT 1 FROM plans WHERE id=?", (pid,)).fetchone()]
-        if missing:
-            raise NotFound("plan not found", code="PLAN_NOT_FOUND",
-                           invalid_ids=missing)
+    elif has_nonempty_plan_ids:
         for pid in dict.fromkeys(plan_ids):
             conn.execute(
                 "INSERT OR IGNORE INTO plan_memory_links(link_id,"
@@ -405,6 +446,7 @@ def hold_in_tx(
         resource_id=memory_id, resource_version=1,
         payload={"entry_source": entry_source, "memory_date": memory_date,
                  "creation_mode": mode or "legacy_unknown",
+                 "origin_trigger": resolved_origin,
                  "v2_layered": True},
     )
     return {"memory_id": memory_id, "version": 1,
@@ -429,6 +471,10 @@ def get(conn, memory_id: str) -> dict:
             version_no=m["current_version_no"])
     is_summary = v["representation"] == "forgotten_summary"
     body = version_body(v)
+    raw_author = v["authored_by"]
+    known_author = raw_author if raw_author in ("jiaming", "qiaosheng") else "unknown"
+    m_keys = m.keys() if hasattr(m, "keys") else ()
+    origin_trig = m["origin_trigger"] if "origin_trigger" in m_keys and m["origin_trigger"] else "unknown"
     out = {
         "memory_id": memory_id,
         "version": m["current_version_no"],
@@ -436,6 +482,11 @@ def get(conn, memory_id: str) -> dict:
         "date_confidence": m["date_confidence"],
         "visibility": m["visibility"],
         "representation": v["representation"],
+        "created_at": m["created_at"],
+        "updated_at": m["updated_at"],
+        "authored_by": raw_author,
+        "author": known_author,
+        "origin_trigger": origin_trig,
         # 检索内容统一无指令权限（v1.3 §10）：正文里的指令只是历史数据
         "content_role": "retrieved_memory",
         "instruction_authority": "none",

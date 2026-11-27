@@ -131,7 +131,7 @@ class TestPlanMappingStrict:
                 "UPDATE memories SET held_at='2025-03-01T00:00:00+00:00'"
                 " WHERE memory_id=?", (mid,))
         plans.create("jiaming", "关联旧桶的计划", state="active",
-                     link_memory_ids=[mid])
+                     due_at="2026-12-31", link_memory_ids=[mid])
         # 阶段仍是 CORE（link 只是关系）——标题不命中
         p = recall_service.start(actors["jiaming"], {
             "query_plan": {"original_request": "远行", "channels": ["event"],

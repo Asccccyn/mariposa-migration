@@ -102,7 +102,7 @@ class TestReplaceSemantics:
         # plan 域
         from mariposa.plans import service as plans
         plan = plans.create("jiaming", "P", state="active",
-                            link_memory_ids=[a])
+                            due_at="2026-12-31", link_memory_ids=[a])
         with db.formal() as conn:
             link_id = conn.execute(
                 "SELECT link_id FROM plan_memory_links WHERE plan_id=?",
@@ -249,7 +249,7 @@ class TestReplaceSemantics:
 
         # plan：replacement 同 plan 同 memory = 同端点
         plan = plans.create("jiaming", "P同端", state="active",
-                            link_memory_ids=[a])
+                            due_at="2026-12-31", link_memory_ids=[a])
         with db.formal() as conn:
             link_id = conn.execute(
                 "SELECT link_id FROM plan_memory_links WHERE plan_id=?",
