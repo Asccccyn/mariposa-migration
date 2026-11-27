@@ -390,7 +390,9 @@ def bind_decision(principal_id: str, args: dict) -> dict:
             for bid in confirmed:
                 rows = conn.execute(
                     "SELECT b.conversation_id, bm.source_message_id, bm.content_hash FROM memory_source_binding_members bm"
-                    " JOIN memory_source_bindings b USING(binding_id) WHERE b.binding_id=? ORDER BY bm.ordinal", (bid,)).fetchall()
+                    " JOIN memory_source_bindings b USING(binding_id)"
+                    " JOIN memory_source_spans s USING(binding_id)"
+                    " WHERE b.binding_id=? ORDER BY bm.ordinal", (bid,)).fetchall()
                 if rows:
                     matches[(rows[0]["conversation_id"], tuple((r["source_message_id"], r["content_hash"]) for r in rows))] = bid
         result_ids = []

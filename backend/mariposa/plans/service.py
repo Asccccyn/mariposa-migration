@@ -845,6 +845,33 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
         return _run(c)
 
 
+def normalize_legacy_date_end_in_tx(conn) -> dict:
+    """§5.9 复审 P1-3：复用唯一权威 parse_stored_due，将历史 due_at IS NULL 且含合法
+    date_end（全天 YYYY-MM-DD 或带时区 ISO 时刻）的 plan_versions 归一到 due_at，
+    保留原精度；仅含 starts_at 或非法/无时区值保持 due_at IS NULL（待补）。
+    幂等，可在任意已跑过 v45 的库上安全重复执行。
+    """
+    rows = conn.execute(
+        "SELECT plan_id, version_no, date_end FROM plan_versions"
+        " WHERE due_at IS NULL AND date_end IS NOT NULL"
+    ).fetchall()
+    converted = 0
+    skipped = 0
+    for r in rows:
+        parsed = parse_stored_due(r["date_end"])
+        if parsed is None:
+            skipped += 1
+            continue
+        conn.execute(
+            "UPDATE plan_versions SET due_at=?, date_end=?, all_day=?"
+            " WHERE plan_id=? AND version_no=? AND due_at IS NULL",
+            (parsed["due_at"], parsed["deadline_date"], int(parsed["all_day"]),
+             r["plan_id"], r["version_no"]),
+        )
+        converted += 1
+    return {"converted": converted, "skipped": skipped}
+
+
 def audit_legacy_plan_dates(conn) -> dict:
     """§5.9：只读盘点历史计划日期形态（用于 dry-run 报告，不写库）。"""
     rows = conn.execute(

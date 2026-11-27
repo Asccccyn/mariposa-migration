@@ -524,6 +524,7 @@ type DueEditState = {
   date: string
   time: string
   second: string
+  frac: string
   allDay: boolean
   initialDate: string
   initialTime: string
@@ -545,11 +546,13 @@ function shanghaiDueParts(p: Plan): DueEditState {
       const date = `${get('year')}-${get('month')}-${get('day')}`
       const time = `${get('hour')}:${get('minute')}`
       const second = get('second') || '00'
-      return { date, time, second, allDay: false, initialDate: date, initialTime: time, initialAllDay: false, initialDueAt: p.due_at }
+      const fracMatch = /\.(\d{1,6})(?=[Zz]|[+-]\d{2}:\d{2}$)/.exec(p.due_at)
+      const frac = fracMatch ? `.${fracMatch[1]}` : ''
+      return { date, time, second, frac, allDay: false, initialDate: date, initialTime: time, initialAllDay: false, initialDueAt: p.due_at }
     } catch { /* fallback below */ }
   }
   const date = p.deadline_date || (typeof p.due_at === 'string' ? p.due_at.slice(0, 10) : '')
-  return { date, time: '', second: '00', allDay: true, initialDate: date, initialTime: '', initialAllDay: true, initialDueAt: p.due_at ?? null }
+  return { date, time: '', second: '00', frac: '', allDay: true, initialDate: date, initialTime: '', initialAllDay: true, initialDueAt: p.due_at ?? null }
 }
 
 function formatDueDisplay(p: Plan): string {
@@ -633,10 +636,12 @@ function PlansBlock() {
       setErr('请填写具体时刻，或勾选“全天”')
       return
     }
-    const sec = editingDue.time === editingDue.initialTime ? editingDue.second : '00'
+    const sameTime = editingDue.time === editingDue.initialTime
+    const sec = sameTime ? editingDue.second : '00'
+    const frac = sameTime ? editingDue.frac : ''
     const nextDueAt = editingDue.allDay
       ? editingDue.date.trim()
-      : `${editingDue.date.trim()}T${editingDue.time.trim()}:${sec}+08:00`
+      : `${editingDue.date.trim()}T${editingDue.time.trim()}:${sec}${frac}+08:00`
     inflight.current = true; setBusy(true); setErr('')
     try {
       await api('plan.update', { plan_id: p.plan_id, expected_version: p.version, due_at: nextDueAt })

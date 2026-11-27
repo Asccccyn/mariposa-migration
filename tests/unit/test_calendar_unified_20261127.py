@@ -622,6 +622,23 @@ def test_audit_p1_2_legacy_quote_binding_not_counted_as_event_source(actors):
     assert st["event_bindings"] == []
     assert st["event_source_status"] == "unbound"
 
+    # 二轮复审 P1-1：持全量绑定快照（含旧引语 binding_id）提交正式事件原文应成功，且不复用旧引语行
+    res_bind = registry.invoke(p_web, "source.binding.bind", {
+        "memory_id": mid,
+        "expected_memory_version": 1,
+        "expected_binding_ids": ["msb_legacy_quote_only"],
+        "operation_id": "op-bind-after-legacy",
+        "event_source_ranges": [{
+            "conversation_id": "sc_leg",
+            "members": [{"source_message_id": "sm_leg", "content_hash": "g" * 64}],
+        }],
+    }, None)["data"]
+    assert len(res_bind["binding_ids"]) == 1
+    assert res_bind["binding_ids"][0] != "msb_legacy_quote_only"
+    st_after = registry.invoke(p_web, "source.bindings.of_memory", {"memory_id": mid}, None)["data"]
+    assert len(st_after["event_bindings"]) == 1
+    assert st_after["event_source_status"] == "bound"
+
 
 def test_audit_p1_4_and_p1_5_ddl_validation_tz_and_date_end_migration(actors, monkeypatch):
     """独立复审 P1-4/P1-5：非法 offset、显式 due_at=None+date_end、非法时区、MARIPOSA_TZ=UTC、v45 date_end 归一。"""
@@ -671,15 +688,35 @@ def test_audit_p1_4_and_p1_5_ddl_validation_tz_and_date_end_migration(actors, mo
             " VALUES('plan_v43_start', 1, '旧开始日计划', '', 'planned', '2026-11-28', NULL, '2026-11-28', NULL,"
             " 'Asia/Shanghai', 0, NULL, 'h2', 'qiaosheng', '2026-10-01T00:00:00Z')"
         )
+        conn.execute(
+            "INSERT INTO plans(id, current_version_no, state, created_at, updated_at, terminal_revision, origin_trigger)"
+            " VALUES('plan_v43_end_dt', 1, 'planned', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', 0, 'direct')"
+        )
+        conn.execute(
+            "INSERT INTO plan_versions(plan_id, version_no, title, content, state, starts_at, due_at, date_start, date_end,"
+            " timezone, all_day, weight, payload_hash, created_by, created_at)"
+            " VALUES('plan_v43_end_dt', 1, '旧精确时刻计划', '', 'planned', NULL, NULL, NULL, '2026-11-27T16:30:00Z',"
+            " 'Asia/Shanghai', 0, NULL, 'h3', 'qiaosheng', '2026-10-01T00:00:00Z')"
+        )
         from mariposa.schema import FORMAL_MIGRATIONS
         v45_sql = dict(FORMAL_MIGRATIONS)[45]
         conn.execute("COMMIT")
         conn.executescript(v45_sql)
+        # 二轮复审 P1-3（v46 逻辑）：对已跑过 v45 的库复用 parse_stored_due 补迁带时区 date_end
+        conn.execute("BEGIN IMMEDIATE")
+        plans.normalize_legacy_date_end_in_tx(conn)
+        conn.execute("COMMIT")
 
     p_end = registry.invoke(p_web, "plan.get", {"plan_id": "plan_v43_end"}, None)["data"]
     assert p_end["deadline_missing"] is False
     assert p_end["due_at"] == "2026-11-28"
     assert p_end["deadline_date"] == "2026-11-28"
+    p_end_dt = registry.invoke(p_web, "plan.get", {"plan_id": "plan_v43_end_dt"}, None)["data"]
+    assert p_end_dt["deadline_missing"] is False
+    assert p_end_dt["due_at"] == "2026-11-27T16:30:00Z"
+    assert p_end_dt["deadline_date"] == "2026-11-28"
+    assert p_end_dt["due_precision"] == "datetime"
+    assert p_end_dt["all_day"] is False
     p_start = registry.invoke(p_web, "plan.get", {"plan_id": "plan_v43_start"}, None)["data"]
     assert p_start["deadline_missing"] is True
 

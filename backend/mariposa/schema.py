@@ -1296,6 +1296,12 @@ UPDATE plan_versions
    AND length(trim(date_end)) = 10
    AND date(trim(date_end)) = trim(date_end);
 """),
+    (46, """
+-- 2026-11-27 二轮复审 P1-3（§5.9）：由 _apply 在同事务内调用 plans.normalize_legacy_date_end_in_tx，
+-- 复用唯一 parse_stored_due 规则将含明确带时区 ISO date_end（及任意剩余合法全天 date_end）
+-- 的旧计划版本归一到 plan_versions.due_at 并保留原始精度与 all_day；仅 starts_at 行仍保留待补。
+SELECT 1;
+"""),
 ]
 
 
@@ -1923,6 +1929,9 @@ def _apply(conn, migrations: list[tuple[int, str]]) -> None:
         # executescript 会隐式提交已有事务，因此 BEGIN 必须写进脚本开头
         conn.executescript("BEGIN IMMEDIATE;\n" + ddl)
         try:
+            if version == 46 and migrations is FORMAL_MIGRATIONS:
+                from .plans import service as _plans_svc
+                _plans_svc.normalize_legacy_date_end_in_tx(conn)
             conn.execute(
                 "INSERT INTO schema_migrations(version, applied_at) VALUES(?, datetime('now'))",
                 (version,),
