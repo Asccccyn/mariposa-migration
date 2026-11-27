@@ -1,14 +1,14 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "cd0b7ac5e90eeb43a29d1aa3e081245c04de7539",
+  "source_commit": "155a53322b9983bd3cf5e659eb92a648ffd67d8e",
   "source_files": {
     "backend/mariposa/capabilities/registry.py": "a552744c693be3a4981e50ed59a3a0374e128b64d90847b4249cecb8b2f2588c",
     "backend/mariposa/capabilities/input_schemas.py": "9e80be09c8df0e2c4de0dee6c3b4ab0880263c197e2f62dacf8241088009fd8d",
     "backend/mariposa/memory/categories.py": "cbc96a59341f6c58ed2ac452457ae40bab87cffec1e05965cd5010e03215a88d",
     "backend/mariposa/memory/service.py": "a0fb76cc0f438aa4d6856116a427cd78cf125b3658fabd7e83d4e57cb55da32a",
     "backend/mariposa/memory/relations.py": "437a58ae6603f572e2519db6db6c828aa42eda7746bb6a7cfe5e39aebdfdd527",
-    "backend/mariposa/plans/service.py": "4f385d5e2089600d53a1c94c3cd8df291e5c8d4d64d84c7bf3b503d9d805269e",
+    "backend/mariposa/plans/service.py": "cfe4c4ccde671c2527773b0acbc011cc4cbe50c1c623eff4d0fad387534d846b",
     "backend/mariposa/canonical.py": "ffbc168159027603e01a9426a56573065928f6fca518840007e90267e0372926",
     "backend/mariposa/recall/models.py": "ab36f6441608413c97818626672d38f1208646bf9de7edd9a81c9b0a254003b4",
     "backend/mariposa/retrieval/query_plan.py": "aeeb426055278665f23dcf74a02f38f8ba7f3d86ec1038c9045d8e7fd8d0d8e8",
