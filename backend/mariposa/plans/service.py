@@ -26,9 +26,11 @@ ORIGIN_TRIGGERS = frozenset({"chat", "direct", "heartbeat", "autonomous", "unkno
 EXCLUDED_CALENDAR_ORIGINS = frozenset({"heartbeat", "autonomous"})
 
 _UNSET = object()
+_BUSINESS_TZ_NAME = "Asia/Shanghai"
+_BUSINESS_TZ = ZoneInfo(_BUSINESS_TZ_NAME)
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TZ_DATETIME_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|z|[+-]\d{2}:\d{2})$"
+    r"^\d{4}-\d{2}-\d{2}T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(Z|z|([+-])(\d{2}):(\d{2}))$"
 )
 
 
@@ -36,12 +38,36 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _validate_timezone(tzname: str | None) -> str:
+    if tzname is None:
+        return _BUSINESS_TZ_NAME
+    if not isinstance(tzname, str) or not tzname.strip():
+        raise Forbidden("timezone 必须是非空 IANA 时区名", code="INVALID_TIMEZONE")
+    cleaned = tzname.strip()
+    try:
+        ZoneInfo(cleaned)
+    except Exception:
+        raise Forbidden(f"非法时区：{cleaned}", code="INVALID_TIMEZONE", got=cleaned)
+    return cleaned
+
+
 def _tz_of(v) -> str:
-    return v["timezone"] or config.RELATIONSHIP_TIMEZONE
+    raw = v["timezone"]
+    if raw:
+        try:
+            ZoneInfo(raw)
+            return raw
+        except Exception:
+            pass
+    return _BUSINESS_TZ_NAME
 
 
 def _terminal_anchors(now: str, tzname: str) -> dict:
     """终结自然日（v1.7：终态 plan 状态变更当天即 CORE；本列仅历史留痕）。"""
+    try:
+        ZoneInfo(tzname)
+    except Exception:
+        tzname = _BUSINESS_TZ_NAME
     t_date = biztime.local_date(now, tzname)
     return {"terminal_date": t_date.isoformat()}
 
@@ -76,11 +102,19 @@ def _parse_single_due(raw: str, *, field_name: str = "due_at") -> dict:
             "all_day": True,
             "utc_dt": None,
         }
-    if not _TZ_DATETIME_RE.match(s):
+    m = _TZ_DATETIME_RE.match(s)
+    if not m:
         raise Forbidden(
             f"{field_name} 必须是 YYYY-MM-DD 或带显式时区的 ISO 日期时间（不接受无时区时刻）：{s}",
             code="INVALID_DUE_AT", field=field_name, got=s,
         )
+    if m.group(5) is not None:
+        off_h, off_m = int(m.group(6)), int(m.group(7))
+        if not (0 <= off_h <= 23 and 0 <= off_m <= 59):
+            raise Forbidden(
+                f"{field_name} 时区偏移非法（小时须 00..23、分钟须 00..59）：{s}",
+                code="INVALID_DUE_AT", field=field_name, got=s,
+            )
     try:
         dt = datetime.fromisoformat(s.replace("Z", "+00:00").replace("z", "+00:00"))
     except ValueError:
@@ -93,8 +127,8 @@ def _parse_single_due(raw: str, *, field_name: str = "due_at") -> dict:
             f"{field_name} 缺少时区偏移，拒绝默猜时区：{s}",
             code="INVALID_DUE_AT", field=field_name, got=s,
         )
-    tz = ZoneInfo(config.RELATIONSHIP_TIMEZONE)
-    local_day = dt.astimezone(tz).date().isoformat()
+    # 业务日恒按 Asia/Shanghai 换算（不受执行机/MARIPOSA_TZ 影响）
+    local_day = dt.astimezone(_BUSINESS_TZ).date().isoformat()
     return {
         "due_at": s,
         "deadline_date": local_day,
@@ -114,13 +148,28 @@ def normalize_due_at(
     """唯一 DDL 规范化入口（§5.2-5.4）。
 
     - 仅支持 plan_versions.due_at 为权威字段；
+    - 显式传 due_at=None/空串时在别名归一前即拒绝（绝不静默回退到 date_end）；
     - 兼容旧调用方仅传 date_end 时显式归一到 due_at；
     - 同时传 due_at 与 date_end 时校验表示同一上海截止日，否则报 DUE_AT_CONFLICT；
     - 显式传入 all_day 且与 due_at 精度矛盾时明确报 ALL_DAY_CONFLICT（缺省不覆盖）。
     """
-    has_due = due_at is not _UNSET and due_at is not None and (
-        not isinstance(due_at, str) or bool(due_at.strip())
-    )
+    if due_at is not _UNSET and (
+        due_at is None or (isinstance(due_at, str) and not due_at.strip())
+    ):
+        raise Forbidden(
+            "计划截止日期 due_at 不能为空，且不允许显式清空",
+            code="DUE_AT_REQUIRED",
+            field="due_at",
+        )
+    if date_end is not _UNSET and due_at is _UNSET and (
+        date_end is None or (isinstance(date_end, str) and not date_end.strip())
+    ):
+        raise Forbidden(
+            "计划截止日期 date_end 不能为空，且不允许显式清空",
+            code="DUE_AT_REQUIRED",
+            field="date_end",
+        )
+    has_due = due_at is not _UNSET
     has_end = date_end is not _UNSET and date_end is not None and (
         not isinstance(date_end, str) or bool(date_end.strip())
     )
@@ -205,7 +254,7 @@ def describe_due(
             "overdue": False,
             "completion_timing": None,
         }
-    tz = ZoneInfo(config.RELATIONSHIP_TIMEZONE)
+    tz = _BUSINESS_TZ
     ref_now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
     today_sh = ref_now.astimezone(tz).date().isoformat()
     deadline_date = parsed["deadline_date"]
@@ -301,7 +350,8 @@ def create_in_tx(conn, principal_id: str, title: str, content: str | None = None
 
     pid = f"plan_{uuid.uuid4().hex[:10]}"
     now = now or _now()
-    tzname = timezone_name or config.RELATIONSHIP_TIMEZONE
+    tzname = _validate_timezone(timezone_name)
+    stored_tz = tzname if timezone_name is not None else None
     anchors = _terminal_anchors(now, tzname) if state in TERMINAL_STATES else {}
     version_payload = {"title": title, "content": content, "state": state,
                        "starts_at": starts_at, "due_at": canon_due,
@@ -326,7 +376,7 @@ def create_in_tx(conn, principal_id: str, title: str, content: str | None = None
         " payload_hash, created_by, created_at)"
         " VALUES(?,1,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (pid, title, content, state, starts_at, canon_due, date_start,
-         derived_end, timezone_name, int(derived_all_day), weight,
+         derived_end, stored_tz, int(derived_all_day), weight,
          canonical_hash(version_payload), principal_id, now))
     for mid in link_memory_ids or []:
         exists = conn.execute(
@@ -429,7 +479,12 @@ def update(principal_id: str, plan_id: str, expected_version: int, **changes) ->
             }
             new_version = row["current_version_no"] + 1
             now = _now()
-            tzname = _tz_of(v)
+            if "timezone" in changes and changes["timezone"] is not None:
+                tzname = _validate_timezone(changes["timezone"])
+                stored_tz = tzname
+            else:
+                tzname = _tz_of(v)
+                stored_tz = v["timezone"]
             old_state = v["state"]
             was_terminal = old_state in TERMINAL_STATES
             now_terminal = new_state in TERMINAL_STATES
@@ -470,7 +525,7 @@ def update(principal_id: str, plan_id: str, expected_version: int, **changes) ->
                 " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (plan_id, new_version, merged["title"], merged["content"],
                  merged["state"], merged["starts_at"], merged["due_at"],
-                 merged["date_start"], merged["date_end"], v["timezone"],
+                 merged["date_start"], merged["date_end"], stored_tz,
                  new_all_day, merged["weight"], canonical_hash(merged),
                  principal_id, now))
             conn.execute(
@@ -606,15 +661,14 @@ def _list_plans_on(conn, states: list[str] | None = None, *,
 
 
 def _local_date_string(anchor: str) -> str:
-    """时间戳锚（可带 offset/无 offset/纯日期）→ 业务时区自然日。"""
+    """时间戳锚（可带 offset/无 offset/纯日期）→ 固定上海业务自然日。"""
     try:
         dt = datetime.fromisoformat(anchor.replace("Z", "+00:00"))
     except ValueError:
         return anchor[:10]
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(ZoneInfo(
-        config.RELATIONSHIP_TIMEZONE)).date().isoformat()
+    return dt.astimezone(_BUSINESS_TZ).date().isoformat()
 
 
 def bootstrap_plans(now_local_date, upcoming_days: int = 3,
@@ -656,8 +710,10 @@ def bootstrap_plans(now_local_date, upcoming_days: int = 3,
     return out
 
 
-def unlinked_plan_buckets(limit: int = 50, conn=None) -> dict:
-    """§7.1：历史带 plan 分类但无有效 plan_memory_links 的桶（PLAN_MAPPING_GAP 同源入口）。"""
+def unlinked_plan_buckets(limit: int = 50, after: str | None = None, conn=None) -> dict:
+    """§7.1：历史带 plan 分类但无有效 plan_memory_links 的桶（PLAN_MAPPING_GAP 同源入口，支持续查）。"""
+    limit = max(1, min(int(limit or 50), 200))
+
     def _run(c):
         total = c.execute(
             "SELECT count(*) FROM memories m"
@@ -672,13 +728,17 @@ def unlinked_plan_buckets(limit: int = 50, conn=None) -> dict:
             " WHERE m.visibility='active'"
             " AND EXISTS (SELECT 1 FROM memory_categories mc WHERE mc.memory_id=m.memory_id AND mc.category='plan')"
             " AND NOT EXISTS (SELECT 1 FROM plan_memory_links l WHERE l.memory_id=m.memory_id)"
-            " ORDER BY m.memory_date DESC, m.memory_id DESC LIMIT ?",
-            (limit,),
+            " AND m.memory_id > ?"
+            " ORDER BY m.memory_id ASC LIMIT ?",
+            (after or "", limit + 1),
         ).fetchall()
+        page = [dict(r) for r in rows[:limit]]
+        next_cursor = page[-1]["memory_id"] if len(rows) > limit and page else None
         return {
             "total": total,
-            "items": [dict(r) for r in rows],
-            "has_more": total > len(rows),
+            "items": page,
+            "next_cursor": next_cursor,
+            "has_more": next_cursor is not None,
         }
 
     if conn is not None:
@@ -695,6 +755,7 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
     - 包含所有状态（含 done/cancelled），不复用 bootstrap_plans；
     - 排除 origin_trigger IN ('heartbeat', 'autonomous')；
     - 区分已确认正常来源（chat/direct）与待核实历史来源（unknown）；
+    - 先轻量筛选与分页，再仅对当页计划装配关联详情（P2-2）；
     - 同时暴露 missing_due_count（待补计划日期）与 unlinked_plan_buckets_count（待补计划关联）。
     """
     try:
@@ -703,24 +764,31 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
         raise Forbidden("无效日历日期", code="INVALID_ARGUMENT")
     if origin_group not in ("normal", "unverified"):
         raise Forbidden("origin_group 必须是 normal 或 unverified", code="INVALID_ARGUMENT")
+    limit = max(1, min(int(limit or 50), 200))
 
     def _run(c):
-        rows = c.execute("SELECT id FROM plans ORDER BY id ASC").fetchall()
+        rows = c.execute(
+            "SELECT p.id, p.origin_trigger, v.due_at"
+            " FROM plans p"
+            " JOIN plan_versions v ON v.plan_id=p.id AND v.version_no=p.current_version_no"
+            " ORDER BY p.id ASC"
+        ).fetchall()
         missing_due = 0
         unlinked_cnt = unlinked_plan_buckets(limit=1, conn=c)["total"]
 
         if len(period) == 7:
             day_buckets: dict[str, dict[str, int]] = {}
+            prefix = period + "-"
             for r in rows:
-                p = get(c, r["id"], now_utc=now_utc)
-                origin = p["origin_trigger"]
+                origin = _row_origin(r)
                 if origin in EXCLUDED_CALENDAR_ORIGINS:
                     continue
-                if p["deadline_missing"] or not p["deadline_date"]:
+                parsed = parse_stored_due(r["due_at"])
+                if parsed is None:
                     missing_due += 1
                     continue
-                dd = p["deadline_date"]
-                if not dd.startswith(period + "-"):
+                dd = parsed["deadline_date"]
+                if not dd.startswith(prefix):
                     continue
                 slot = day_buckets.setdefault(dd, {"total": 0, "unverified": 0})
                 if origin == "unknown":
@@ -737,35 +805,36 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
                 "unlinked_plan_buckets_count": unlinked_cnt,
             }
 
-        normal_items: list[dict] = []
-        unverified_items: list[dict] = []
+        normal_ids: list[str] = []
+        unverified_ids: list[str] = []
         for r in rows:
-            p = get(c, r["id"], include_links=True, now_utc=now_utc)
-            origin = p["origin_trigger"]
+            origin = _row_origin(r)
             if origin in EXCLUDED_CALENDAR_ORIGINS:
                 continue
-            if p["deadline_missing"] or not p["deadline_date"]:
+            parsed = parse_stored_due(r["due_at"])
+            if parsed is None:
                 missing_due += 1
                 continue
-            if p["deadline_date"] != period:
+            if parsed["deadline_date"] != period:
                 continue
             if origin == "unknown":
-                unverified_items.append(p)
+                unverified_ids.append(r["id"])
             else:
-                normal_items.append(p)
+                normal_ids.append(r["id"])
 
-        pool = normal_items if origin_group == "normal" else unverified_items
+        pool_ids = normal_ids if origin_group == "normal" else unverified_ids
         if after:
-            pool = [p for p in pool if p["plan_id"] > after]
-        page = pool[:limit]
-        next_cursor = page[-1]["plan_id"] if len(pool) > limit and page else None
+            pool_ids = [pid for pid in pool_ids if pid > after]
+        page_ids = pool_ids[:limit]
+        next_cursor = page_ids[-1] if len(pool_ids) > limit and page_ids else None
+        page = [get(c, pid, include_links=True, now_utc=now_utc) for pid in page_ids]
         return {
             "date": period,
             "origin_group": origin_group,
             "items": page,
             "next_cursor": next_cursor,
             "has_more": next_cursor is not None,
-            "unverified_count": len(unverified_items),
+            "unverified_count": len(unverified_ids),
             "missing_due_count": missing_due,
             "unlinked_plan_buckets_count": unlinked_cnt,
         }

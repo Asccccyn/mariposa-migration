@@ -347,9 +347,27 @@ def open_selection(selection: dict, include_content: bool = False) -> dict:
 def binding_state(principal_id: str, memory_id: str, operation_id: str | None) -> dict:
     with db.formal() as conn:
         conn.execute("BEGIN")
-        bindings = [dict(row) for row in conn.execute(
-            "SELECT * FROM memory_source_bindings WHERE memory_id=? ORDER BY created_at", (memory_id,))]
-        result = {"bindings": bindings}
+        rows = conn.execute(
+            "SELECT b.*, (s.binding_id IS NOT NULL) AS is_event_source"
+            " FROM memory_source_bindings b"
+            " LEFT JOIN memory_source_spans s ON s.binding_id=b.binding_id"
+            " WHERE b.memory_id=? ORDER BY b.created_at, b.binding_id",
+            (memory_id,),
+        ).fetchall()
+        bindings = []
+        event_bindings = []
+        for row in rows:
+            item = dict(row)
+            is_ev = bool(item.get("is_event_source"))
+            item["is_event_source"] = is_ev
+            bindings.append(item)
+            if is_ev:
+                event_bindings.append(item)
+        result = {
+            "bindings": bindings,
+            "event_bindings": event_bindings,
+            "event_source_status": "bound" if event_bindings else "unbound",
+        }
         if operation_id is not None:
             row = conn.execute(
                 "SELECT result_ref FROM idempotency_records WHERE principal_id=? AND capability='source.binding.bind'"

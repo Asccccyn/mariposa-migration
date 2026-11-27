@@ -64,6 +64,18 @@ _NORMAL_ORIGIN_SQL = "COALESCE(m.origin_trigger, 'unknown') IN ('chat','direct')
 _UNVERIFIED_ORIGIN_SQL = "COALESCE(m.origin_trigger, 'unknown') = 'unknown'"
 
 
+_EVENT_SOURCE_EXISTS_SQL = (
+    "EXISTS (SELECT 1 FROM memory_source_bindings b"
+    " JOIN memory_source_spans s ON s.binding_id=b.binding_id"
+    " WHERE b.memory_id=m.memory_id)"
+)
+_EVENT_SOURCE_COUNT_SQL = (
+    "(SELECT count(*) FROM memory_source_bindings b"
+    " JOIN memory_source_spans s ON s.binding_id=b.binding_id"
+    " WHERE b.memory_id=m.memory_id)"
+)
+
+
 def calendar(period: str, after: str | None = None, limit: int = 50,
              origin_group: str = "normal") -> dict:
     """月格与日卡共用 M 的统一日历筛选口径（§7.1 / §11.7）。
@@ -71,7 +83,8 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
     - 排除 diary 分类与含 plan 分类的桶（混合分类同样以计划优先）；
     - 普通非 plan 记忆仅因存在 plan_memory_links 不被排除；
     - 在计数与分页前排除 heartbeat / autonomous；
-    - 区分已确认正常来源（normal: chat/direct）与历史待核实（unverified: unknown）。
+    - 区分已确认正常来源（normal: chat/direct）与历史待核实（unverified: unknown）；
+    - 缺原文仅按正式事件原文绑定（含 memory_source_spans）判定，不把旧引语绑定混算作事件原文。
     """
     try:
         datetime.strptime(period, "%Y-%m" if len(period) == 7 else "%Y-%m-%d")
@@ -85,12 +98,10 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
             rows = conn.execute(
                 "SELECT m.memory_date AS date,"
                 f" sum(CASE WHEN {_NORMAL_ORIGIN_SQL} THEN 1 ELSE 0 END) AS total,"
-                f" sum(CASE WHEN {_NORMAL_ORIGIN_SQL} AND NOT EXISTS"
-                " (SELECT 1 FROM memory_source_bindings b WHERE b.memory_id=m.memory_id)"
+                f" sum(CASE WHEN {_NORMAL_ORIGIN_SQL} AND NOT {_EVENT_SOURCE_EXISTS_SQL}"
                 " THEN 1 ELSE 0 END) AS unbound,"
                 f" sum(CASE WHEN {_UNVERIFIED_ORIGIN_SQL} THEN 1 ELSE 0 END) AS unverified_total,"
-                f" sum(CASE WHEN {_UNVERIFIED_ORIGIN_SQL} AND NOT EXISTS"
-                " (SELECT 1 FROM memory_source_bindings b WHERE b.memory_id=m.memory_id)"
+                f" sum(CASE WHEN {_UNVERIFIED_ORIGIN_SQL} AND NOT {_EVENT_SOURCE_EXISTS_SQL}"
                 " THEN 1 ELSE 0 END) AS unverified_unbound"
                 f" FROM memories m WHERE {_CALENDAR_ELIGIBLE_SQL}"
                 " AND m.memory_date BETWEEN ? AND ?"
@@ -107,7 +118,8 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
         rows = conn.execute(
             "SELECT m.memory_id, m.memory_date, v.original_title AS title,"
             " COALESCE(m.origin_trigger, 'unknown') AS origin_trigger,"
-            " (SELECT count(*) FROM memory_source_bindings b WHERE b.memory_id=m.memory_id) AS source_count"
+            f" {_EVENT_SOURCE_COUNT_SQL} AS source_count,"
+            f" CASE WHEN {_EVENT_SOURCE_EXISTS_SQL} THEN 'bound' ELSE 'unbound' END AS event_source_status"
             " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id"
             " AND v.version_no=m.current_version_no"
             f" WHERE {_CALENDAR_ELIGIBLE_SQL} AND {origin_sql}"
@@ -117,7 +129,7 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
         ).fetchall()
         unverified_row = conn.execute(
             "SELECT count(*) AS cnt,"
-            " sum(NOT EXISTS (SELECT 1 FROM memory_source_bindings b WHERE b.memory_id=m.memory_id)) AS unbound"
+            f" sum(NOT {_EVENT_SOURCE_EXISTS_SQL}) AS unbound"
             f" FROM memories m WHERE {_CALENDAR_ELIGIBLE_SQL}"
             f" AND {_UNVERIFIED_ORIGIN_SQL} AND m.memory_date=?",
             (period,),

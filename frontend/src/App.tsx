@@ -520,6 +520,45 @@ function fmtLocalDay(iso?: string | null): string {
   } catch { return iso.slice(0, 10) }
 }
 
+type DueEditState = {
+  date: string
+  time: string
+  second: string
+  allDay: boolean
+  initialDate: string
+  initialTime: string
+  initialAllDay: boolean
+  initialDueAt: string | null
+}
+
+function shanghaiDueParts(p: Plan): DueEditState {
+  const isDatetime = p.due_precision === 'datetime' || (typeof p.due_at === 'string' && p.due_at.includes('T'))
+  if (isDatetime && p.due_at) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(new Date(p.due_at))
+      const get = (t: string) => parts.find((x) => x.type === t)?.value || ''
+      const date = `${get('year')}-${get('month')}-${get('day')}`
+      const time = `${get('hour')}:${get('minute')}`
+      const second = get('second') || '00'
+      return { date, time, second, allDay: false, initialDate: date, initialTime: time, initialAllDay: false, initialDueAt: p.due_at }
+    } catch { /* fallback below */ }
+  }
+  const date = p.deadline_date || (typeof p.due_at === 'string' ? p.due_at.slice(0, 10) : '')
+  return { date, time: '', second: '00', allDay: true, initialDate: date, initialTime: '', initialAllDay: true, initialDueAt: p.due_at ?? null }
+}
+
+function formatDueDisplay(p: Plan): string {
+  if (p.deadline_missing) return '待补计划日期'
+  const parts = shanghaiDueParts(p)
+  if (!parts.allDay && parts.time) return `${parts.date} ${parts.time} 截止`
+  return `${parts.date} 截止`
+}
+
 const TIMING_LABEL: Record<string, string> = {
   early: '提前', on_time: '当日', late: '延后', same_day_late: '当日晚于约定时刻',
 }
@@ -528,8 +567,9 @@ function PlansBlock() {
   const [plans, setPlans] = useState<Plan[]>([])
   const [title, setTitle] = useState('')
   const [due, setDue] = useState('')
+  const [dueTime, setDueTime] = useState('')
   const [editingDueId, setEditingDueId] = useState<string | null>(null)
-  const [editingDueVal, setEditingDueVal] = useState('')
+  const [editingDue, setEditingDue] = useState<DueEditState | null>(null)
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [detailMap, setDetailMap] = useState<Record<string, Plan>>({})
   const [busy, setBusy] = useState(false)
@@ -553,12 +593,13 @@ function PlansBlock() {
     inflight.current = true
     setErr(''); setBusy(true)
     try {
-      const args = { title: title.trim(), state: 'planned', due_at: due.trim() }
+      const dueVal = dueTime.trim() ? `${due.trim()}T${dueTime.trim()}:00+08:00` : due.trim()
+      const args = { title: title.trim(), state: 'planned', due_at: dueVal }
       const payload = JSON.stringify(args)
       if (createAttempt.current?.payload !== payload) createAttempt.current = { payload, key: operationId('ui-plan') }
       await api('plan.create', args, createAttempt.current.key)
       createAttempt.current = null
-      setTitle(''); setDue('')
+      setTitle(''); setDue(''); setDueTime('')
       await load()
     } catch (e) { setErr(errorMessage(e)) } finally { inflight.current = false; setBusy(false) }
   }
@@ -578,11 +619,28 @@ function PlansBlock() {
     finally { inflight.current = false; setBusy(false) }
   }
   const saveDue = async (p: Plan) => {
-    if (!editingDueVal.trim() || inflight.current) return
+    if (!editingDue || !editingDue.date.trim() || inflight.current) return
+    // P0-1：未修改精度或时间时直接关闭，不写无意义版本、不丢失原精确时刻
+    const unchanged = editingDue.initialDueAt !== null
+      && editingDue.allDay === editingDue.initialAllDay
+      && editingDue.date === editingDue.initialDate
+      && (editingDue.allDay || editingDue.time === editingDue.initialTime)
+    if (unchanged) {
+      setEditingDueId(null); setEditingDue(null)
+      return
+    }
+    if (!editingDue.allDay && !editingDue.time.trim()) {
+      setErr('请填写具体时刻，或勾选“全天”')
+      return
+    }
+    const sec = editingDue.time === editingDue.initialTime ? editingDue.second : '00'
+    const nextDueAt = editingDue.allDay
+      ? editingDue.date.trim()
+      : `${editingDue.date.trim()}T${editingDue.time.trim()}:${sec}+08:00`
     inflight.current = true; setBusy(true); setErr('')
     try {
-      await api('plan.update', { plan_id: p.plan_id, expected_version: p.version, due_at: editingDueVal.trim() })
-      setEditingDueId(null); setEditingDueVal('')
+      await api('plan.update', { plan_id: p.plan_id, expected_version: p.version, due_at: nextDueAt })
+      setEditingDueId(null); setEditingDue(null)
       await load()
     } catch (e) { setErr(errorMessage(e)) }
     finally { inflight.current = false; setBusy(false) }
@@ -603,11 +661,13 @@ function PlansBlock() {
   return (
     <section className="mb-4 rounded-2xl bg-white/70 border border-[#e6dcc3] px-4 pt-3 pb-3.5">
       <h3 className="serif font-bold text-[#1f3a68]">计划 <span className="text-[11px] font-normal text-[#8a7a52]">（{plans.length}）· 下面是绑定了计划的记忆桶</span></h3>
-      <div className="mt-2 flex gap-2 flex-wrap">
+      <div className="mt-2 flex gap-2 flex-wrap items-center">
         <input value={title} onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && create()}
           placeholder="新计划标题…" className="flex-1 min-w-[140px] bg-transparent border-0 border-b border-dashed border-[#d9b44a]/70 py-1 text-[14px] text-[#1f3a68] outline-none focus:border-solid focus:border-[#1f3a68] placeholder:text-[#c2b48f] placeholder:italic" />
         <input type="date" required value={due} onChange={(e) => setDue(e.target.value)} aria-label="计划截止日期"
+          className="bg-transparent border-0 border-b border-dashed border-[#d9b44a]/70 py-1 text-[12px] text-[#7a5d14] tabular-nums outline-none focus:border-solid" />
+        <input type="time" value={dueTime} onChange={(e) => setDueTime(e.target.value)} aria-label="可选截止时刻（留空为全天）" title="留空表示全天"
           className="bg-transparent border-0 border-b border-dashed border-[#d9b44a]/70 py-1 text-[12px] text-[#7a5d14] tabular-nums outline-none focus:border-solid" />
         <button onClick={create} disabled={!title.trim() || !due.trim() || busy}
           className="serif italic text-[13px] text-[#1f3a68] px-2 pb-0.5 border-b border-[#1f3a68] disabled:text-[#c2b48f] disabled:border-transparent">创建</button>
@@ -623,11 +683,11 @@ function PlansBlock() {
               <button type="button" onClick={() => toggleDetail(p)}
                 className={`serif font-bold text-[14px] text-left text-[#1f3a68] truncate flex-1 ${p.state === 'cancelled' ? 'opacity-50' : ''}`}>{p.title}</button>
               <span className="shrink-0 text-[11px] text-[#a8862c] tabular-nums">
-                {p.deadline_missing ? '待补计划日期' : `${p.deadline_date || p.due_at?.slice(0, 10)} 截止`}
+                {formatDueDisplay(p)}
                 {p.overdue ? ' · 已逾期' : ''}
                 {p.completion_timing && TIMING_LABEL[p.completion_timing] ? ` · ${TIMING_LABEL[p.completion_timing]}` : ''}
               </span>
-              <button type="button" disabled={busy} onClick={() => { setEditingDueId(p.plan_id); setEditingDueVal(p.deadline_date || '') }}
+              <button type="button" disabled={busy} onClick={() => { setEditingDueId(p.plan_id); setEditingDue(shanghaiDueParts(p)) }}
                 className="text-[10.5px] text-[#8a7a52] hover:text-[#1f3a68]">改日期</button>
               <span className="shrink-0 flex gap-1">
                 {PLAN_STATES.filter((s) => s !== p.state).map((s) => (
@@ -641,12 +701,20 @@ function PlansBlock() {
               {p.completed_at && <span>完成：{fmtLocalDay(p.completed_at)}</span>}
               {p.abandoned_at && <span>取消：{fmtLocalDay(p.abandoned_at)}</span>}
             </div>
-            {editingDueId === p.plan_id && (
-              <div className="mt-1 flex items-center gap-2">
-                <input type="date" value={editingDueVal} onChange={(e) => setEditingDueVal(e.target.value)}
+            {editingDueId === p.plan_id && editingDue && (
+              <div className="mt-1 flex items-center gap-2 flex-wrap">
+                <input type="date" value={editingDue.date} onChange={(e) => setEditingDue({ ...editingDue, date: e.target.value })}
                   className="text-[12px] border-b border-[#a8862c] bg-transparent outline-none tabular-nums" />
-                <button type="button" disabled={!editingDueVal || busy} onClick={() => saveDue(p)} className="text-[11px] text-[#1f3a68]">保存</button>
-                <button type="button" onClick={() => setEditingDueId(null)} className="text-[11px] text-[#8a7a52]">取消</button>
+                {!editingDue.allDay && (
+                  <input type="time" value={editingDue.time} onChange={(e) => setEditingDue({ ...editingDue, time: e.target.value })}
+                    className="text-[12px] border-b border-[#a8862c] bg-transparent outline-none tabular-nums" />
+                )}
+                <label className="text-[11px] text-[#8a7a52] inline-flex items-center gap-1">
+                  <input type="checkbox" checked={editingDue.allDay} onChange={(e) => setEditingDue({ ...editingDue, allDay: e.target.checked, time: e.target.checked ? '' : (editingDue.time || '23:59') })} />
+                  全天
+                </label>
+                <button type="button" disabled={!editingDue.date || (!editingDue.allDay && !editingDue.time) || busy} onClick={() => saveDue(p)} className="text-[11px] text-[#1f3a68]">保存</button>
+                <button type="button" onClick={() => { setEditingDueId(null); setEditingDue(null) }} className="text-[11px] text-[#8a7a52]">取消</button>
               </div>
             )}
             {isOpen && (

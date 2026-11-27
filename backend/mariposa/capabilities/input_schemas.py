@@ -1642,7 +1642,10 @@ V2_INPUT_SCHEMAS["plan.calendar"] = {
 }
 V2_INPUT_SCHEMAS["plan.unlinked_buckets"] = {
     "type": "object", "additionalProperties": False,
-    "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+    "properties": {
+        "after": {"type": "string", "minLength": 1},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+    },
 }
 V2_INPUT_SCHEMAS["memory.diary.list"] = {
     "type": "object", "additionalProperties": False,

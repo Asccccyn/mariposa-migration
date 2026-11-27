@@ -494,3 +494,209 @@ def test_t11_diary_author_preserved_across_in_place_updates(actors):
     assert [it["memory_id"] for it in jm_list["items"]] == [d_jm["memory_id"]]
     unk_list = registry.invoke(p_qs, "memory.diary.list", {"author": "unknown"}, None)["data"]
     assert [it["memory_id"] for it in unk_list["items"]] == [d_qs["memory_id"]]
+
+
+def test_audit_p0_2_mcp_surface_blocks_user_bucket_calendar_diary(actors):
+    """独立复审 P0-2：用户专用的完整桶、日历、日记能力禁止出现在模型 MCP 发现与执行面。"""
+    from mariposa.capabilities import mcp_adapter
+
+    for pid in ("jiaming", "qiaosheng"):
+        tools = mcp_adapter._tools_for(actors[pid])
+        names = {t["name"] for t in tools}
+        for blocked in (
+            "mariposa_memory_bucket_read",
+            "mariposa_memory_calendar",
+            "mariposa_plan_calendar",
+            "mariposa_plan_unlinked_buckets",
+            "mariposa_memory_diary_list",
+            "mariposa_memory_diary_get",
+        ):
+            assert blocked not in names, f"MCP tools/list 不得暴露 {blocked}"
+            canonical = mcp_adapter._canonical_name(blocked)
+            # sanity: _mcp_face_blocked 直接拦截执行
+            assert mcp_adapter._mcp_face_blocked(actors[pid], canonical) is True
+
+
+def test_audit_p1_1_bucket_read_cursor_detects_binding_change_and_page_bytes(actors):
+    """独立复审 P1-1：分页中途新增原文绑定或改变 page_bytes，旧游标必须报 DETAIL_SNAPSHOT_STALE。"""
+    p_web = _web_principal(actors, "qiaosheng")
+    m = registry.invoke(p_web, "memory.hold", {
+        "original_title": "长桶游标快照",
+        "text": "这是一段足够触发多页分页的长正文内容。" * 260,
+        "categories": ["daily"],
+        "creation_mode": "contemporaneous",
+        "memory_date": "2026-11-21",
+    }, None)["data"]
+    mid = m["memory_id"]
+
+    page1 = registry.invoke(p_web, "memory.bucket.read", {
+        "memory_id": mid, "page_bytes": 4096,
+    }, None)["data"]
+    assert page1["complete"] is False
+    cursor = page1["next_cursor"]
+    assert cursor
+
+    # 改变 page_bytes 使用旧游标 → DETAIL_SNAPSHOT_STALE
+    with pytest.raises(Forbidden) as e_budget:
+        registry.invoke(p_web, "memory.bucket.read", {
+            "memory_id": mid, "cursor": cursor, "page_bytes": 8192,
+        }, None)
+    assert e_budget.value.code == "DETAIL_SNAPSHOT_STALE"
+
+    # 经正式 source.binding.bind 追加事件原文 → 旧游标必须失效
+    with db.formal() as conn:
+        conn.execute(
+            "INSERT INTO source_conversations(id, provider, provider_conversation_id, message_count,"
+            " first_import_batch_id, last_import_batch_id)"
+            " VALUES ('sc_p1_1', 'estomago', 'room-p1-1', 1, 'b1', 'b1')"
+        )
+        conn.execute(
+            "INSERT INTO source_messages(id, conversation_id, provider, provider_conversation_id,"
+            " provider_message_id, normalized_sender, sequence, published, text, content_hash, import_batch_id)"
+            " VALUES ('sm_p1_1', 'sc_p1_1', 'estomago', 'room-p1-1', 'pm1', 'human', 1, 1, '绑定原文测试', ?, 'b1')",
+            ("h" * 64,),
+        )
+    registry.invoke(p_web, "source.binding.bind", {
+        "memory_id": mid,
+        "expected_memory_version": 1,
+        "expected_binding_ids": [],
+        "operation_id": "op-p1-1",
+        "event_source_ranges": [{
+            "conversation_id": "sc_p1_1",
+            "members": [{"source_message_id": "sm_p1_1", "content_hash": "h" * 64}],
+        }],
+    }, None)
+
+    with pytest.raises(Forbidden) as e_bind:
+        registry.invoke(p_web, "memory.bucket.read", {
+            "memory_id": mid, "cursor": cursor, "page_bytes": 4096,
+        }, None)
+    assert e_bind.value.code == "DETAIL_SNAPSHOT_STALE"
+
+
+def test_audit_p1_2_legacy_quote_binding_not_counted_as_event_source(actors):
+    """独立复审 P1-2：无 memory_source_spans 的旧引语绑定不得计为正式事件原文。"""
+    p_web = _web_principal(actors, "qiaosheng")
+    m = registry.invoke(p_web, "memory.hold", {
+        "original_title": "旧引语绑定桶",
+        "text": "只有旧引语绑定没有事件原文",
+        "categories": ["daily"],
+        "creation_mode": "contemporaneous",
+        "memory_date": "2026-11-22",
+    }, None)["data"]
+    mid = m["memory_id"]
+
+    with db.formal() as conn:
+        conn.execute(
+            "INSERT INTO source_conversations(id, provider, provider_conversation_id, message_count,"
+            " first_import_batch_id, last_import_batch_id)"
+            " VALUES ('sc_leg', 'estomago', 'room-leg', 1, 'b_leg', 'b_leg')"
+        )
+        conn.execute(
+            "INSERT INTO source_messages(id, conversation_id, provider, provider_conversation_id,"
+            " provider_message_id, normalized_sender, sequence, published, text, content_hash, import_batch_id)"
+            " VALUES ('sm_leg', 'sc_leg', 'estomago', 'room-leg', 'pm_leg', 'human', 1, 1, '旧引语', ?, 'b_leg')",
+            ("g" * 64,),
+        )
+        conn.execute(
+            "INSERT INTO memory_source_bindings(binding_id, memory_id, conversation_id, start_message_id, end_message_id, created_at, created_by)"
+            " VALUES('msb_legacy_quote_only', ?, 'sc_leg', 'sm_leg', 'sm_leg', '2026-11-22T00:00:00Z', 'jiaming')",
+            (mid,),
+        )
+
+    day = registry.invoke(p_web, "memory.calendar", {"period": "2026-11-22"}, None)["data"]
+    assert day["items"][0]["source_count"] == 0
+    assert day["items"][0]["event_source_status"] == "unbound"
+
+    month = registry.invoke(p_web, "memory.calendar", {"period": "2026-11"}, None)["data"]
+    d22 = next(d for d in month["days"] if d["date"] == "2026-11-22")
+    assert d22["unbound"] == 1
+
+    bucket = registry.invoke(p_web, "memory.bucket.read", {"memory_id": mid}, None)["data"]
+    assert bucket["source_count"] == 0
+    assert bucket["event_source_status"] == "unbound"
+
+    st = registry.invoke(p_web, "source.bindings.of_memory", {"memory_id": mid}, None)["data"]
+    assert len(st["bindings"]) == 1
+    assert st["bindings"][0]["is_event_source"] is False
+    assert st["event_bindings"] == []
+    assert st["event_source_status"] == "unbound"
+
+
+def test_audit_p1_4_and_p1_5_ddl_validation_tz_and_date_end_migration(actors, monkeypatch):
+    """独立复审 P1-4/P1-5：非法 offset、显式 due_at=None+date_end、非法时区、MARIPOSA_TZ=UTC、v45 date_end 归一。"""
+    from mariposa import config as cfg
+    p_web = _web_principal(actors, "qiaosheng")
+
+    # +00:60 必须拒
+    with pytest.raises(Forbidden) as e1:
+        plans.normalize_due_at("2026-11-28T10:00:00+00:60", required=True)
+    assert e1.value.code == "INVALID_DUE_AT"
+
+    # due_at=None 同传 date_end 必须拒 DUE_AT_REQUIRED（不静默回退 date_end）
+    with pytest.raises(Forbidden) as e2:
+        plans.normalize_due_at(None, date_end="2026-11-28", required=True)
+    assert e2.value.code == "DUE_AT_REQUIRED"
+
+    # 非法 timezone 创建即拒，不留到 complete 才抛 ZoneInfoNotFoundError
+    with pytest.raises(Forbidden) as e3:
+        plans.create("qiaosheng", "错时区计划", due_at="2026-11-28", timezone_name="Mars/Olympus")
+    assert e3.value.code == "INVALID_TIMEZONE"
+
+    # 即使 MARIPOSA_TZ / config.RELATIONSHIP_TIMEZONE 改成 UTC，16:00Z 仍归上海次日 2026-11-28
+    monkeypatch.setattr(cfg, "RELATIONSHIP_TIMEZONE", "UTC")
+    parsed = plans.normalize_due_at("2026-11-27T16:00:00Z", required=True)
+    assert parsed["deadline_date"] == "2026-11-28"
+
+    # 模拟 v43 仅含 date_end 的旧行与仅含 starts_at 的旧行，验证 v45 SQL 逻辑
+    with db.formal() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT INTO plans(id, current_version_no, state, created_at, updated_at, terminal_revision, origin_trigger)"
+            " VALUES('plan_v43_end', 1, 'planned', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', 0, 'direct')"
+        )
+        conn.execute(
+            "INSERT INTO plan_versions(plan_id, version_no, title, content, state, starts_at, due_at, date_start, date_end,"
+            " timezone, all_day, weight, payload_hash, created_by, created_at)"
+            " VALUES('plan_v43_end', 1, '旧结束日计划', '', 'planned', NULL, NULL, NULL, '2026-11-28',"
+            " 'Asia/Shanghai', 0, NULL, 'h1', 'qiaosheng', '2026-10-01T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO plans(id, current_version_no, state, created_at, updated_at, terminal_revision, origin_trigger)"
+            " VALUES('plan_v43_start', 1, 'planned', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z', 0, 'direct')"
+        )
+        conn.execute(
+            "INSERT INTO plan_versions(plan_id, version_no, title, content, state, starts_at, due_at, date_start, date_end,"
+            " timezone, all_day, weight, payload_hash, created_by, created_at)"
+            " VALUES('plan_v43_start', 1, '旧开始日计划', '', 'planned', '2026-11-28', NULL, '2026-11-28', NULL,"
+            " 'Asia/Shanghai', 0, NULL, 'h2', 'qiaosheng', '2026-10-01T00:00:00Z')"
+        )
+        from mariposa.schema import FORMAL_MIGRATIONS
+        v45_sql = dict(FORMAL_MIGRATIONS)[45]
+        conn.execute("COMMIT")
+        conn.executescript(v45_sql)
+
+    p_end = registry.invoke(p_web, "plan.get", {"plan_id": "plan_v43_end"}, None)["data"]
+    assert p_end["deadline_missing"] is False
+    assert p_end["due_at"] == "2026-11-28"
+    assert p_end["deadline_date"] == "2026-11-28"
+    p_start = registry.invoke(p_web, "plan.get", {"plan_id": "plan_v43_start"}, None)["data"]
+    assert p_start["deadline_missing"] is True
+
+    # P1-7：plan.unlinked_buckets 支持 after 分页
+    for i in range(3):
+        m = registry.invoke(p_web, "memory.hold", {
+            "original_title": f"未绑计划桶{i}",
+            "text": "历史遗留未绑计划桶",
+            "categories": ["daily"],
+            "creation_mode": "contemporaneous",
+            "memory_date": "2026-11-20",
+        }, None)["data"]
+        with db.formal() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE memory_categories SET category='plan' WHERE memory_id=?", (m["memory_id"],))
+            conn.execute("COMMIT")
+    u1 = registry.invoke(p_web, "plan.unlinked_buckets", {"limit": 2}, None)["data"]
+    assert u1["total"] == 3 and len(u1["items"]) == 2 and u1["has_more"] is True and u1["next_cursor"]
+    u2 = registry.invoke(p_web, "plan.unlinked_buckets", {"limit": 2, "after": u1["next_cursor"]}, None)["data"]
+    assert len(u2["items"]) == 1 and u2["has_more"] is False

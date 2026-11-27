@@ -179,7 +179,7 @@ class TestBindAtomicGuards:
                                    {"memory_id": mid, "operation_id": "decision-1"}, None)["data"]
         with pytest.raises(MariposaError):
             registry.invoke(jiaming, "source.binding.bind", args, None)
-        assert state() == {"bindings": [], "receipt": None}
+        assert state() == {"bindings": [], "event_bindings": [], "event_source_status": "unbound", "receipt": None}
         args["event_source_ranges"][1]["members"][0]["source_message_id"] = "sm_atom_b"
         result = registry.invoke(jiaming, "source.binding.bind", args, None)["data"]
         ids = result["binding_ids"]
@@ -277,7 +277,7 @@ def test_calendar_uses_event_date_and_current_bucket(jiaming):
         {"date": event_day, "total": 1, "unbound": 1, "unverified_total": 0, "unverified_unbound": 0}
     ]
     assert calendar(event_day)["items"] == [
-        {"memory_id": mid, "memory_date": event_day, "title": "当天标题", "origin_trigger": "chat", "source_count": 0}
+        {"memory_id": mid, "memory_date": event_day, "title": "当天标题", "origin_trigger": "chat", "source_count": 0, "event_source_status": "unbound"}
     ]
     from mariposa.deletion.service import direct_delete
     direct_delete("jiaming", mid)

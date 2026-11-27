@@ -1284,6 +1284,18 @@ ALTER TABLE plans ADD COLUMN origin_trigger TEXT NOT NULL DEFAULT 'unknown';
 CREATE INDEX IF NOT EXISTS idx_memories_origin ON memories(origin_trigger, memory_date);
 CREATE INDEX IF NOT EXISTS idx_plans_origin ON plans(origin_trigger);
 """),
+    (45, """
+-- 2026-11-27 独立复审 P1（§5.9）：将历史上仅有明确合法 YYYY-MM-DD date_end 且无 due_at 的
+-- 计划版本一次性归一到权威列 plan_versions.due_at（all_day=1）；仅含 starts_at 的计划保持
+-- due_at IS NULL（待补计划日期），不伪造 DDL。
+UPDATE plan_versions
+   SET due_at = trim(date_end),
+       all_day = 1
+ WHERE due_at IS NULL
+   AND date_end IS NOT NULL
+   AND length(trim(date_end)) = 10
+   AND date(trim(date_end)) = trim(date_end);
+"""),
 ]
 
 

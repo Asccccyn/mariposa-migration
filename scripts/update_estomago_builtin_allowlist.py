@@ -107,16 +107,30 @@ def main() -> int:
 
         stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         backup_path = Path(__file__).resolve().parent / f"allowlist-backup-{stamp}.json"
-        changed = 0
+        pending = [r for r in rows if r["capabilities_allowlist"] != target]
         for r in rows:
-            old = r["capabilities_allowlist"]
-            if old == target:
+            if r["capabilities_allowlist"] == target:
                 print(f"{r['binding_id']}: 已是目标白名单（{len(ALLOWLIST)} 项），跳过")
-                continue
-            changed += 1
-            if args.dry_run:
+
+        if not pending:
+            print("无需变更。")
+            return 0
+
+        if args.dry_run:
+            for r in pending:
+                old = r["capabilities_allowlist"]
                 print(f"{r['binding_id']}: dry-run——将从 {len(json.loads(old)) if old else 'unrestricted'} 项更新为 {len(ALLOWLIST)} 项")
-                continue
+            return 0
+
+        # 复审安全顺序：先写旧值备份并核对落盘，再执行 UPDATE
+        backup_payload = json.dumps(
+            {r["binding_id"]: r["capabilities_allowlist"] for r in rows},
+            ensure_ascii=False, indent=2,
+        ) + "\n"
+        backup_path.write_text(backup_payload, encoding="utf-8")
+        print(f"旧值备份已写入：{backup_path}")
+
+        for r in pending:
             written = conn.execute(
                 "UPDATE client_bindings SET capabilities_allowlist = ? WHERE binding_id = ?"
                 " AND entry_source = ? AND principal_id = 'jiaming' AND revoked = 0",
@@ -125,13 +139,7 @@ def main() -> int:
             if written.rowcount:
                 print(f"{r['binding_id']}: 白名单已更新为 {len(ALLOWLIST)} 项（principal={r['principal_id']}）")
 
-    if changed and not args.dry_run:
-        backup_path.write_text(json.dumps(
-            {r["binding_id"]: r["capabilities_allowlist"] for r in rows}, ensure_ascii=False, indent=2) + "\n")
-        print(f"旧值备份：{backup_path}")
-        print("立即生效（请求时读库）；回滚=把备份内旧值写回 capabilities_allowlist。")
-    elif not changed:
-        print("无需变更。")
+    print("立即生效（请求时读库）；回滚=把备份内旧值写回 capabilities_allowlist。")
     return 0
 
 

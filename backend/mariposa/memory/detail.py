@@ -684,6 +684,16 @@ def read_bucket_direct(memory_id: str, *, cursor: str | None = None,
         raise Forbidden("section 必须是 memory / relations / source",
                         code="INVALID_ARGUMENT")
 
+    def _snapshot_vector(conn) -> dict:
+        from .detail_sections import fingerprint
+        vec = domain_version_vector(conn, memory_id)
+        if section in ("source", "relations"):
+            vec["_detail_section"] = fingerprint(conn, memory_id, section)
+        elif section is None:
+            vec["_source_fp"] = fingerprint(conn, memory_id, "source")
+            vec["_relations_fp"] = fingerprint(conn, memory_id, "relations")
+        return vec
+
     with db.formal() as conn:
         active = conn.execute(
             "SELECT visibility, current_version_no FROM memories WHERE memory_id=?",
@@ -692,28 +702,27 @@ def read_bucket_direct(memory_id: str, *, cursor: str | None = None,
         if active is None or active["visibility"] != "active":
             raise NotFound("memory not found", memory_id=memory_id)
         current_version = str(active["current_version_no"])
-        current_vector = domain_version_vector(conn, memory_id)
-        if section in ("source", "relations"):
-            from .detail_sections import fingerprint
-            current_vector["_detail_section"] = fingerprint(conn, memory_id, section)
+        current_vector = _snapshot_vector(conn)
 
     attempts = 0
     while True:
         with db.formal() as conn:
             if section:
-                from .detail_sections import build as build_selected, fingerprint
+                from .detail_sections import build as build_selected
                 sections, status = build_selected(memory_id, section, conn)
                 if section == "relations" and isinstance(sections.get("relations"), list):
                     sections["relations"] = _enrich_relations(conn, sections["relations"])
-                vector = domain_version_vector(conn, memory_id)
-                if section in ("source", "relations"):
-                    vector["_detail_section"] = fingerprint(conn, memory_id, section)
+                vector = _snapshot_vector(conn)
             else:
-                sections, status, vector = build_sections(memory_id, conn)
+                sections, status, _base_vec = build_sections(memory_id, conn)
                 if isinstance(sections.get("relations"), list):
                     sections["relations"] = _enrich_relations(conn, sections["relations"])
+                vector = _snapshot_vector(conn)
+            # D09/D11：仅统计正式事件原文绑定（含 memory_source_spans），不把旧引语绑定混算作事件原文
             source_count = conn.execute(
-                "SELECT count(*) FROM memory_source_bindings WHERE memory_id=?",
+                "SELECT count(*) FROM memory_source_bindings b"
+                " JOIN memory_source_spans s ON s.binding_id=b.binding_id"
+                " WHERE b.memory_id=?",
                 (memory_id,),
             ).fetchone()[0]
         if vector == current_vector:
@@ -729,16 +738,21 @@ def read_bucket_direct(memory_id: str, *, cursor: str | None = None,
             if row is None:
                 raise NotFound("memory not found", memory_id=memory_id)
             current_version = str(row["current_version_no"])
-            current_vector = domain_version_vector(conn, memory_id)
-            if section in ("source", "relations"):
-                from .detail_sections import fingerprint
-                current_vector["_detail_section"] = fingerprint(conn, memory_id, section)
+            current_vector = _snapshot_vector(conn)
 
-    vec_sig = hashlib.sha256(
-        json.dumps(vector, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:16]
     budget = int(page_bytes) if page_bytes is not None else int(config.SURFACE_DETAIL_PAGE_BYTES)
     pages = _paginate(sections, status, budget)
+    sig_payload = {
+        "vector": vector,
+        "budget": budget,
+        "source_count": int(source_count or 0),
+        "sections_digest": hashlib.sha256(
+            json.dumps({"sections": sections, "status": status}, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+    }
+    vec_sig = hashlib.sha256(
+        json.dumps(sig_payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
 
     index = 0
     if cursor:
@@ -762,11 +776,23 @@ def read_bucket_direct(memory_id: str, *, cursor: str | None = None,
     prefix = section or "full"
     next_cursor = None if last else f"{prefix}:{current_version}:{vec_sig}:p{index + 1}"
 
+    src_items = sections.get("source") if isinstance(sections.get("source"), list) else []
+    if int(source_count or 0) == 0:
+        event_source_status = "unbound"
+    elif status.get("source") in ("partial", "unavailable") or any(
+        isinstance(x, dict) and (x.get("unavailable") or x.get("status") == "unresolvable")
+        for x in src_items
+    ):
+        event_source_status = "unavailable"
+    else:
+        event_source_status = "bound"
+
     return {
         "memory_id": memory_id,
         "memory_version": current_version,
         "domain_version_vector": vector,
         "source_count": int(source_count or 0),
+        "event_source_status": event_source_status,
         "page_index": index,
         "total_pages": len(pages),
         "sections": page.get("sections") or {},

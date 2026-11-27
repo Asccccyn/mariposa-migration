@@ -1095,7 +1095,7 @@ def _plan_update(principal: Principal, a: dict) -> dict:
         _int_arg(a, "expected_version", 0, 0, 1 << 31), **{
             k: a[k] for k in
             ("title", "content", "state", "starts_at", "due_at", "date_start",
-             "date_end", "all_day", "weight") if k in a})
+             "date_end", "timezone", "all_day", "weight") if k in a})
 
 
 def _plan_list(principal: Principal, a: dict) -> dict:
@@ -1112,7 +1112,10 @@ def _plan_calendar(principal: Principal, a: dict) -> dict:
 
 
 def _plan_unlinked_buckets(principal: Principal, a: dict) -> dict:
-    return plans.unlinked_plan_buckets(limit=_int_arg(a, "limit", 50, 1, 200))
+    return plans.unlinked_plan_buckets(
+        limit=_int_arg(a, "limit", 50, 1, 200),
+        after=a.get("after"),
+    )
 
 
 def _plan_get(principal: Principal, a: dict) -> dict:
