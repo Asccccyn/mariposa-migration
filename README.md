@@ -1,6 +1,10 @@
 # mariposa
 
-当前源码分支为 `main`。太平洋时间 2026-11-23 04:04 验收，Mariposa 运行 `joint-20261123-522dc24ac57e`，源码 `522dc24`，正式库 v43。配套 estómago Host 和 Content 运行 `joint-20261123-e3f514b7f592`，聊天库 v90，内容库 v9。
+当前源码分支为 `main`。太平洋时间 2026-11-28 02:58 验收，Mariposa 运行 `joint-20261128-84e7ce4`，源码 `84e7ce4`（代码 `155a533` / 合同 `1ab6144`），正式库 v46（启动时自 v43 迁移）。配套 estómago Host 和 Content 运行 `joint-20261128-c98b8c74`（聊天库 v94），Superposition 运行 `f2d8130`/`19cdf63`。
+
+- 本批上线日历统一映射三仓升级（schema v44–v46、`origin_trigger`、`plan_versions.due_at` 唯一 DDL、`memory.bucket.read`/`plan.calendar`/`plan.unlinked_buckets`/`memory.diary.*`）。`estomago_builtin` 白名单由 56 项热更新至 62 项（旧值备份 `joint-20261128-84e7ce4/scripts/allowlist-backup-20261128-025535.json`）。两仓 115 项能力合同 SHA-256 逐字节一致（`343bf9b8...`）。生产 `/health`、首页与 JS/CSS（`index-DOGtvpkl.js` / `index-CmZiXt8F.css`）均为 200，Qwen3-Embedding-4B 预热就绪（`[semantic] qwen ready`，回填 `0e/0w`），记忆/计划/媒体计数（679/7/282）与切前备份 `~/Backups/joint-siren-calendar-20261128-021135` 一致。
+
+先前生产基线（太平洋时间 2026-11-23 04:04 验收），Mariposa 运行 `joint-20261123-522dc24ac57e`，源码 `522dc24`，正式库 v43。配套 estómago Host 和 Content 运行 `joint-20261123-e3f514b7f592`，聊天库 v90，内容库 v9。
 
 - Plan 保存由 Mariposa 同事务发号、建计划并关联记忆。两仓能力合同逐字一致。生产 `/health`、首页和 JS/CSS 均返回 200 并匹配发布包，Qwen 已就绪，回填 0 个事件、0 条原话。三个 Mariposa 数据库和两份 est 数据库的切换备份均通过校验，目录 `~/Backups/est-mariposa-joint-20261123-040443`。
 
