@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import re
 import secrets
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,13 +87,22 @@ def _drop_token(token: str, meta: dict | None = None) -> None:
 
     通过格式校验的 token 不含路径元字符，路径被约束在 staging 目录
     内；unlink 不跟随符号链接（删除链接本身，目标无害），目录则跳过。
+
+    文件删除尽力而为：OSError 不抛——作废 token 是主结果；finalize 在
+    COMMIT 之后才清理，清理失败不得把已提交的上传报成失败（2026-11-30
+    审计）。删不掉的暂存字节超 TTL 后由 sweep（下一次 prepare / 周期
+    回收）接管。
     """
     _staging.pop(token, None)
     if meta is None or not _TOKEN_RE.fullmatch(token):
         return
-    target = _staging_dir() / token
-    if target.is_symlink() or target.is_file():
-        target.unlink(missing_ok=True)
+    try:
+        target = _staging_dir() / token
+        if target.is_symlink() or target.is_file():
+            target.unlink(missing_ok=True)
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "media staging file left behind until the TTL sweep: %r", exc)
 
 
 def _sweep_staging_disk(min_age_seconds: float | None = None) -> None:
@@ -116,8 +127,30 @@ def sweep_staging_on_startup() -> None:
     都没有在途 owner，立即可回收（不等 600 秒 TTL——TTL 只保护**本进程**仍在
     记忆中的在途上传）。此前唯一消费者是下一次 upload_prepare：不再上传时
     放弃字节无人收口（复审 stage→SIGKILL→新进程孤立文件反例）。复用
-    _sweep_staging_disk 的可信清理（token 名校验/不跟随链接），不新增 timer。"""
+    _sweep_staging_disk 的可信清理（token 名校验/不跟随链接）；运行期的
+    空闲回收见 start_staging_sweep。"""
     _sweep_staging_disk(min_age_seconds=0)
+
+
+def start_staging_sweep():
+    """空闲期 TTL 回收：随应用生命周期启停的后台 sweep（lifespan 持有）。
+
+    prepare 顺手扫与启动回收只覆盖"有新上传 / 有重启"的时刻：finalize
+    已提交但暂存 unlink 失败留下的字节，既无后续 prepare 也无重启时会
+    超过 TTL 一直留着（2026-11-30 审计）。周期 = TTL/2，失主字节最晚在
+    过期后半个 TTL 内回收；mtime 门保证在途上传（token 未过期）不被误删。
+
+    返回 (stop, thread)：置位 stop 后线程在一个周期内退出。
+    """
+    stop = threading.Event()
+
+    def run():
+        while not stop.wait(max(1, _STAGING_TTL_S // 2)):
+            _sweep_staging_disk()
+
+    thread = threading.Thread(target=run, name="staging-sweep", daemon=True)
+    thread.start()
+    return stop, thread
 
 
 def stage_bytes(principal_id: str, token: str, data: bytes) -> dict:

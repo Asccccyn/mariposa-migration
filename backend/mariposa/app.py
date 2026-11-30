@@ -68,14 +68,20 @@ async def lifespan(app: FastAPI):
     # 完成（期间 dense 如实 skipped_cold，FTS/词法检索不受影响）。
     # 未配置 provider 时如实跳过，不静默回退其它模型。
     semantic_stop, semantic_thread = _start_semantic_warmup()
+    # 2026-11-30 审计：运行期空闲回收——已提交上传的暂存清理失败留下的字节
+    # 不再依赖"下一次 prepare / 下一次重启"，按 TTL 由媒体服务自己的后台
+    # sweep 收口（新增后台线程，随本生命周期启停）。
+    staging_stop, staging_thread = _media_service.start_staging_sweep()
     try:
         yield
     finally:
         semantic_stop.set()
+        staging_stop.set()
         # MLX cannot interrupt an in-progress local encode. Finish that batch
         # before teardown; do not start another batch during shutdown.
         import asyncio
         await asyncio.to_thread(semantic_thread.join)
+        await asyncio.to_thread(staging_thread.join)
 
 
 def _start_semantic_warmup():

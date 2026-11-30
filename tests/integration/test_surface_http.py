@@ -233,3 +233,35 @@ def test_atomic_hold_indexes_current_event_and_words_once(c, monkeypatch):
                 " WHERE w.memory_id=?", (receipt["memory_id"],)).fetchall()
             assert word["word_fingerprint"] == words_semantic._word_fingerprint(
                 word["text"], word["speaker"], word["source_ref"], receipt["version"])
+
+
+def test_prepare_request_purges_expired_surface_runs(c, policy_on):
+    """过期 surface 运行行由真实 prepare 请求有界清理（同 recall.start 的
+    接线；此前 surfacing.store.purge_expired 没有任何调用方，过期行只增不减）。"""
+    held = call(c, "jiaming", "memory.hold", {
+        "text": LONG_TEXT, "memory_date": "2026-07-09",
+        "date_confidence": "exact", "original_title": "7.9 记忆库",
+        "categories": ["sweet"], "creation_mode": "contemporaneous"})
+    assert held.status_code == 200, held.text
+    stale = []
+    for i in range(3):
+        args = _prepare_args()
+        args["operation_id"] = f"purge-stale-{i}"
+        p = call(c, "jiaming", "memory.surfacing.prepare", args)
+        assert p.status_code == 200, p.text
+        stale.append(p.json()["data"]["surface_run_id"])
+    assert all(stale), "真实 prepare 各建一条运行行"
+    # TTL 已过：过期时间落到过去
+    with db.recall_runtime() as conn:
+        conn.execute(
+            "UPDATE surface_runs SET expires_at='2000-01-01T00:00:00+00:00'"
+            f" WHERE surface_run_id IN ({','.join('?' * len(stale))})", stale)
+    args = _prepare_args()
+    args["operation_id"] = "purge-fresh"
+    fresh = call(c, "jiaming", "memory.surfacing.prepare", args)
+    assert fresh.status_code == 200, fresh.text
+    fresh_run = fresh.json()["data"]["surface_run_id"]
+    with db.recall_runtime() as conn:
+        ids = {r[0] for r in conn.execute(
+            "SELECT surface_run_id FROM surface_runs")}
+    assert ids == {fresh_run}, "过期运行行被请求路径清掉，未过期行保留"

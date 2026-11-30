@@ -165,6 +165,9 @@ def prepare(principal, a: dict) -> dict:
     operation_id = str(a["operation_id"])
     op_key = f"surface:prepare:{operation_id}"
     phash = store.payload_hash(a)
+    # 与 recall.service.start 同款懒清理：surface 运行库只存短期状态，过期行
+    # 在真实请求路径上有界回收（此前 purge_expired 没有任何调用方）。
+    store.purge_expired()
     replay = store.claim_operation(principal.principal_id, op_key, phash)
     if replay is not None:
         # 幂等重放只恢复原作业，不无声重跑付费 judge
