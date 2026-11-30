@@ -1,0 +1,226 @@
+"""双作者日记真实写链：临时 SQLite、能力分发、HTTP/MCP；无模型调用。"""
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Barrier
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mariposa import config, db
+from mariposa.capabilities import mcp_adapter, registry
+from mariposa.errors import MariposaError
+from mariposa.identity import service as identity
+from mariposa.memory import categories, diary, extras, service as memory
+from tests.conftest import TOKENS
+
+
+@pytest.fixture(autouse=True)
+def no_embedding_provider(monkeypatch):
+    monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "disabled")
+
+
+def call(actor, capability, arguments, key=None):
+    return registry.invoke(actor, capability, arguments, key)["data"]
+
+
+def create(actor, title="今天的日记", text="今天回忆过去", words=None, key=None):
+    return call(actor, "memory.diary.create", {
+        "original_title": title, "text": text,
+        **({"our_words": words} if words is not None else {}),
+    }, key)
+
+
+def reject(actor, capability, arguments, code, key=None):
+    with pytest.raises(MariposaError) as error:
+        call(actor, capability, arguments, key)
+    assert error.value.code == code
+
+
+def word(spec):
+    return {key: spec[key] for key in ("word_id", "speaker", "text") if key in spec}
+
+
+def pin(actor, entry, pinned=True, key=None):
+    return call(actor, "memory.diary.pin", {"memory_id": entry["memory_id"], "pinned": pinned}, key)
+
+
+def test_both_authors_write_without_raw_and_cross_day_edit_keeps_identity_and_order(actors, monkeypatch):
+    monkeypatch.setattr(memory, "_now", lambda: "2026-11-30T15:59:59+00:00")
+    owner = create(actors["qiaosheng"], words=[{"speaker": "jiaming", "text": "不用原文也能留下的话"}])
+    monkeypatch.setattr(memory, "_now", lambda: "2026-11-30T16:00:01+00:00")
+    char = create(actors["jiaming"], title="过了午夜")
+    assert owner["written_date"] == "2026-11-30"
+    assert char["written_date"] == "2026-12-01"
+    assert owner["our_words"][0]["source_ref"] is None
+    monkeypatch.setattr(extras, "_now", lambda: "2026-12-01T01:00:00+00:00")
+    edited = call(actors["jiaming"], "memory.diary.update", {
+        "memory_id": owner["memory_id"], "expected_version": owner["version"], "text": "char修订了这篇日记",
+    })
+    assert (edited["author"], edited["created_at"], edited["written_date"], edited["memory_date"]) == (
+        "qiaosheng", owner["created_at"], "2026-11-30", "2026-11-30")
+    assert edited["edited_by"] == "jiaming"
+    call(actors["qiaosheng"], "memory.diary.update", {
+        "memory_id": char["memory_id"], "expected_version": char["version"], "text": "宿主用户也能修订",
+    })
+    assert diary.get(char["memory_id"])["author"] == "jiaming"
+    first = call(actors["jiaming"], "memory.diary.list", {"limit": 1})
+    second = call(actors["jiaming"], "memory.diary.list", {"limit": 1, "cursor": first["next_cursor"]})
+    assert [first["items"][0]["memory_id"], second["items"][0]["memory_id"]] == [char["memory_id"], owner["memory_id"]]
+    with db.formal() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM memory_source_bindings").fetchone()[0] == 0
+        assert conn.execute("SELECT actor_principal FROM audit_events WHERE event_type='memory.updated' AND resource_id=?",
+                            (owner["memory_id"],)).fetchone()[0] == "jiaming"
+
+
+def test_public_and_generic_write_paths_cannot_forge_author_date_or_empty_diary(actors):
+    actor = actors["jiaming"]
+    for forged in ({"author": "qiaosheng"}, {"memory_date": "2026-01-01"}, {"written_date": "2026-01-01"}):
+        reject(actor, "memory.diary.create", {"original_title": "不可伪造", "text": "正文", **forged}, "SCHEMA_VIOLATION")
+    base = {"original_title": "通用入口的日记", "text": "正文", "categories": ["diary"], "creation_mode": "contemporaneous"}
+    for override in ({"creation_mode": "retrospective", "memory_date": "2026-01-01"}, {"memory_date": "2026-01-01"}, {"occurred_start": "2026-01-01T00:00:00Z"}):
+        reject(actor, "memory.hold", {**base, **override}, "DIARY_DATE_IMMUTABLE")
+    entry = create(actor)
+    update = {"memory_id": entry["memory_id"], "expected_version": entry["version"]}
+    reject(actor, "memory.diary.update", {**update, "author": "qiaosheng"}, "SCHEMA_VIOLATION")
+    reject(actor, "memory.diary.update", {**update, "memory_date": "2026-01-01"}, "SCHEMA_VIOLATION")
+    reject(actor, "memory.update", {**update, "memory_date": None}, "DIARY_DATE_IMMUTABLE")
+    reject(actor, "memory.update", {**update, "text": "  \n "}, "DIARY_TEXT_REQUIRED")
+    assert diary.get(entry["memory_id"])["version"] == entry["version"]
+
+
+def test_editing_words_reorders_removes_adds_and_rolls_back_foreign_word_ids(actors):
+    actor = actors["qiaosheng"]
+    entry = create(actor, words=[{"speaker": "qiaosheng", "text": "第一句"}, {"speaker": "jiaming", "text": "第二句"}])
+    first, second = map(word, entry["our_words"])
+    reordered = call(actors["jiaming"], "memory.diary.update", {
+        "memory_id": entry["memory_id"], "expected_version": entry["version"], "our_words": [second, first],
+    })
+    assert [w["word_id"] for w in reordered["our_words"]] == [second["word_id"], first["word_id"]]
+    replaced = call(actor, "memory.diary.update", {
+        "memory_id": entry["memory_id"], "expected_version": reordered["version"],
+        "our_words": [first, {"speaker": "jiaming", "text": "新的一句"}],
+    })
+    assert [(w["ordinal"], w["text"]) for w in replaced["our_words"]] == [(1, "第一句"), (2, "新的一句")]
+    other = create(actor, words=[{"speaker": "qiaosheng", "text": "另一篇的话"}])
+    reject(actor, "memory.diary.update", {
+        "memory_id": entry["memory_id"], "expected_version": replaced["version"],
+        "text": "这段正文不得半次写入", "our_words": [word(other["our_words"][0])],
+    }, "INVALID_ARGUMENT")
+    after = diary.get(entry["memory_id"])
+    assert (after["version"], after["text"], after["our_words"]) == (replaced["version"], replaced["text"], replaced["our_words"])
+
+
+def test_shared_pin_limits_are_by_author_and_char_can_use_all_ten_slots(actors):
+    owner_entries = [create(actors["qiaosheng"], title=f"宿主用户日记{i}") for i in range(6)]
+    char_entries = [create(actors["jiaming"], title=f"char日记{i}") for i in range(11)]
+    for entry in owner_entries[:5]:
+        pin(actors["jiaming"], entry)
+    reject(actors["jiaming"], "memory.diary.pin", {"memory_id": owner_entries[5]["memory_id"], "pinned": True}, "DIARY_OWNER_PIN_LIMIT")
+    for entry in char_entries[:5]:
+        pin(actors["qiaosheng"], entry)
+    assert pin(actors["jiaming"], owner_entries[0])["pin_summary"] == {"total": 10, "qiaosheng": 5, "limit": 10, "qiaosheng_limit": 5}
+    reject(actors["qiaosheng"], "memory.diary.pin", {"memory_id": char_entries[5]["memory_id"], "pinned": True}, "DIARY_PIN_LIMIT")
+    for entry in owner_entries[:5]:
+        pin(actors["jiaming"], entry, False)
+    for entry in char_entries[5:10]:
+        pin(actors["qiaosheng"], entry)
+    assert pin(actors["qiaosheng"], owner_entries[0], False)["pin_summary"]["total"] == 10
+    page = call(actors["jiaming"], "memory.diary.list", {"pinned": True})
+    assert len(page["items"]) == 10 and {e["author"] for e in page["items"]} == {"jiaming"}
+    assert page["pin_summary"]["qiaosheng"] == 0
+    reject(actors["jiaming"], "memory.diary.pin", {"memory_id": char_entries[10]["memory_id"], "pinned": True}, "DIARY_PIN_LIMIT")
+    assert len(call(actors["qiaosheng"], "memory.diary.list", {"limit": 200})["items"]) == 17
+
+
+def test_two_concurrent_pin_requests_cannot_both_take_the_tenth_slot(actors):
+    entries = [create(actors["jiaming"], title=f"并发名额{i}") for i in range(11)]
+    for entry in entries[:9]:
+        pin(actors["qiaosheng"], entry)
+    barrier = Barrier(2)
+
+    def compete(entry):
+        barrier.wait(timeout=5)
+        try:
+            pin(actors["qiaosheng"], entry)
+            return "pinned"
+        except MariposaError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = [future.result(timeout=10) for future in [executor.submit(compete, e) for e in entries[9:]]]
+    assert sorted(results) == ["DIARY_PIN_LIMIT", "pinned"]
+    assert call(actors["jiaming"], "memory.diary.list", {"pinned": True})["pin_summary"]["total"] == 10
+
+
+def test_delete_pending_approval_and_category_changes_cannot_remove_a_diary(actors):
+    entry = create(actors["jiaming"])
+    mid = entry["memory_id"]
+    reject(actors["jiaming"], "memory.deletion.direct", {"memory_id": mid}, "DIARY_DELETE_FORBIDDEN")
+    reject(actors["qiaosheng"], "memory.deletion.request", {"memory_id": mid, "reason": "不能删除日记", "operation_id": "diary-delete-request"}, "DIARY_DELETE_FORBIDDEN")
+    # Before this upgrade a diary could have a pending deletion request. The
+    # migration preserves that legitimate old state; approval must now fail.
+    with db.formal() as conn:
+        conn.execute("INSERT INTO deletion_requests(request_id,memory_id,human_reason,status,submitted_by,submitted_local_date,created_at)"
+                     " VALUES('old-diary-request',?, '升级前申请','pending','qiaosheng','2026-11-29','2026-11-29T00:00:00Z')", (mid,))
+    reject(actors["jiaming"], "memory.deletion.decide", {"request_id": "old-diary-request", "decision": "approve"}, "DIARY_DELETE_FORBIDDEN")
+    for capability, args in (
+        ("memory.categories.replace", {"memory_id": mid, "categories": ["daily"]}),
+        ("memory.update", {"memory_id": mid, "expected_version": entry["version"], "categories": ["daily"]}),
+    ):
+        reject(actors["jiaming"], capability, args, "DIARY_CATEGORY_IMMUTABLE")
+    ordinary = call(actors["jiaming"], "memory.hold", {"original_title": "普通旧记忆", "text": "正文", "categories": ["daily"], "creation_mode": "retrospective", "memory_date": "2026-01-01"})
+    reject(actors["jiaming"], "memory.categories.replace", {"memory_id": ordinary["memory_id"], "categories": ["diary"]}, "DIARY_CATEGORY_IMMUTABLE")
+    with db.formal() as conn:
+        with pytest.raises(MariposaError) as error:
+            categories.remove(conn, mid, "diary", "jiaming")
+        assert error.value.code == "DIARY_CATEGORY_IMMUTABLE"
+        assert conn.execute("SELECT status FROM deletion_requests WHERE request_id='old-diary-request'").fetchone()[0] == "pending"
+    assert diary.get(mid)["text"] == entry["text"]
+
+
+def test_idempotent_writes_store_only_pointers_and_reject_old_content_or_pin_replay(actors):
+    actor = actors["qiaosheng"]
+    initial = {"original_title": "幂等日记", "text": "独特旧日记正文", "our_words": [{"speaker": "jiaming", "text": "独特旧话语"}]}
+    entry = call(actor, "memory.diary.create", initial, "diary-create")
+    assert call(actor, "memory.diary.create", initial, "diary-create")["memory_id"] == entry["memory_id"]
+    update = {"memory_id": entry["memory_id"], "expected_version": 1, "text": "独特中间正文", "our_words": []}
+    edited = call(actor, "memory.diary.update", update, "diary-edit")
+    assert call(actor, "memory.diary.update", update, "diary-edit")["text"] == "独特中间正文"
+    call(actors["jiaming"], "memory.diary.update", {"memory_id": entry["memory_id"], "expected_version": edited["version"], "text": "当前正本"}, "other-edit")
+    reject(actor, "memory.diary.create", initial, "OPERATION_REPLAY_STALE", "diary-create")
+    reject(actor, "memory.diary.update", update, "OPERATION_REPLAY_STALE", "diary-edit")
+    pin(actor, entry, key="pin-then-cancel")
+    pin(actors["jiaming"], entry, False)
+    reject(actor, "memory.diary.pin", {"memory_id": entry["memory_id"], "pinned": True}, "OPERATION_REPLAY_STALE", "pin-then-cancel")
+    with db.formal() as conn:
+        receipts = [json.loads(row[0]) for row in conn.execute("SELECT result_ref FROM idempotency_records WHERE capability LIKE 'memory.diary.%' AND status='completed'")]
+    assert receipts and all(set(receipt) <= {"memory_id", "version", "pinned"} for receipt in receipts)
+
+
+def test_owner_host_capabilities_require_explicit_binding_even_on_replay_and_stay_off_mcp(actors):
+    owner_caps = {f"memory.diary.owner.{action}" for action in ("create", "update", "pin")}
+    public = {f"memory.diary.{action}" for action in ("list", "get", "create", "update", "pin")}
+    with db.formal() as conn:
+        conn.execute("UPDATE client_bindings SET entry_source='estomago_builtin',capabilities_allowlist=? WHERE binding_id='binding_jiaming'", (json.dumps(sorted(owner_caps | public)),))
+    host = identity.authenticate(TOKENS["jiaming"])
+    args = {"original_title": "用户从est写日记", "text": "我的正文"}
+    saved = call(host, "memory.diary.owner.create", args, "owner-host-op")
+    assert saved["author"] == "qiaosheng"
+    assert call(host, "memory.diary.owner.create", args, "owner-host-op")["author"] == "qiaosheng"
+    for untrusted in (actors["jiaming"], replace(host, capabilities_allowlist=None), replace(host, entry_source="claude_chat")):
+        reject(untrusted, "memory.diary.owner.create", args, "DIARY_OWNER_HOST_REQUIRED", "owner-host-op")
+    reject(replace(host, capabilities_allowlist=frozenset(public)), "memory.diary.owner.create", args, "FORBIDDEN")
+    names = {tool["name"] for tool in mcp_adapter._tools_for(host)}
+    assert {"mariposa_" + name.replace(".", "_") for name in public} <= names
+    assert not any("memory_diary_owner" in name for name in names)
+    from mariposa.app import app
+    with TestClient(app) as client:
+        for name in ("memory.diary.owner.create", "mariposa_memory_diary_owner_create"):
+            result = client.post("/mcp", headers={"Authorization": "Bearer " + TOKENS["jiaming"]}, json={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args},
+            })
+            assert result.json()["error"]["code"] == -32002
+    assert len(call(host, "memory.diary.list", {} )["items"]) == 1

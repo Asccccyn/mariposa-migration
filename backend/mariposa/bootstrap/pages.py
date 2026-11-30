@@ -15,6 +15,7 @@ from ..errors import Forbidden, SnapshotStale
 from ..identity_i import service as _i_svc
 from ..plans import service as plans
 from ..plans import service as _plans_svc  # noqa: F401
+from ..retrieval.eligibility import RECALLABLE_SQL, is_diary
 from .core import (BOOT_I_SECTION_CHARS, BOOT_MEMORY_DAYS,
                    BOOT_PLAN_SECTION_CHARS, BOOT_SECTION_LIMIT,
                    BOOT_UPCOMING_DAYS, _state_hash, _three_day_window, bound_packet)
@@ -28,7 +29,7 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
     if principal_id != "jiaming":
         raise Forbidden("bootstrap is for jiaming entries", principal=principal_id)
     if section not in ("memory_days", "plans", "i", "plan_content",
-                       "memory_item"):
+                       "memory_item", "diaries"):
         raise Forbidden(f"unknown section: {section}（v2 开窗无 raw 段）")
     # P1 复审（2026-10-02 接续）：校验 state_hash 与取页在同一读事务
     # ——此前校验连接先关、取页/Plan 各自重开连接，交错窗口内旧
@@ -103,11 +104,12 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                 before_date = _cur_str("memory_before_date")
                 last_id = _cur_str("memory_last_id", required=False) or ""
                 rows = conn.execute(
-                    "SELECT memory_id, memory_date FROM memories WHERE"
-                    " visibility='active' AND memory_date IN (?,?,?)"
-                    " AND (memory_date < ? OR (memory_date = ? AND"
-                    " memory_id > ?))"
-                    " ORDER BY memory_date DESC, memory_id LIMIT ?",
+                    "SELECT m.memory_id, m.memory_date FROM memories m WHERE"
+                    " m.visibility='active' AND m.memory_date IN (?,?,?)"
+                    f" AND {RECALLABLE_SQL}"
+                    " AND (m.memory_date < ? OR (m.memory_date = ? AND"
+                    " m.memory_id > ?))"
+                    " ORDER BY m.memory_date DESC, m.memory_id LIMIT ?",
                     tuple(three_days) + (before_date, before_date,
                                          last_id or "",
                                          BOOT_SECTION_LIMIT)).fetchall()
@@ -121,8 +123,9 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                     conn, rows,
                     profile=_snap_profile or "claude_chat")
                 total = conn.execute(
-                    "SELECT COUNT(*) AS c FROM memories WHERE"
-                    " visibility='active' AND memory_date IN (?,?,?)",
+                    "SELECT COUNT(*) AS c FROM memories m WHERE"
+                    " m.visibility='active' AND m.memory_date IN (?,?,?)"
+                    f" AND {RECALLABLE_SQL}",
                     tuple(three_days)).fetchone()["c"]
                 nxt = None
                 if overflow is not None or len(rows) >= BOOT_SECTION_LIMIT:
@@ -135,6 +138,15 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                         "instruction_authority": "none",
                         "items": items, "count": len(items),
                         "total_in_window": total, "next_cursor": nxt})
+
+            if section == "diaries":
+                if _snap_profile != "estomago":
+                    raise Forbidden("日记开窗段仅供 estomago profile", code="INVALID_ARGUMENT")
+                from . import diaries
+                return _bounded({"snapshot_id": snapshot_id, "section": "diaries",
+                                 "content_role": "bootstrap_memory_package",
+                                 "instruction_authority": "none",
+                                 **diaries.section(conn, _cur_int("diaries_offset"))})
 
             # plan_content：单条 Plan 正文分节续取（裁定 2026-10-04）
             if section == "plan_content":
@@ -168,6 +180,13 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
             # 与 plan_content 同构（码点分节、钉当前内容、无截断冒充）
             if section == "memory_item":
                 mid = _cur_str("memory_id")
+                if is_diary(conn, mid):
+                    selected = conn.execute(
+                        "SELECT m.visibility FROM memories m JOIN diary_pins p ON p.memory_id=m.memory_id"
+                        " WHERE m.memory_id=?", (mid,)).fetchone()
+                    if (_snap_profile != "estomago" or not selected
+                            or selected["visibility"] != "active"):
+                        raise Forbidden("只有已 pin 日记可从 estomago 开窗续读", code="DIARY_NOT_PINNED")
                 fld = _cur_str("field")
                 if fld not in ("event_text", "our_words", "mood_text"):
                     raise Forbidden(
@@ -219,7 +238,7 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                     "SELECT w.speaker, w.text, w.word_id, w.source_binding_version,"
                     " mm.current_version_no FROM memory_our_words w"
                     " JOIN memories mm ON mm.memory_id=w.memory_id"
-                    " WHERE w.memory_id=? AND mm.visibility='active' ORDER BY w.rowid",
+                    " WHERE w.memory_id=? AND mm.visibility='active' ORDER BY w.ordinal,w.word_id",
                     (mid,)).fetchall()
                 if ioff > len(rows):
                     raise Forbidden("cursor.item_offset 超出条目范围",

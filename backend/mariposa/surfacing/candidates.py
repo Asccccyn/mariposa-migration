@@ -15,6 +15,8 @@ import hashlib
 from .. import config
 from ..memory import service as mem_service
 from ..retrieval import candidate_service
+from ..retrieval.eligibility import RECALLABLE_SQL
+from ..errors import NotFound
 
 
 def candidate_key(candidate: dict) -> str:
@@ -82,6 +84,8 @@ def domain_version_vector(conn, memory_id: str) -> dict:
 def memory_current_state(conn, memory_id: str, *, include_words: bool | None = None) -> dict:
     """check/detail/validate 复核用：当前正文+日期（单日与区间）+版本向量。"""
     full = mem_service.get(conn, memory_id)
+    if "diary" in (full.get("categories") or []):
+        raise NotFound("diary is not recall material", memory_id=memory_id)
     state = {
         "memory_id": memory_id,
         "content_version": str(full.get("version") or ""),
@@ -148,11 +152,13 @@ def _entry_from_memory(conn, memory_id: str, hyp_id: str,
 
 def _min_year(conn) -> int | None:
     row = conn.execute(
-        "SELECT MIN(substr(memory_date,1,4)) AS y FROM memories"
-        " WHERE visibility='active' AND memory_date IS NOT NULL").fetchone()
+        "SELECT MIN(substr(m.memory_date,1,4)) AS y FROM memories m"
+        " WHERE m.visibility='active' AND m.memory_date IS NOT NULL"
+        f" AND {RECALLABLE_SQL}").fetchone()
     row2 = conn.execute(
-        "SELECT MIN(substr(occurred_start,1,4)) AS y FROM memories"
-        " WHERE visibility='active' AND occurred_start IS NOT NULL").fetchone()
+        "SELECT MIN(substr(m.occurred_start,1,4)) AS y FROM memories m"
+        " WHERE m.visibility='active' AND m.occurred_start IS NOT NULL"
+        f" AND {RECALLABLE_SQL}").fetchone()
     years = [int(r["y"]) for r in (row, row2)
              if r and r["y"] and str(r["y"]).isdigit()]
     return min(years) if years else None
@@ -169,10 +175,12 @@ def _iso(y: int, m: int, d: int) -> str | None:
 DATE_ARM_SQL = (
     "SELECT m.memory_id FROM memories m INDEXED BY idx_memories_date"
     " WHERE m.visibility='active' AND m.memory_date >= ? AND m.memory_date <= ?"
+    f" AND {RECALLABLE_SQL}"
     " AND m.memory_id > ? ORDER BY m.memory_id LIMIT ?")
 OCCURRED_ARM_SQL = (
     "SELECT m.memory_id FROM memories m"
     " WHERE m.visibility='active' AND m.occurred_start IS NOT NULL"
+    f" AND {RECALLABLE_SQL}"
     " AND substr(m.occurred_start,1,10) <= ?"
     " AND (m.occurred_end IS NULL OR substr(m.occurred_end,1,10) >= ?)"
     " AND m.memory_id > ? ORDER BY m.memory_id LIMIT ?")
@@ -274,6 +282,7 @@ def latest_person_events(conn, names: list[str], hyp_id: str, cap: int) -> dict:
     rows = conn.execute(
         "SELECT m.memory_id FROM memories m JOIN retrieval_documents rd USING(memory_id)"
         " WHERE m.visibility='active' AND m.date_confidence='exact'"
+        f" AND {RECALLABLE_SQL}"
         " AND m.memory_date IS NOT NULL AND rd.projection_kind='full'"
         f" AND ({clauses}) ORDER BY m.memory_date DESC, m.memory_id LIMIT ?",
         [*needles, cap + 1]).fetchall() if needles else []
@@ -521,7 +530,7 @@ def words_current_state(conn, word_id: str) -> dict | None:
         "SELECT w.word_id, w.text, w.speaker, w.source_ref,"
         " w.source_binding_version, w.memory_id, m.current_version_no"
         " FROM memory_our_words w LEFT JOIN memories m"
-        " ON m.memory_id=w.memory_id WHERE w.word_id=?",
+        f" ON m.memory_id=w.memory_id WHERE w.word_id=? AND {RECALLABLE_SQL}",
         (word_id,)).fetchone()
     if row is None:
         return None

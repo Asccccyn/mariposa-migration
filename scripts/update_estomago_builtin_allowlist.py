@@ -60,6 +60,8 @@ ALLOWLIST = [
     "plan.calendar", "plan.unlinked_buckets",
     "memory.bucket.read",
     "memory.diary.list", "memory.diary.get",
+    "memory.diary.create", "memory.diary.update", "memory.diary.pin",
+    "memory.diary.owner.create", "memory.diary.owner.update", "memory.diary.owner.pin",
     # —— 订正/关系面 ——
     "memory.relations.correct", "memory.relations.link", "memory.relations.list",
     "relations.corrections.list", "source.binding.correct",

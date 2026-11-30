@@ -30,6 +30,25 @@ def _payload_hash(arguments: dict) -> str:
 
 _IDEMPOTENCY_STALE_SECONDS = 60
 
+_DIARY_WRITES = frozenset(
+    f"memory.diary.{prefix}{action}"
+    for prefix in ("", "owner.") for action in ("create", "update", "pin"))
+
+
+def _diary_replay(capability: str, receipt: dict) -> dict:
+    """日记回执只留指针；重放读当前正本，不存也不复活旧正文。"""
+    from ..memory import diary
+    current = diary.get(receipt["memory_id"])
+    if capability.endswith(".pin"):
+        if current["pinned"] != receipt["pinned"]:
+            raise StaleOperation("日记 pin 已变化，请刷新后重试", memory_id=current["memory_id"])
+        return {"memory_id": current["memory_id"], "pinned": current["pinned"],
+                "pin_summary": current["pin_summary"]}
+    if current["version"] != receipt["version"]:
+        raise StaleOperation("日记已修改，旧保存回执不返回旧正文",
+                             memory_id=current["memory_id"], current_version=current["version"])
+    return current
+
 
 def _transport_key(key: str) -> str:
     """RA-004（2026-10-02 复审 P1）：transport 幂等键统一无歧义编码。
@@ -97,6 +116,8 @@ def _idempotent_invoke(principal: Principal, cap: Capability, arguments: dict,
     if not _claim_idempotency(principal.principal_id, cap.name, tkey, ph):
         replay = _await_completion(principal, cap, tkey, ph, arguments)
         if replay is not None:
+            if cap.name in _DIARY_WRITES:
+                replay = _diary_replay(cap.name, replay)
             return {"ok": True, "data": replay, "idempotent_replay": True}
 
     try:
@@ -119,6 +140,8 @@ def _idempotent_invoke(principal: Principal, cap: Capability, arguments: dict,
                 conn.execute("ROLLBACK")
                 raise
         raise
+    saved_result = ({k: result[k] for k in ("memory_id", "version", "pinned") if k in result}
+                    if cap.name in _DIARY_WRITES else result)
     with db.formal() as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -126,7 +149,7 @@ def _idempotent_invoke(principal: Principal, cap: Capability, arguments: dict,
                 "UPDATE idempotency_records SET status='completed', result_ref=?"
                 " WHERE principal_id=? AND capability=? AND idempotency_key=?"
                 " AND status='running'",
-                (json.dumps(result, ensure_ascii=False), principal.principal_id,
+                (json.dumps(saved_result, ensure_ascii=False), principal.principal_id,
                  cap.name, tkey))
             conn.execute("COMMIT")
         except Exception:

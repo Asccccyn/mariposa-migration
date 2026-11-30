@@ -26,7 +26,9 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
                 memory_date=_UNSET, date_confidence=_UNSET,
                 original_title=_UNSET, categories=_UNSET,
                 our_words_add: list[dict] | None = None,
-                our_words_revise: list[dict] | None = None) -> dict:
+                our_words_revise: list[dict] | None = None, *,
+                diary_only: bool = False, diary_words=_UNSET,
+                audit_context: dict | None = None) -> dict:
     """一次编辑在同一版本校验和事务内更新正文、日期、标题、分类与
     我们的话。
 
@@ -48,6 +50,15 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
                              (memory_id,)).fetchone()
             if m is None:
                 raise NotFound("memory not found", memory_id=memory_id)
+            from . import diary
+            is_diary = diary.is_diary(conn, memory_id)
+            if diary_only:
+                diary.require_diary(conn, memory_id)
+            if is_diary:
+                if memory_date is not _UNSET or date_confidence is not _UNSET:
+                    raise Forbidden("日记写入日期不可修改", code="DIARY_DATE_IMMUTABLE")
+                if text is not None and not text.strip():
+                    raise Forbidden("日记正文不可清空", code="DIARY_TEXT_REQUIRED")
             if m["current_version_no"] != expected_version:
                 raise VersionConflict("memory version moved",
                                       expected=expected_version,
@@ -109,6 +120,9 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
                  now, memory_id))
             word_ids = _apply_word_ops(conn, ow_mod, principal_id, memory_id,
                                        our_words_add, our_words_revise, now)
+            if diary_words is not _UNSET:
+                diary.require_diary(conn, memory_id)
+                diary.replace_words(conn, memory_id, diary_words, principal_id, now)
             from ..retrieval import field_projection as _fp
             _fp.build_for_memory(conn, memory_id)
             memory.rebuild_full_projection(conn, memory_id)
@@ -122,18 +136,24 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
                                   "categories_changed": categories is not _UNSET,
                                   "words_added": len(our_words_add or []),
                                   "words_revised": len(our_words_revise or []),
-                                  "in_place": True})
+                                  "in_place": True,
+                                  "diary_words_replaced": diary_words is not _UNSET,
+                                  **(audit_context or {})})
+            diary_result = diary.get_in_tx(conn, memory_id) if diary_only else None
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")
             raise
     # SOL_R31/D3（M06）：提交后增量索引接线（事务外、幂等有界；失败
     # 不回滚写入，缺失向量由 pending 哨兵如实暴露待回填）
-    try:
-        from ..retrieval import semantic as _semantic
-        _semantic.after_write()
-    except Exception:
-        pass
+    if not is_diary:
+        try:
+            from ..retrieval import semantic as _semantic
+            _semantic.after_write()
+        except Exception:
+            pass
+    if diary_result is not None:
+        return diary_result
     return {"memory_id": memory_id, "version": new_version,
             "word_ids": word_ids}
 

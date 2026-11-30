@@ -13,6 +13,7 @@ import hashlib
 from datetime import datetime, timezone
 
 from .. import config
+from . import eligibility
 
 
 def _is_cjk(ch: str) -> bool:
@@ -85,6 +86,9 @@ def upsert(
     matched_fields（event_text / summary_body / forget_tags /
     legacy_projection），不必也不允许回读 memory_versions。
     """
+    if eligibility.is_diary(conn, memory_id):
+        eligibility.remove_indexes(conn, memory_id)
+        return
     now = datetime.now(timezone.utc).isoformat()
     conn.execute("DELETE FROM search_fts WHERE memory_id=?", (memory_id,))
     conn.execute("DELETE FROM retrieval_documents WHERE memory_id=?", (memory_id,))

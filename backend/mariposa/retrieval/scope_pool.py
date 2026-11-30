@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .. import config
 from ..errors import Forbidden
+from .eligibility import RECALLABLE_SQL
 
 def fetch_all(conn, where: list[str], params: list,
                     batch: int = 500) -> tuple[list[str], bool]:
@@ -48,7 +49,7 @@ def fetch_all(conn, where: list[str], params: list,
 
 def _pool_where(filters: dict) -> tuple[list[str], list]:
     """结构化筛选 → (where 片段, 参数)。跨维度 AND；同维度默认 any（D04）。"""
-    where = ["m.visibility='active'"]
+    where = ["m.visibility='active'", RECALLABLE_SQL]
     params: list = []
 
     cats = [c for c in (filters.get("categories") or []) if c]

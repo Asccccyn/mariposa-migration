@@ -7,6 +7,7 @@ import {
   type Bucket, type Word, type OpenedBucket, type ViewReceipt,
 } from './api'
 import DeletionRequests from './DeletionRequests'
+import DiaryNotebook, { DiaryDetail } from './DiaryNotebook'
 import SourceEvidence, { type EvidenceTarget, type SourceSelection } from './SourceEvidence'
 
 /* ==================================================================
@@ -324,6 +325,10 @@ export default function App() {
     setOpenId(id)
     setLastId(id)
     setReceipt(null); setDetailError(''); setDetailLoading(true)
+    if (byId(id)?.categories?.includes('diary')) {
+      setDetailLoading(false)
+      return
+    }
     try {
       const opened = await api<OpenedBucket>('memory.open', { memory_id: id })
       const fresh = await loadBucket(id, opened)
@@ -388,7 +393,7 @@ export default function App() {
       <main className="max-w-5xl mx-auto px-3 sm:px-4 pt-3 pb-36">
         {refreshError && <p role="alert" className="text-sm text-[#c0392b]">刷新失败：{refreshError} <button onClick={refreshBuckets} className="underline">重试</button></p>}
         {tab === 'home' ? (
-          <>
+          category === 'diary' ? <DiaryNotebook onChanged={refreshBuckets} /> : <>
             {category === 'plan' && (
               <PlansBlock />
             )}
@@ -440,7 +445,7 @@ export default function App() {
         {detailLoading && <p className="px-5 py-2 text-xs text-[#a8862c]" role="status">正在读取当前版本…</p>}
         {detailError && <p className="px-5 py-2 text-xs text-[#c0392b]" role="alert">{detailError} <button onClick={() => openId && openBucket(openId)} className="underline">重试</button></p>}
         {current && (
-          <BucketDetail
+          current.categories?.includes('diary') ? <DiaryDetail key={current.memory_id} memoryId={current.memory_id} onChanged={refreshBuckets} onClose={closeBucket} /> : <BucketDetail
             key={current.memory_id}
             b={current}
             receipt={receipt}
@@ -1114,7 +1119,7 @@ function BucketDetail({ b, receipt, opening, onReopen, moods, onClose, onSaved, 
             <>
               <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={30} className={`${field} serif text-xl font-bold text-[#1f3a68]`} />
               <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-                <MultiSelect value={cats.map((c) => CAT_LABELS[c] || c)} options={CATEGORIES.map((c) => c.label)} editing onChange={(labels) => setCats(normalizeCats(labels.map((l) => CATEGORIES.find((c) => c.label === l)?.key || l)))} tone="blue" />
+                <MultiSelect value={cats.map((c) => CAT_LABELS[c] || c)} options={CATEGORIES.filter(c => c.key !== 'diary').map((c) => c.label)} editing onChange={(labels) => setCats(normalizeCats(labels.map((l) => CATEGORIES.find((c) => c.label === l)?.key || l)))} tone="blue" />
                 <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="bg-transparent border-0 border-b border-dashed border-[#d9b44a]/70 px-0.5 py-0.5 text-sm text-[#7a5d14] tabular-nums outline-none focus:border-solid" />
               </div>
             </>
@@ -1879,7 +1884,7 @@ function SearchPage({ q, setQ, buckets, byId, onOpen, lastId, moods, onLoaded }:
         </Row>
         <Row label="分类" toggleEl={q.cats.length > 1 && <ModeToggle mode={q.catMode} onChange={(m) => setQ({ ...q, catMode: m })} />}>
           <div className="flex gap-0.5 w-max pr-4">
-            {CATEGORIES.map((c) => (
+            {CATEGORIES.filter(c => c.key !== 'diary').map((c) => (
               <button key={c.key} onClick={() => setQ({ ...q, cats: toggle(q.cats, c.key) })} className={chip(q.cats.includes(c.key), 'blue')}>{c.label}</button>
             ))}
           </div>
@@ -1893,7 +1898,7 @@ function SearchPage({ q, setQ, buckets, byId, onOpen, lastId, moods, onLoaded }:
         </Row>
         <p className="text-[10.5px] text-[#b5ad98] leading-relaxed mt-2">
           关键词走真实检索引擎（标题/事件/话语按桶所处阶段可见；心情文字永不参与）；
-          分类/心情多选 any/all、不同维度取交集——与后端口径一致
+          分类/心情多选 any/all、不同维度取交集。日记不参与召回，请到首页的日记本浏览。
         </p>
       </div>
 

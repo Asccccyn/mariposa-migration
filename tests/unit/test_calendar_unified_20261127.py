@@ -49,8 +49,7 @@ def test_t01_memory_calendar_dates_exclusions_and_unlinked_plan_buckets(actors):
         "original_title": "11月20日日记",
         "text": "写给自己的日记",
         "categories": ["diary"],
-        "creation_mode": "retrospective",
-        "memory_date": "2026-11-20",
+        "creation_mode": "contemporaneous",
     }, None)
 
     # 3. 含 plan 分类的混合桶（daily + plan）以计划归属优先，不按 memory_date 生成普通记忆卡
@@ -451,14 +450,12 @@ def test_t11_diary_author_preserved_across_in_place_updates(actors):
         "text": "第一版正文",
         "categories": ["diary"],
         "creation_mode": "contemporaneous",
-        "memory_date": "2026-11-20",
     }, None)["data"]
     d_qs = registry.invoke(p_qs, "memory.hold", {
         "original_title": "宿主用户的日记",
         "text": "我的日记正文",
         "categories": ["diary"],
         "creation_mode": "contemporaneous",
-        "memory_date": "2026-11-20",
     }, None)["data"]
 
     with db.formal() as conn:
@@ -496,8 +493,8 @@ def test_t11_diary_author_preserved_across_in_place_updates(actors):
     assert [it["memory_id"] for it in unk_list["items"]] == [d_qs["memory_id"]]
 
 
-def test_audit_p0_2_mcp_surface_blocks_user_bucket_calendar_diary(actors):
-    """独立复审 P0-2：用户专用的完整桶、日历、日记能力禁止出现在模型 MCP 发现与执行面。"""
+def test_audit_p0_2_mcp_surface_blocks_user_bucket_calendar_and_owner_diary(actors):
+    """用户页能力继续关闭；11-30双方日记直接阅读开放，宿主代用户写面关闭。"""
     from mariposa.capabilities import mcp_adapter
 
     for pid in ("jiaming", "qiaosheng"):
@@ -508,8 +505,9 @@ def test_audit_p0_2_mcp_surface_blocks_user_bucket_calendar_diary(actors):
             "mariposa_memory_calendar",
             "mariposa_plan_calendar",
             "mariposa_plan_unlinked_buckets",
-            "mariposa_memory_diary_list",
-            "mariposa_memory_diary_get",
+            "mariposa_memory_diary_owner_create",
+            "mariposa_memory_diary_owner_update",
+            "mariposa_memory_diary_owner_pin",
         ):
             assert blocked not in names, f"MCP tools/list 不得暴露 {blocked}"
             canonical = mcp_adapter._canonical_name(blocked)

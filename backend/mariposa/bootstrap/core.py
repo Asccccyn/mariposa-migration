@@ -44,7 +44,7 @@ _ENTRY_ALLOWED = {
 }
 
 
-BOOT_RULES_VERSION = "boot_rules_v2.4"
+BOOT_RULES_VERSION = "boot_rules_v2.5_diaries"
 
 #: RRA-006：memory_days 段单页字节预算（UTF-8；给 plans/i 等
 #: 其余段与信封骨架留约 12KB——整包 ≤24576）
@@ -68,9 +68,9 @@ def bound_packet(packet: dict, *, section: str | None = None,
     """
     from ..errors import Forbidden
     cursor = cursor or {}
-    sections = ("plans", "memory_days") if section is None else (section,)
+    sections = ("plans", "memory_days", "diaries") if section is None else (section,)
     for name in sections:
-        if name not in ("plans", "memory_days"):
+        if name not in ("plans", "memory_days", "diaries"):
             continue
         part = packet.get(name, {}) if section is None else packet
         items = part.get("items")
@@ -81,6 +81,8 @@ def bound_packet(packet: dict, *, section: str | None = None,
             items.pop()
             if name == "plans":
                 part["next_cursor"] = {"plans_offset": int(cursor.get("plans_offset") or 0) + len(items)}
+            elif name == "diaries":
+                part["next_cursor"] = {"diaries_offset": int(cursor.get("diaries_offset") or 0) + len(items)}
             else:
                 last = items[-1] if items else None
                 part["next_cursor"] = {
@@ -156,6 +158,26 @@ def _state_hash(conn) -> str:
     parts.append(f"mood_rows:{mood_content}")
     parts.append(f"mood_tags:{tags}")
     parts.append(f"categories:{cats}")
+    # Pin is selection metadata and deliberately does not change updated_at.
+    # Hash the exact diary selection/version and quotes, including in-place
+    # quote edits which COUNT/MAX(created_at) cannot observe.
+    import json
+    from ..memory.diary import PIN_LIMIT, OWNER_PIN_LIMIT
+    diary_state = hashlib.sha256()
+    for row in conn.execute(
+            "SELECT m.memory_id,p.pinned_at,p.pinned_by,m.visibility,m.current_version_no,v.authored_by"
+            " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id"
+            " AND v.version_no=m.current_version_no"
+            " LEFT JOIN diary_pins p ON p.memory_id=m.memory_id"
+            " WHERE EXISTS (SELECT 1 FROM memory_categories c WHERE c.memory_id=m.memory_id AND c.category='diary')"
+            " ORDER BY m.memory_id"):
+        diary_state.update(json.dumps(dict(row), ensure_ascii=False, sort_keys=True).encode())
+    for row in conn.execute(
+            "SELECT w.memory_id,w.word_id,w.ordinal,w.speaker,w.text,w.source_ref,w.source_binding_version"
+            " FROM memory_our_words w WHERE EXISTS (SELECT 1 FROM memory_categories c"
+            " WHERE c.memory_id=w.memory_id AND c.category='diary') ORDER BY w.memory_id,w.ordinal,w.word_id"):
+        diary_state.update(json.dumps(dict(row), ensure_ascii=False, sort_keys=True).encode())
+    parts.append(f"diaries:{PIN_LIMIT}:{OWNER_PIN_LIMIT}:{diary_state.hexdigest()}")
     return hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()
 
 
@@ -243,7 +265,7 @@ def _section_words(rows, start_item: int = 0, start_char: int = 0):
     return groups, ranges, None, 0
 
 
-def _pack_memory_rows(conn, rows, profile: str = "claude_chat"):
+def _pack_memory_rows(conn, rows, profile: str = "claude_chat", *, item_builder=None):
     """RRA-006（回访 2026-10-09）：memory_days 页按**实际序列化字节**
     装桶——bootstrap.get 首页与 bootstrap.next 续页同一口径（此前续页
     按条数装页无预算，5 桶 31250B 击穿 24576）；装不下的桶顺延下页
@@ -253,7 +275,8 @@ def _pack_memory_rows(conn, rows, profile: str = "claude_chat"):
     served = 0
     overflow = None
     for r in rows:
-        it = _memory_slim(conn, r["memory_id"], profile=profile)
+        it = (item_builder(conn, r["memory_id"]) if item_builder else
+              _memory_slim(conn, r["memory_id"], profile=profile))
         b = len(_json.dumps(it, ensure_ascii=False).encode("utf-8"))
         if items and served + b > _MEMORY_DAY_PAGE_BUDGET_BYTES:
             overflow = r
@@ -320,7 +343,7 @@ def _memory_slim(conn, memory_id: str,
             "SELECT w.speaker, w.text, w.word_id, w.source_binding_version,"
             " mm.current_version_no FROM memory_our_words w"
             " JOIN memories mm ON mm.memory_id=w.memory_id"
-            " WHERE w.memory_id=? AND mm.visibility='active' ORDER BY w.rowid",
+            " WHERE w.memory_id=? AND mm.visibility='active' ORDER BY w.ordinal,w.word_id",
             (memory_id,)).fetchall()
         if _words:
             # RRA-006（三次回访 A+B 批）：话语按**分组形状**分节——

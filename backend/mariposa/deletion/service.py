@@ -88,6 +88,8 @@ def blocking_relations(conn, memory_id: str) -> dict[str, int]:
 
 
 def _gate_or_raise(conn, memory_id: str) -> None:
+    from ..memory.diary import deny_delete
+    deny_delete(conn, memory_id)
     refs = blocking_relations(conn, memory_id)
     if refs:
         raise DeleteBlocked(
@@ -197,6 +199,8 @@ def deletion_request(principal_id: str, memory_id: str, reason: str,
                     "SELECT 1 FROM memories WHERE memory_id=?",
                     (memory_id,)).fetchone():
                 raise NotFound("memory not found", memory_id=memory_id)
+            from ..memory.diary import deny_delete
+            deny_delete(conn, memory_id)
             pending = conn.execute(
                 "SELECT request_id FROM deletion_requests"
                 " WHERE memory_id=? AND status='pending'",

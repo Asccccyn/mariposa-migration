@@ -23,13 +23,15 @@ from ..errors import Forbidden, SnapshotStale
 from ..memory import categories as cats_mod
 from ..memory import service as memory
 from ..plans import service as plans
+from ..retrieval.eligibility import RECALLABLE_SQL
 
 def _memory_section(conn, three_days: list[str],
                     profile: str = "claude_chat") -> dict:
     """三天桶段：标题+心情标签+心情文字+分类；不默认展开事件正文。"""
     mem_rows = conn.execute(
-        "SELECT memory_id, memory_date FROM memories WHERE visibility='active'"
-        " AND memory_date IN (?,?,?) ORDER BY memory_date DESC, memory_id"
+        "SELECT m.memory_id, m.memory_date FROM memories m WHERE m.visibility='active'"
+        f" AND {RECALLABLE_SQL}"
+        " AND m.memory_date IN (?,?,?) ORDER BY m.memory_date DESC, m.memory_id"
         " LIMIT ?", tuple(three_days) + (BOOT_SECTION_LIMIT,)).fetchall()
     # RRA-006（回访 2026-10-09）：装页与续页共用 _pack_memory_rows（实际
     # 序列化字节预算）；首页游标取**最后已服务行**——此前取溢出行
@@ -37,8 +39,9 @@ def _memory_section(conn, three_days: list[str],
     #（7 桶场景第 2 桶漏交付）
     items, overflow = _pack_memory_rows(conn, mem_rows, profile=profile)
     total = conn.execute(
-        "SELECT COUNT(*) AS c FROM memories WHERE visibility='active'"
-        " AND memory_date IN (?,?,?)", tuple(three_days)).fetchone()["c"]
+        "SELECT COUNT(*) AS c FROM memories m WHERE m.visibility='active'"
+        f" AND {RECALLABLE_SQL}"
+        " AND m.memory_date IN (?,?,?)", tuple(three_days)).fetchone()["c"]
     if overflow is not None or total > len(items):
         last = mem_rows[len(items) - 1]
         next_cursor = {"memory_before_date": last["memory_date"],
@@ -109,6 +112,8 @@ def get(principal_id: str, entry_source: str, profile: str,
             tz = ZoneInfo(config.RELATIONSHIP_TIMEZONE)
             today, three_days = _three_day_window(tz)
             md = _memory_section(conn, three_days, profile=profile)
+            from . import diaries
+            diary_page = diaries.section(conn) if profile == "estomago" else None
             # RA-006（2026-10-02 复审 P2）：I/Plan 与 state hash
             # 同一读事务装配——此前 COMMIT 在这些读取之前，包内容与其
             # 指纹可来自不同快照（审计反例 bootstrap_mixed_snapshot）
@@ -203,6 +208,9 @@ def get(principal_id: str, entry_source: str, profile: str,
                      "note": "取原文用 source.message.get / source.search 显式查询"},
     }
 
+    if diary_page is not None:
+        result["diaries"] = diary_page
+
     # Include diagnostics in the measured envelope, then refresh the smaller
     # estimate after deferring items to their existing continuation routes.
     _estimate_budget(result)
@@ -230,6 +238,9 @@ def _estimate_budget(result: dict) -> None:
     chars += len((result.get("i") or {}).get("content") or "")
     for p in result.get("plans", {}).get("items", []):
         chars += len(p.get("title") or "") + len(p.get("content") or "")
+    for item in result.get("diaries", {}).get("items", []):
+        chars += len(item.get("original_title") or "") + len(item.get("event_text") or "")
+        chars += sum(len(text) for group in item.get("our_words", []) for text in group.get("texts", []))
     est = int(chars / 1.5)
     result["estimated_tokens"] = est
     if est > BOOT_SOFT_TOKEN_BUDGET:

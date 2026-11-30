@@ -1,7 +1,7 @@
 # Mariposa 记忆运行时·当前语义（CURRENT）
 
 **性质：仓库内唯一现行语义正本入口（v1.7 §0：不保留多套并列有效语义）**
-生效：2026-10-04｜现行修订：2026-11-04（共享合同、正文证据与主动召回详情）｜已部署基线：`db3669f`（领域规则源 `c52739d`）｜初始裁定批：`f734a81`（2026-10-04 历史基线）｜
+生效：2026-10-04｜现行修订：2026-11-30（双作者日记、真实写入日、不可删除与开窗 pin）｜生产基线以 README 的实际发布记录为准｜初始裁定批：`f734a81`（2026-10-04 历史基线）｜
 历史版本（v1.3/v1.4/v2.0.1 及一切旧报告）只作代码定位与证据，
 **凡与本文件及"域→现行正本清单"所列文件冲突的旧句一律作废**。
 2026-10-08 修订直接改写 §1/§4/§7/§11 相关条款并新增 §4.1；修订所涉新结构（recall_judge_policy 政策表、结果集快照、memory.recall.page、codex_sdk provider）由本轮施工落地，落地前不得宣称已实现。
@@ -33,6 +33,14 @@
 - `memory.relations.trace` 仅遍历 continuation_of 前后链，公开深度默认 5、整数 1–10，越界拒绝。`plan.get(include_links=true)` 返回真实链接定位信息；I 修订关系仍从 `i.item.history` 读取，纠错与读取共用既有业务服务。
 - 合同和交付链证据：`tests/unit/test_memory_delivery_20261104.py`、`tests/unit/test_shared_tool_contract_20261104.py` 及 E 的跨仓临时 HTTP / frozen schema / ModelToolBridge / toModel 验收。详细执行日志和 A01–A23 索引见 E `docs/reports/MEMORY_AUTONOMOUS_TOOLS_20261104.md`，不以历史全库测试数替代本轮证据。
 
+### 0.2 2026-11-30 双作者日记
+
+现行详细规则与跨仓落点见 [双作者日记与开窗 pin](DIARY_DUAL_AUTHOR_20261130.md)。
+双方都能写、编辑与互相 pin，正本继续在 Mari。作者及上海写入日不可伪造/回填，
+日记不可删除；可附我们的话，无需绑定原文。日记和其话语全部退出召回，直接翻阅可用。
+est 开窗仅带已 pin 的日记，共 10 篇，其中宿主用户最多 5 篇，char没有额外个人上限。
+此名额不限制两人的日记总篇数。迁移 47 新增专用 diary_pins，不复活已退役的通用 pin。
+
 ## 1. 一句话
 
 不遗忘、不压缩、不生成摘要；记忆按分类配置的整数周期在 WIDE→MID→CORE
@@ -58,7 +66,7 @@
 
 ## 3. 阶段策略（`recall/phase_policy.py`，每次查询现算、永不持久化）
 
-- 分类必填，名称及隔离规则以 `memory/categories.py` 为源；普通分类允许并列多选，diary 与 reloplay 各自单分类隔离。阶段参数以 `recall/phase_policy.py` 的 `BASE_DAYS` / `PERMANENT_CATEGORIES` 为准；diary 是现行合法永久类别，plan 由计划状态自管。多选取最大 H、不累加；k=100（改 k 需两位主体同意）。
+- 分类必填，名称及隔离规则以 `memory/categories.py` 为源；普通分类允许并列多选，diary 与 reloplay 各自单分类隔离。阶段参数以 `recall/phase_policy.py` 的 `BASE_DAYS` / `PERMANENT_CATEGORIES` 为准；diary 永久保留，但自 2026-11-30 完全退出召回候选池，不因永久阶段而可召回；plan 由计划状态自管。多选取最大 H、不累加；k=100（改 k 需两位主体同意）。
 - 分支顺序：作者 keep > 永久类别 > plan（未终态 WIDE / done|cancelled
   即时 CORE）> 整数年龄（basis = max(首次 hold 上海日, 最近有效明开
   上海日)；D<H→WIDE，H≤D<2H→MID，D≥2H→CORE）。

@@ -149,12 +149,10 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
 
 def diary_list(author: str | None = None, limit: int = 50,
                cursor_date: str | None = None,
-               cursor_id: str | None = None) -> dict:
-    """独立日记本按作者读取既有 diary 桶（§8.1-8.5）。
-
-    作者读当前版本行（current_version_no）上保持不变的 authored_by，
-    禁止假设 version_no=1 仍存在；创建时间取 memories.created_at/held_at。
-    """
+               cursor_id: str | None = None,
+               pinned: bool | None = None) -> dict:
+    """日记按实际写入时间倒序；编辑不换日、不改作者、不打乱分页。"""
+    from . import diary
     if author is not None and author not in ("jiaming", "qiaosheng", "unknown"):
         raise Forbidden("author 必须是 jiaming / qiaosheng / unknown",
                         code="INVALID_ARGUMENT")
@@ -163,6 +161,9 @@ def diary_list(author: str | None = None, limit: int = 50,
         "EXISTS (SELECT 1 FROM memory_categories mc WHERE mc.memory_id=m.memory_id AND mc.category='diary')",
     ]
     params: list = []
+    if pinned is not None:
+        where.append(("" if pinned else "NOT ") +
+                     "EXISTS (SELECT 1 FROM diary_pins p WHERE p.memory_id=m.memory_id)")
     if author in ("jiaming", "qiaosheng"):
         where.append("v.authored_by=?")
         params.append(author)
@@ -171,22 +172,26 @@ def diary_list(author: str | None = None, limit: int = 50,
     if cursor_date is not None and cursor_id is None:
         raise Forbidden("游标不完整：有 memory_date 无 memory_id", code="INVALID_ARGUMENT")
     if cursor_id is not None:
-        if cursor_date is None:
-            where.append("(m.memory_date IS NULL AND m.memory_id < ?)")
-            params.append(cursor_id)
-        else:
-            where.append("(m.memory_date < ? OR (m.memory_date = ? AND m.memory_id < ?) OR m.memory_date IS NULL)")
-            params.extend([cursor_date, cursor_date, cursor_id])
+        # 保持既有游标外形；以不可改、不可删的日记 ID 解析真实创建时间。
+        with db.formal() as conn:
+            anchor = conn.execute("SELECT created_at FROM memories WHERE memory_id=?",
+                                  (cursor_id,)).fetchone()
+        if anchor is None:
+            raise Forbidden("日记分页游标不存在", code="INVALID_ARGUMENT")
+        where.append("(m.created_at < ? OR (m.created_at = ? AND m.memory_id < ?))")
+        params.extend([anchor["created_at"], anchor["created_at"], cursor_id])
     q = (
         "SELECT m.memory_id, m.memory_date, m.created_at, m.held_at, m.updated_at,"
-        " m.current_version_no, v.original_title, v.authored_by, v.event_text, v.hold_text"
+        " m.current_version_no, v.original_title, v.authored_by, v.event_text, v.hold_text,"
+        " EXISTS (SELECT 1 FROM diary_pins p WHERE p.memory_id=m.memory_id) AS pinned"
         " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id"
         " AND v.version_no=m.current_version_no"
         " WHERE " + " AND ".join(where) +
-        " ORDER BY m.memory_date DESC, m.memory_id DESC LIMIT ?"
+        " ORDER BY m.created_at DESC, m.memory_id DESC LIMIT ?"
     )
     with db.formal() as conn:
         rows = conn.execute(q, (*params, limit + 1)).fetchall()
+        pins = diary.pin_summary(conn)
     has_more = len(rows) > limit
     items = []
     for r in rows[:limit]:
@@ -199,6 +204,8 @@ def diary_list(author: str | None = None, limit: int = 50,
             "original_title": r["original_title"] or (body[:12] or "(无标题)"),
             "memory_date": r["memory_date"],
             "created_at": r["created_at"],
+            "written_date": diary.written_date(r["created_at"]),
+            "pinned": bool(r["pinned"]),
             "held_at": r["held_at"],
             "updated_at": r["updated_at"],
             "author": known_author,
@@ -210,19 +217,13 @@ def diary_list(author: str | None = None, limit: int = 50,
         last = items[-1]
         next_cursor = {"memory_date": last["memory_date"], "memory_id": last["memory_id"]}
     return {"author": author, "items": items, "count": len(items),
-            "has_more": has_more, "next_cursor": next_cursor}
+            "has_more": has_more, "next_cursor": next_cursor, "pin_summary": pins}
 
 
 def diary_get(memory_id: str) -> dict:
     """读取单篇日记完整正文与可信作者（仅限 diary 分类桶）。"""
-    with db.formal() as conn:
-        has_diary = conn.execute(
-            "SELECT 1 FROM memory_categories WHERE memory_id=? AND category='diary'",
-            (memory_id,),
-        ).fetchone()
-        if not has_diary:
-            raise NotFound("diary not found", memory_id=memory_id)
-        return memory.get(conn, memory_id)
+    from . import diary
+    return diary.get(memory_id)
 
 
 def by_date(date_str: str, limit: int = 200) -> dict:

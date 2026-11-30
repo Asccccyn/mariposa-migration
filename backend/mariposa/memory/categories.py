@@ -83,9 +83,14 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def replace(conn, memory_id: str, categories: list[str], added_by: str) -> None:
+def replace(conn, memory_id: str, categories: list[str], added_by: str,
+            *, initial: bool = False) -> None:
     """整组替换（hold 时写入；必须在正式库事务内调用）。"""
     cats = validate(categories)
+    existing = list_of(conn, memory_id)
+    if not initial and (("diary" in existing) != ("diary" in cats)):
+        raise Forbidden("日记不能改成普通记忆，普通记忆也不能改成旧日期日记",
+                        code="DIARY_CATEGORY_IMMUTABLE")
     if "plan" in cats:
         # 全量审计 P1-08：事后改分类加 plan 同样要求已有 plan 绑定
         # （绑定只能在 hold 时以 plan_ids 显式建立）
@@ -113,6 +118,9 @@ def add(conn, memory_id: str, categories: list[str], added_by: str) -> None:
     普通桶后来加剧本/日记，同样拒绝。
     """
     cats = validate(categories)
+    if "diary" in cats and "diary" not in list_of(conn, memory_id):
+        raise Forbidden("日记须在实际写入日新建，不能由旧记忆改类",
+                        code="DIARY_CATEGORY_IMMUTABLE")
     if "plan" in cats:
         # 全量审计 P1-08：事后改分类加 plan 同样要求已有 plan 绑定
         # （绑定只能在 hold 时以 plan_ids 显式建立）
@@ -135,6 +143,8 @@ def add(conn, memory_id: str, categories: list[str], added_by: str) -> None:
 
 
 def remove(conn, memory_id: str, category: str, removed_by: str) -> None:
+    if category == "diary":
+        raise Forbidden("日记分类不可移除", code="DIARY_CATEGORY_IMMUTABLE")
     if category not in CATEGORIES:
         raise Forbidden(f"unknown category: {category}",
                         code="INVALID_ARGUMENT", category=category)

@@ -346,9 +346,19 @@ def _register() -> dict[str, Capability]:
     add("plan.unlinked_buckets", _plan_unlinked_buckets, _owners(), False,
         description="历史带 plan 分类但缺少 plan_memory_links 的桶列表与总数（PLAN_MAPPING_GAP 同源入口）")
     add("memory.diary.list", _diary_list, _owners(), False,
-        description="独立日记本按作者读取既有 diary 桶列表（作者取当前版本行 authored_by，创建时间取 memories.created_at）")
+        description="日记本按写入时间分页，可按作者与 pin 筛选；日记不参加召回")
     add("memory.diary.get", _diary_get, _owners(), False,
         description="独立日记本单篇完整读取（仅限 diary 分类桶）")
+    add("memory.diary.create", _diary_create, _owners(), True, True,
+        description="写今天的日记；作者和上海写入日自动确定，可附我们的话，无需绑定原文；不能补档或删除")
+    add("memory.diary.update", _diary_update, _owners(), True, True,
+        description="按 expected_version 编辑日记正文/标题/我们的话，保留原作者与实际写入日；不留正文历史")
+    add("memory.diary.pin", _diary_pin, _owners(), True, True,
+        description="双方均可 pin/取消 pin 任一作者日记；开窗共10篇，其中宿主用户最多5篇，取消pin不删除日记")
+    for action, handler in (("create", _diary_owner_create),
+                            ("update", _diary_owner_update), ("pin", _diary_owner_pin)):
+        add(f"memory.diary.owner.{action}", handler, {"jiaming"}, True, True,
+            description=f"est 用户页面专用日记 {action} 映射；仅明确授权的可信宿主绑定，MCP 不开放")
     add("memory.list", _memory_list, _owners(), False,
         description="记忆倒序列表（历史 forgotten_summary 只给摘要表示）")
     add("maintenance.rebuild_index", _rebuild_index, _ops_maintainers(), True,
@@ -412,6 +422,10 @@ def _require_capability(principal: Principal, cap: Capability) -> None:
         raise Forbidden(
             "binding 未获此能力授权（受限服务凭据）", code="FORBIDDEN",
             capability=cap.name)
+    if cap.name.startswith("memory.diary.owner."):
+        # 重放也必须经过宿主身份门，不能只在首次执行 handler 时校验。
+        from ..memory.diary import host_actor
+        host_actor(principal, cap.name)
 
 
 def invoke(principal: Principal, capability: str, arguments: dict,
@@ -1505,11 +1519,45 @@ def _diary_list(principal: Principal, a: dict) -> dict:
         limit=_int_arg(a, "limit", 50, 1, 200),
         cursor_date=cursor_date,
         cursor_id=cursor_id,
+        pinned=a.get("pinned"),
     )
 
 
 def _diary_get(principal: Principal, a: dict) -> dict:
     return listing.diary_get(str(a.get("memory_id", "")))
+
+
+def _diary_create(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    return diary.create(principal, a["original_title"], a["text"], a.get("our_words"))
+
+
+def _diary_update(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    return diary.update(principal, a)
+
+
+def _diary_pin(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    return diary.pin(principal, a["memory_id"], a["pinned"])
+
+
+def _diary_owner_create(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.create")
+    return diary.create(owner, a["original_title"], a["text"], a.get("our_words"), host_principal=principal)
+
+
+def _diary_owner_update(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.update")
+    return diary.update(owner, a, host_principal=principal)
+
+
+def _diary_owner_pin(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.pin")
+    return diary.pin(owner, a["memory_id"], a["pinned"], host_principal=principal)
 
 
 def _memory_list(principal: Principal, a: dict) -> dict:

@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 
 from .. import config
 from . import projection
+from . import eligibility
 
 PROJECTION_VERSION = "field_projection_v1_7"
 FIELD_KINDS = ("original_title", "event_text", "our_words")
@@ -58,6 +59,9 @@ def _current_texts(conn, memory_id: str) -> dict[str, str]:
 
 def build_for_memory(conn, memory_id: str) -> int:
     """为单桶重建字段投影（同内容不重写）；返回行数。"""
+    if eligibility.is_diary(conn, memory_id):
+        eligibility.remove_indexes(conn, memory_id)
+        return 0
     texts = _current_texts(conn, memory_id)
     existing = {r["field_kind"]: r["text_hash"] for r in conn.execute(
         "SELECT field_kind, text_hash FROM field_search_docs"

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .. import config
 from . import projection
+from . import eligibility
 
 #: 唯一文字语义模型（2026-09-30 授权部署；2026-11-16 定为终态唯一）
 QWEN_MODEL_NAME = "Qwen/Qwen3-Embedding-4B-4bit-DWQ"
@@ -104,6 +105,9 @@ CREATE TABLE IF NOT EXISTS memory_embeddings(
 def reindex(conn: sqlite3.Connection, memory_id: str) -> bool:
     """按当前有效投影重建该桶向量；无投影/无 provider 时清理其向量。"""
     ensure_schema(conn)
+    if eligibility.is_diary(conn, memory_id):
+        eligibility.remove_indexes(conn, memory_id)
+        return False
     row = conn.execute(
         "SELECT search_text_hash FROM retrieval_documents WHERE memory_id=?",
         (memory_id,)).fetchone()
@@ -171,6 +175,8 @@ def semantic_search(conn: sqlite3.Connection, query: str, limit: int = 20,
         return []
     ensure_schema(conn)
     scope = list(extra_where or [])
+    if eligibility.RECALLABLE_SQL not in scope:
+        scope.append(eligibility.RECALLABLE_SQL)
     sp = list(extra_params or [])
     pool_sql = ("SELECT rd.memory_id, rd.search_text, rd.search_text_hash,"
                 " rd.projection_kind, m.compression_state FROM retrieval_documents rd"
@@ -251,6 +257,7 @@ def backfill_missing(conn: sqlite3.Connection, limit: int = 64, *, memory_id: st
         "SELECT rd.memory_id FROM retrieval_documents rd"
         " JOIN memories m ON m.memory_id = rd.memory_id"
         " WHERE m.visibility='active' AND length(rd.whitelist_body)>0"
+        f" AND {eligibility.RECALLABLE_SQL}"
         " AND NOT EXISTS (SELECT 1 FROM memory_embeddings e"
         " WHERE e.memory_id=rd.memory_id AND e.model=?"
         " AND e.projection_hash=rd.search_text_hash)"
@@ -267,6 +274,7 @@ def backfill_missing(conn: sqlite3.Connection, limit: int = 64, *, memory_id: st
         " JOIN memories m ON m.memory_id = w.memory_id"
         " LEFT JOIN word_embeddings e ON e.word_id=w.word_id AND e.model=?"
         " WHERE m.visibility='active' AND m.compression_state='full'"
+        f" AND {eligibility.RECALLABLE_SQL}"
         f" AND length(trim(w.text))>0{scope} ORDER BY w.word_id", (_ws._active_model_key(), *ids))
     for r in wrows:
         fp = _ws._word_fingerprint(r["text"], r["speaker"], r["source_ref"],

@@ -13,6 +13,7 @@ import sqlite3
 
 from .. import config
 from . import projection
+from .eligibility import RECALLABLE_SQL
 
 from .semantic import embed  # 与 semantic.py 同源复用（同一模型/预处理）
 
@@ -125,6 +126,8 @@ def words_semantic_search(conn, query: str, limit: int = 20,
                 "provider_active": False}
     ensure_schema(conn)
     scope = list(extra_where or [])
+    if RECALLABLE_SQL not in scope:
+        scope.append(RECALLABLE_SQL)
     sp = list(extra_params or [])
     pool_sql = ("SELECT w.word_id, w.text, w.speaker,"
                 " w.source_ref,"

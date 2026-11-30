@@ -196,7 +196,7 @@ def _insert_layers(conn, *, memory_id: str, principal_id: str,
                    now: str) -> None:
     """v2 分层：分类/当时心情+标签/我们的话/留存行。事务内调用。"""
     if cats:
-        categories_mod.replace(conn, memory_id, cats, principal_id)
+        categories_mod.replace(conn, memory_id, cats, principal_id, initial=True)
     if mood_data is not None:
         conn.execute(
             "INSERT INTO memory_moods(memory_id, mood_text, author,"
@@ -267,11 +267,12 @@ def hold(
             # SOL_R31/D3（M06）：提交后增量索引接线——事务外尽力补嵌
             # （幂等有界；模型未就绪/失败不回滚写入，缺失向量由
             # __pending_vectors__ 如实暴露，启动回填/手动 warmup 恢复）
-            try:
-                from ..retrieval import semantic as _semantic
-                _semantic.after_write()
-            except Exception:
-                pass  # 索引失败不影响已提交写入
+            if "diary" not in (categories or []):
+                try:
+                    from ..retrieval import semantic as _semantic
+                    _semantic.after_write()
+                except Exception:
+                    pass  # 索引失败不影响已提交写入
             return out
         except Exception:
             conn.execute("ROLLBACK")
@@ -381,6 +382,13 @@ def hold_in_tx(
     if mode is not None and mode not in CREATION_MODES:
         raise Forbidden("creation_mode must be contemporaneous/retrospective",
                         code="INVALID_ARGUMENT")
+    if "diary" in cats:
+        if (mode != "contemporaneous" or memory_date is not None
+                or occurred_start is not None or occurred_end is not None):
+            raise Forbidden(
+                "日记只记录实际写入日：可以今天回忆昨天，不能补档或指定过去日期",
+                code="DIARY_DATE_IMMUTABLE")
+        date_confidence = "exact"
     mood_data = None
     if mood is not None:
         # 根因修复（审计 1005B）：此前 mood 给了而 creation_mode 缺省时

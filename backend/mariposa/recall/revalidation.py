@@ -72,6 +72,8 @@ def revalidate_card(conn, card: dict, *, rejected=frozenset(),
         return None, "content_version_changed"
     cats = sorted(r["category"] for r in conn.execute(
         "SELECT category FROM memory_categories WHERE memory_id=?", (mid,)))
+    if "diary" in cats:
+        return None, "diary_not_recallable"
     for ev in card.get("evidence") or []:
         if isinstance(ev, dict) and ev.get("field") == "categories":
             saved = (ev.get("structured_value") or {}).get("categories")

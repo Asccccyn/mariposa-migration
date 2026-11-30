@@ -21,6 +21,7 @@ from ..errors import Forbidden
 from ..errors import NotFound
 from . import projection
 from . import evidence as evidence_mod
+from .eligibility import RECALLABLE_SQL
 
 WORDS_INDEX_META_KEY = "words_index_fingerprint"
 
@@ -76,6 +77,7 @@ def _rebuild_rows(conn) -> int:
         " m.compression_state FROM memory_our_words w"
         " JOIN memories m ON m.memory_id = w.memory_id"
         " WHERE m.visibility='active' AND m.compression_state='full'"
+        f" AND {RECALLABLE_SQL}"
         " ORDER BY w.word_id").fetchall()
     now = _now()
     for r in rows:
@@ -217,7 +219,7 @@ def words_search(conn, plan: dict, limit: int | None = None) -> dict:
     # 此前稀疏路只过滤了 speaker_excluded，排除日期两条都漏出来）
     scope = qp.source_scope(plan)
 
-    where = ["m.visibility='active'", "m.compression_state='full'"]
+    where = ["m.visibility='active'", "m.compression_state='full'", RECALLABLE_SQL]
     params: list = []
     scope_where, scope_params = qp.source_scope_sql(scope, "w.speaker",
                                                     "m.memory_date")

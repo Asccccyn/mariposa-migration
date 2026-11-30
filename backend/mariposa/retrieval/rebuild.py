@@ -4,6 +4,7 @@ from __future__ import annotations
 from .. import audit, db
 from ..retrieval import projection
 from . import search as retrieval_search
+from . import eligibility
 
 
 def rebuild_index(actor: str = "system") -> dict:
@@ -27,6 +28,10 @@ def rebuild_index(actor: str = "system") -> dict:
             conn.execute("DELETE FROM search_fts")
             conn.execute("DELETE FROM retrieval_documents")
             for r in rows:
+                if eligibility.is_diary(conn, r["memory_id"]):
+                    eligibility.remove_indexes(conn, r["memory_id"])
+                    rebuilt["removed"] += 1
+                    continue
                 if r["visibility"] != "active":
                     rebuilt["removed"] += 1
                     continue

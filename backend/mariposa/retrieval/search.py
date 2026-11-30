@@ -10,6 +10,7 @@ from .scope_pool import _pool_where  # R09：_pool_where 正本在 scope_pool
 from ..errors import Forbidden
 from ..memory import relations as relations_mod
 from . import projection, semantic
+from . import eligibility
 
 
 
@@ -230,8 +231,8 @@ def search(conn, query: str, limit: int = 20,
         # 2026-09-30 裁定 + 全量审计 P2-01：接口兼容（名称/参数/返回
         # 结构），底座=Runtime scoped BM25——阶段字段过滤在 Top-K
         # 之前；why/meaning 等禁检来源不参与
-        ordered, pool_trunc = _stage_scoped_hits(
-            conn, query, ["m.visibility='active'"], [])
+        where, params = _pool_where({})
+        ordered, pool_trunc = _stage_scoped_hits(conn, query, where, params)
         for mid, eff in ordered[:limit]:
             m = conn.execute(
                 "SELECT compression_state, current_version_no FROM memories"
@@ -254,7 +255,8 @@ def search(conn, query: str, limit: int = 20,
             state = conn.execute(
                 "SELECT compression_state, visibility, current_version_no"
                 " FROM memories WHERE memory_id=?", (mid,)).fetchone()
-            if state is None or state["visibility"] != "active":
+            if (state is None or state["visibility"] != "active"
+                    or eligibility.is_diary(conn, mid)):
                 continue
             hits.append({
                 "memory_id": mid,

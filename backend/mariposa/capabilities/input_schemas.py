@@ -755,7 +755,7 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
                        "section": {"type": "string",
                                    "enum": ["memory_days", "plans", "i",
                                             "plan_content",
-                                            "memory_item"]}},
+                                            "memory_item", "diaries"]}},
     },
     "memory.our_words.source.correct": {
         "type": "object",
@@ -1470,7 +1470,7 @@ _hold["properties"]["plan_ids"]["description"] = (
     "关联已有计划时填写真实 plan_id。记录新计划时选 plan 分类并省略此字段，"
     "由服务端在保存记忆的同一事务创建并关联计划，需要 plan.create 权限。")
 _hold["properties"]["date_confidence"]["default"] = DEFAULT_DATE_CONFIDENCE
-_hold["properties"]["creation_mode"]["description"] = "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。"
+_hold["properties"]["creation_mode"]["description"] = "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。日记例外：只能 contemporaneous 且不传日期/发生区间；建议用 memory.diary.create。"
 _hold["properties"]["memory_date"]["description"] = "事件发生日期（ISO 日期），补记必填；不以记录时间代替过去的事件日期。"
 _hold["properties"]["mood"]["x-creation-mode"] = MOOD_CREATION_MODE
 _hold["properties"]["mood"]["description"] = "仅 contemporaneous 可写当下心情；tags 或 text 任一出现都是写心情，两者都省略才是不写。"
@@ -1651,6 +1651,7 @@ V2_INPUT_SCHEMAS["memory.diary.list"] = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "author": {"type": "string", "enum": ["jiaming", "qiaosheng", "unknown"]},
+        "pinned": {"type": "boolean"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
         "cursor_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "cursor": {"type": "object", "additionalProperties": False,
@@ -1663,3 +1664,47 @@ V2_INPUT_SCHEMAS["memory.diary.get"] = {
     "type": "object", "additionalProperties": False, "required": ["memory_id"],
     "properties": {"memory_id": {"type": "string", "minLength": 1}},
 }
+
+# 日记的作者和写入日只由认证主体与服务端时钟产生。
+_DIARY_WORD = {
+    "type": "object", "additionalProperties": False,
+    "required": ["speaker", "text"],
+    "properties": {
+        "speaker": {"type": "string", "enum": ["jiaming", "qiaosheng"]},
+        "text": {"type": "string", "minLength": 1},
+    },
+}
+V2_INPUT_SCHEMAS["memory.diary.create"] = {
+    "type": "object", "additionalProperties": False,
+    "required": ["original_title", "text"],
+    "properties": {
+        "original_title": {"type": "string", "minLength": 1, "maxLength": 30},
+        "text": {"type": "string", "minLength": 1},
+        "our_words": {"type": "array", "items": _DIARY_WORD},
+    },
+}
+V2_INPUT_SCHEMAS["memory.diary.update"] = {
+    "type": "object", "additionalProperties": False,
+    "required": ["memory_id", "expected_version"],
+    "properties": {
+        "memory_id": {"type": "string", "minLength": 1},
+        "expected_version": {"type": "integer", "minimum": 1},
+        "original_title": {"type": "string", "minLength": 1, "maxLength": 30},
+        "text": {"type": "string", "minLength": 1},
+        "our_words": {"type": "array", "items": {
+            **_DIARY_WORD,
+            "properties": {**_DIARY_WORD["properties"],
+                           "word_id": {"type": "string", "minLength": 1}},
+        }},
+    },
+}
+V2_INPUT_SCHEMAS["memory.diary.pin"] = {
+    "type": "object", "additionalProperties": False,
+    "required": ["memory_id", "pinned"],
+    "properties": {
+        "memory_id": {"type": "string", "minLength": 1},
+        "pinned": {"type": "boolean"},
+    },
+}
+for _action in ("create", "update", "pin"):
+    V2_INPUT_SCHEMAS[f"memory.diary.owner.{_action}"] = V2_INPUT_SCHEMAS[f"memory.diary.{_action}"]

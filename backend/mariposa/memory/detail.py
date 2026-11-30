@@ -22,6 +22,7 @@ from ..errors import NotFound
 from ..memory import service as mem_service
 from ..relations import routing as relations_routing
 from ..retrieval.coverage import slice_metadata, source_span, text_ranges, word_ranges
+from ..retrieval.eligibility import is_diary
 from ..source import binding as src_binding
 from ..source import query as src_query
 from ..surfacing import store as surface_store
@@ -320,6 +321,10 @@ def read_page(principal, a: dict) -> dict:
     if item is None:
         raise SurfaceBlocked("DETAIL_REF_NOT_SEEN")
     memory_id = item["memory_id"]
+    if memory_id:
+        with db.formal() as conn:
+            if is_diary(conn, memory_id):
+                raise SurfaceBlocked("DETAIL_NOT_RECALLABLE")
     if item.get("kind") == "word":
         return _read_word_snapshot(principal, item, a)
 

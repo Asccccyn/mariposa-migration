@@ -56,15 +56,16 @@ _MCP_FACE_BLOCKED = frozenset({
     # 宿主用户本人管理和午夜可信绑定仍走 HTTP。
     "source.binding.bind",
     "source.binding.correct",
-    # 2026-11-27 裁定（D09/§7.2-7.3）：用户页面专用的完整桶直读、日历与日记接口
+    # 2026-11-27 裁定（D09/§7.2-7.3）：用户页面专用的完整桶直读与日历接口。
     # 不向模型 MCP 面开放（发现与执行双收口）；模型详读必须走带 detail_ref 的
-    # memory.detail.read。网页与 estomago_builtin 仍经 HTTP /api/capability 调用。
+    # memory.detail.read。11-30日记升级：普通日记读写可用；仅代owner写面仍限HTTP。
     "memory.bucket.read",
     "memory.calendar",
     "plan.calendar",
     "plan.unlinked_buckets",
-    "memory.diary.list",
-    "memory.diary.get",
+    "memory.diary.owner.create",
+    "memory.diary.owner.update",
+    "memory.diary.owner.pin",
 })
 
 _HOLD_BINDING_FIELDS = frozenset({"source_selections", "event_source_ranges"})

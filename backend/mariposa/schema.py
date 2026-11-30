@@ -1302,6 +1302,15 @@ UPDATE plan_versions
 -- 的旧计划版本归一到 plan_versions.due_at 并保留原始精度与 all_day；仅 starts_at 行仍保留待补。
 SELECT 1;
 """),
+    (47, """
+-- 2026-11-30 双作者日记。复用 memories / memory_versions 正文；只新增
+-- 日记开窗选择关系。10-13 已退役的通用 pinned 列不复活、不迁移旧标记。
+CREATE TABLE diary_pins(
+  memory_id TEXT PRIMARY KEY REFERENCES memories(memory_id),
+  pinned_at TEXT NOT NULL,
+  pinned_by TEXT NOT NULL REFERENCES principals(principal_id)
+);
+"""),
 ]
 
 
