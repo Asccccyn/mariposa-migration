@@ -1,5 +1,7 @@
 # mariposa
 
+- 2026-11-30（本地验证，未部署）· `151b7aa` 完成[双作者日记与开窗 pin](docs/memory_runtime/DIARY_DUAL_AUTHOR_20261130.md)：复用既有 diary 正本，schema v47 仅新增 `diary_pins`；双方可写、修改和互相 pin，作者与上海实际写入日不可改，不可补档或删除；日记及话语退出全部召回，只将最多 10 篇（其中宿主用户最多 5 篇）带入 est 下一窗。两端编辑器支持无原文的话语、版本冲突保留草稿及同键确认未知保存。15 个后端定向/回归文件 156/156、前端 build/typecheck 通过。121 项合同 `export_contracts.py --check` 通过，SHA-256 `654197092064b7fb…` 与配套 estómago `4452871c` 逐字节一致；E 真实 HTTP 联调验证了双作者、pin、长正文/话语完整开窗与失败准备后刷新 pin。本批未迁移正式库、未重启或切生产。
+
 当前源码分支为 `main`。太平洋时间 2026-11-28 02:58 验收，Mariposa 运行 `joint-20261128-84e7ce4`，源码 `84e7ce4`（代码 `155a533` / 合同 `1ab6144`），正式库 v46（启动时自 v43 迁移）。配套 estómago Host 和 Content 运行 `joint-20261128-c98b8c74`（聊天库 v94），Superposition 运行 `f2d8130`/`19cdf63`。
 
 - 本批上线日历统一映射三仓升级（schema v44–v46、`origin_trigger`、`plan_versions.due_at` 唯一 DDL、`memory.bucket.read`/`plan.calendar`/`plan.unlinked_buckets`/`memory.diary.*`）。`estomago_builtin` 白名单由 56 项热更新至 62 项（旧值备份 `joint-20261128-84e7ce4/scripts/allowlist-backup-20261128-025535.json`）。两仓 115 项能力合同 SHA-256 逐字节一致（`343bf9b8...`）。生产 `/health`、首页与 JS/CSS（`index-DOGtvpkl.js` / `index-CmZiXt8F.css`）均为 200，Qwen3-Embedding-4B 预热就绪（`[semantic] qwen ready`，回填 `0e/0w`），记忆/计划/媒体计数（679/7/282）与切前备份 `~/Backups/joint-siren-calendar-20261128-021135` 一致。
