@@ -24,6 +24,14 @@ export class ApiError extends Error {
   }
 }
 
+/** A later gateway rejection cannot settle a previous write whose response was lost. */
+export function diarySaveRejected(error: unknown, confirming: boolean): error is ApiError {
+  if (!(error instanceof ApiError)) return false
+  if (error.detail.diary_operation_status === 'not_committed') return true
+  if (confirming) return false
+  return /^(SCHEMA_VIOLATION|INVALID_.*|VERSION_CONFLICT|ORIGINAL_TITLE_.*|DIARY_(TEXT_REQUIRED|DATE_IMMUTABLE|CATEGORY_IMMUTABLE|FIELD_NOT_ALLOWED|OWNER_HOST_REQUIRED|NOT_ACTIVE)|FORBIDDEN|UNAUTHORIZED|UNAUTHENTICATED|NOT_FOUND|OWNER_MISMATCH|LEGACY_CONTENT_GAP|IDEMPOTENCY_(KEY_REQUIRED|CONFLICT)|RATE_LIMITED|QUOTA_EXCEEDED|MARIPOSA_NOT_CONFIGURED|BODY_TOO_LARGE|bad_request)$/.test(error.code)
+}
+
 function onUnauthorized() {
   logout()
   window.dispatchEvent(new CustomEvent('mariposa:unauthorized'))
@@ -147,6 +155,7 @@ export type KeepMark = { mark_id: string; owner: string; revoked_at?: string | n
 export type Bucket = {
   memory_id: string
   memory_date: string | null
+  written_date?: string
   original_title: string
   text: string
   categories: string[]

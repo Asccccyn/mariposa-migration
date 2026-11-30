@@ -320,13 +320,13 @@ def read_page(principal, a: dict) -> dict:
     item = _find_surfaced_item(detail_ref) or _find_recalled_item(principal, a)
     if item is None:
         raise SurfaceBlocked("DETAIL_REF_NOT_SEEN")
+    if item.get("kind") == "word":
+        return _read_word_snapshot(principal, item, a)
     memory_id = item["memory_id"]
     if memory_id:
         with db.formal() as conn:
             if is_diary(conn, memory_id):
                 raise SurfaceBlocked("DETAIL_NOT_RECALLABLE")
-    if item.get("kind") == "word":
-        return _read_word_snapshot(principal, item, a)
 
     # F4d（审计 2026-10-31）：source-only 证据没有记忆桶（memory_id=None），
     # 沿既有 reader 承接：按来源消息分页读原文（前后文窗口一并给出）。
@@ -474,6 +474,9 @@ def _read_word_snapshot(principal, item: dict, a: dict) -> dict:
             "SELECT w.*, m.visibility, m.current_version_no FROM memory_our_words w"
             " JOIN memories m ON m.memory_id=w.memory_id WHERE w.word_id=?",
             (item["word_id"],)).fetchone()
+        # Word receipts deliberately omit the parent ID. Resolve it from the formal row.
+        if row is not None and is_diary(conn, row["memory_id"]):
+            raise SurfaceBlocked("DETAIL_NOT_RECALLABLE")
     if row is None or row["visibility"] != "active" or not config.RECALL_WORDS_ENABLED:
         raise SurfaceBlocked("DETAIL_NOT_FOUND")
     if (row["source_ref"] != item.get("source_ref") or

@@ -23,7 +23,7 @@
 | 生效窗口 | pin 集合在下一次开窗组装时读取；已经建立的窗口沿用原有冻结语义，不在聊天中途偷偷换包 |
 
 历史记录不猜作者、不改写创建时刻。旧 diary 桶上的 memory_date 可能是旧事件日期，
-日记页面和开窗使用 created_at 派生的 written_date；数据库旧行保留原样。
+日记本、首页卡片与开窗统一显示由 created_at 派生的 written_date。通用列表保留历史 memory_date 供原有消费者使用。
 
 ## 2. 正本与边界
 
@@ -56,6 +56,7 @@ est 继续使用已有 estomago_builtin 服务绑定。owner 专属能力要求�
 3. Mari 在幂等重放之前检查可信 entry_source 与非空能力白名单的显式授权。
 4. handler 固定以 qiaosheng 写入，审计同时保留原服务主体与 binding_id。
 
+MCP 的三个日记写工具都要求传 `idempotency_key`，与旧客户端的传输键指向同一次操作。HTTP 继续接受原有信封或请求头中的键。
 模型只调用普通日记能力，身份保持 jiaming。服务绑定不能通过 MCP 调用 owner 能力。
 正式发布时沿用 `scripts/update_estomago_builtin_allowlist.py` 同步能力；
 `issue_estomago_hold_token.py` 已从该脚本导入同一份白名单，不新增凭据正本。
@@ -67,7 +68,9 @@ est 继续使用已有 estomago_builtin 服务绑定。owner 专属能力要求�
 - `PATCH /api/v1/calendar/diary/:id`：用户修订。
 - `POST /api/v1/calendar/diary/:id/pin`：用户选入或取消。
 - 写请求带稳定 Idempotency-Key；超时保留草稿并以原键、原内容重试，不能换键再建一篇。
-  两端编辑器在结果未知时锁定已提交内容，提供“重试确认”；明确拒绝后才恢复编辑。
+  两端编辑器在结果未知时保留已提交内容和原键。确认请求被限流时，继续以原键确认。
+  首次提交收到 413 时可缩短草稿再保存。确认期间，Mari 对该键的事务回滚证明
+  （错误详情的 `diary_operation_status=not_committed`）允许重新编辑。
   已完成但正本后来变化的回执可按 memory_id 读回现有日记，保留草稿对照，后续修改仍写回同一篇。
 - 模型工具是 `diary_read` / `diary_write` / `diary_pin`，放在现有按需工具目录；
   同一轮可经 tool_catalog / tool_define 加载，沿用既有工具生命期。
@@ -107,7 +110,9 @@ pin、正文或话语变化会使旧快照失效；同一已冻结窗口不会�
 - 新日记、话语和审计同事务写入；创建失败不留下半篇。
 - 编辑的版本校验、话语增删与排序、正文更新、审计都在同一事务。
 - pin 以 BEGIN IMMEDIATE 串行计数和写入；按原作者统计 5 篇额度，不按点击 pin 的人统计。
-- 日记写幂等回执只保留身份指针；重放读当前正本，版本或 pin 已改变时返回 OPERATION_REPLAY_STALE。
+- 带键的日记写入在同一个正式库事务中完成查重、正文或 pin 变更、审计与身份指针回执。
+  事务中断时全部回滚。已提交的操作可按原键读回，版本或 pin 已改变时返回 OPERATION_REPLAY_STALE。
+  旧版已有的 completed 回执继续生效，缺少结果证据的旧 running 记录保留待核实。
 - 不增加后台补写、异步重试队列或新的模型调用。失败沿用既有有界请求与错误反馈。
 
 ## 7. 验收入口

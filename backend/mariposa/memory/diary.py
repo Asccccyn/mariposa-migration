@@ -62,7 +62,6 @@ def decorate(conn, item: dict) -> dict:
     return {**item, "pinned": row is not None,
             "pinned_at": row["pinned_at"] if row else None,
             "pinned_by": row["pinned_by"] if row else None,
-            "written_date": written_date(item["created_at"]),
             "edited_by": edited["actor_principal"] if edited else None,
             "edited_at": edited["occurred_at"] if edited else None}
 
@@ -107,28 +106,21 @@ def _actor_context(principal, host_principal=None) -> dict:
 
 
 def create(principal, original_title: str, text: str, our_words=None, *,
-           host_principal=None) -> dict:
+           host_principal=None, conn=None) -> dict:
     from . import service as memory
-    with db.formal() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            out = memory.hold_in_tx(
-                conn, principal, text, original_title=original_title,
-                categories=["diary"], creation_mode="contemporaneous",
-                entry_source=principal.entry_source, our_words=our_words)
-            audit.record(conn, "diary.created", principal.principal_id,
-                         resource_id=out["memory_id"], resource_version=out["version"],
-                         entry_source=principal.entry_source,
-                         payload=_actor_context(principal, host_principal))
-            result = get_in_tx(conn, out["memory_id"])
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
-    return result
+    with db.formal_write(conn) as conn:
+        out = memory.hold_in_tx(
+            conn, principal, text, original_title=original_title,
+            categories=["diary"], creation_mode="contemporaneous",
+            entry_source=principal.entry_source, our_words=our_words)
+        audit.record(conn, "diary.created", principal.principal_id,
+                     resource_id=out["memory_id"], resource_version=out["version"],
+                     entry_source=principal.entry_source,
+                     payload=_actor_context(principal, host_principal))
+        return get_in_tx(conn, out["memory_id"])
 
 
-def update(principal, arguments: dict, *, host_principal=None) -> dict:
+def update(principal, arguments: dict, *, host_principal=None, conn=None) -> dict:
     from . import extras
     mid = arguments["memory_id"]
     return extras.update_text(
@@ -137,7 +129,7 @@ def update(principal, arguments: dict, *, host_principal=None) -> dict:
         original_title=arguments.get("original_title", extras._UNSET),
         diary_only=True,
         diary_words=arguments.get("our_words", extras._UNSET),
-        audit_context=_actor_context(principal, host_principal))
+        audit_context=_actor_context(principal, host_principal), conn=conn)
 
 
 def replace_words(conn, memory_id: str, words: list[dict], actor: str, now: str) -> None:
@@ -183,43 +175,36 @@ def replace_words(conn, memory_id: str, words: list[dict], actor: str, now: str)
         conn.execute("DELETE FROM memory_our_words WHERE word_id=?", (wid,))
 
 
-def pin(principal, memory_id: str, pinned: bool, *, host_principal=None) -> dict:
+def pin(principal, memory_id: str, pinned: bool, *, host_principal=None, conn=None) -> dict:
     if not isinstance(pinned, bool):
         raise Forbidden("pinned must be a boolean", code="INVALID_ARGUMENT")
-    with db.formal() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            require_diary(conn, memory_id)
-            row = conn.execute(
-                "SELECT m.visibility, v.authored_by, p.memory_id AS pin_id FROM memories m"
-                " JOIN memory_versions v ON v.memory_id=m.memory_id"
-                " AND v.version_no=m.current_version_no"
-                " LEFT JOIN diary_pins p ON p.memory_id=m.memory_id WHERE m.memory_id=?", (memory_id,)
-            ).fetchone()
-            summary = pin_summary(conn)
-            if pinned and row["pin_id"] is None:
-                if row["visibility"] != "active":
-                    raise Forbidden("不可 pin 不可见的日记", code="DIARY_NOT_ACTIVE")
-                if summary["total"] >= PIN_LIMIT:
-                    raise Forbidden("已 pin 10 篇，请先取消一篇 pin", code="DIARY_PIN_LIMIT",
-                                    http_status=409, pin_summary=summary)
-                if row["authored_by"] == "qiaosheng" and summary["qiaosheng"] >= OWNER_PIN_LIMIT:
-                    raise Forbidden("宿主用户的日记最多 pin 5 篇，请先取消一篇 pin",
-                                    code="DIARY_OWNER_PIN_LIMIT", http_status=409,
-                                    pin_summary=summary)
-            if (row["pin_id"] is not None) != pinned:
-                # pin 不伪装成正文编辑；bootstrap 指纹直接覆盖 pin 集合。
-                if pinned:
-                    conn.execute("INSERT INTO diary_pins(memory_id,pinned_at,pinned_by) VALUES(?,?,?)",
-                                 (memory_id, datetime.now(timezone.utc).isoformat(), principal.principal_id))
-                else:
-                    conn.execute("DELETE FROM diary_pins WHERE memory_id=?", (memory_id,))
-                audit.record(conn, "diary.pin_changed", principal.principal_id,
-                             resource_id=memory_id, entry_source=principal.entry_source,
-                             payload={"pinned": pinned, **_actor_context(principal, host_principal)})
-            out = {"memory_id": memory_id, "pinned": pinned, "pin_summary": pin_summary(conn)}
-            conn.execute("COMMIT")
-            return out
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
+    with db.formal_write(conn) as conn:
+        require_diary(conn, memory_id)
+        row = conn.execute(
+            "SELECT m.visibility, v.authored_by, p.memory_id AS pin_id FROM memories m"
+            " JOIN memory_versions v ON v.memory_id=m.memory_id"
+            " AND v.version_no=m.current_version_no"
+            " LEFT JOIN diary_pins p ON p.memory_id=m.memory_id WHERE m.memory_id=?", (memory_id,)
+        ).fetchone()
+        summary = pin_summary(conn)
+        if pinned and row["pin_id"] is None:
+            if row["visibility"] != "active":
+                raise Forbidden("不可 pin 不可见的日记", code="DIARY_NOT_ACTIVE")
+            if summary["total"] >= PIN_LIMIT:
+                raise Forbidden("已 pin 10 篇，请先取消一篇 pin", code="DIARY_PIN_LIMIT",
+                                http_status=409, pin_summary=summary)
+            if row["authored_by"] == "qiaosheng" and summary["qiaosheng"] >= OWNER_PIN_LIMIT:
+                raise Forbidden("宿主用户的日记最多 pin 5 篇，请先取消一篇 pin",
+                                code="DIARY_OWNER_PIN_LIMIT", http_status=409,
+                                pin_summary=summary)
+        if (row["pin_id"] is not None) != pinned:
+            # pin 不伪装成正文编辑；bootstrap 指纹直接覆盖 pin 集合。
+            if pinned:
+                conn.execute("INSERT INTO diary_pins(memory_id,pinned_at,pinned_by) VALUES(?,?,?)",
+                             (memory_id, datetime.now(timezone.utc).isoformat(), principal.principal_id))
+            else:
+                conn.execute("DELETE FROM diary_pins WHERE memory_id=?", (memory_id,))
+            audit.record(conn, "diary.pin_changed", principal.principal_id,
+                         resource_id=memory_id, entry_source=principal.entry_source,
+                         payload={"pinned": pinned, **_actor_context(principal, host_principal)})
+        return {"memory_id": memory_id, "pinned": pinned, "pin_summary": pin_summary(conn)}

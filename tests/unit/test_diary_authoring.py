@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Barrier
@@ -156,16 +157,31 @@ def test_two_concurrent_pin_requests_cannot_both_take_the_tenth_slot(actors):
 
 
 def test_delete_pending_approval_and_category_changes_cannot_remove_a_diary(actors):
-    entry = create(actors["jiaming"])
+    # v46 allowed an ordinary bucket with a pending request to become a diary.
+    # Obtain the request through its real API, then restore only the old classification.
+    entry = call(actors["jiaming"], "memory.hold", {
+        "original_title": "待处理的旧日记", "text": "日记正文", "categories": ["daily"],
+        "creation_mode": "retrospective", "memory_date": "2026-01-01",
+        "our_words": [{"speaker": "qiaosheng", "text": "日记里的话"}],
+    })
     mid = entry["memory_id"]
-    reject(actors["jiaming"], "memory.deletion.direct", {"memory_id": mid}, "DIARY_DELETE_FORBIDDEN")
-    reject(actors["qiaosheng"], "memory.deletion.request", {"memory_id": mid, "reason": "不能删除日记", "operation_id": "diary-delete-request"}, "DIARY_DELETE_FORBIDDEN")
-    # Before this upgrade a diary could have a pending deletion request. The
-    # migration preserves that legitimate old state; approval must now fail.
+    pending = call(actors["qiaosheng"], "memory.deletion.request", {
+        "memory_id": mid, "reason": "升级前申请", "operation_id": "old-diary-request"})
     with db.formal() as conn:
-        conn.execute("INSERT INTO deletion_requests(request_id,memory_id,human_reason,status,submitted_by,submitted_local_date,created_at)"
-                     " VALUES('old-diary-request',?, '升级前申请','pending','qiaosheng','2026-11-29','2026-11-29T00:00:00Z')", (mid,))
-    reject(actors["jiaming"], "memory.deletion.decide", {"request_id": "old-diary-request", "decision": "approve"}, "DIARY_DELETE_FORBIDDEN")
+        conn.execute("UPDATE memory_categories SET category='diary' WHERE memory_id=?", (mid,))
+    entry = diary.get(mid)
+    for selected in (True, False):
+        pin(actors["qiaosheng"], entry, selected)
+        reject(actors["jiaming"], "memory.deletion.direct", {"memory_id": mid}, "DIARY_DELETE_FORBIDDEN")
+        reject(actors["qiaosheng"], "memory.deletion.request",
+               {"memory_id": mid, "reason": "新申请", "operation_id": "new-diary-request"},
+               "DIARY_DELETE_FORBIDDEN")
+        reject(actors["jiaming"], "memory.deletion.decide",
+               {"request_id": pending["request_id"], "decision": "approve"}, "DIARY_DELETE_FORBIDDEN")
+        current = call(actors["qiaosheng"], "memory.diary.get", {"memory_id": mid})
+        assert current["pinned"] is selected
+        assert current["version"] == entry["version"] and current["our_words"] == entry["our_words"]
+        assert current["text"] == entry["text"]
     for capability, args in (
         ("memory.categories.replace", {"memory_id": mid, "categories": ["daily"]}),
         ("memory.update", {"memory_id": mid, "expected_version": entry["version"], "categories": ["daily"]}),
@@ -177,8 +193,10 @@ def test_delete_pending_approval_and_category_changes_cannot_remove_a_diary(acto
         with pytest.raises(MariposaError) as error:
             categories.remove(conn, mid, "diary", "jiaming")
         assert error.value.code == "DIARY_CATEGORY_IMMUTABLE"
-        assert conn.execute("SELECT status FROM deletion_requests WHERE request_id='old-diary-request'").fetchone()[0] == "pending"
-    assert diary.get(mid)["text"] == entry["text"]
+    old_request = call(actors["qiaosheng"], "memory.deletion.get", {"request_id": pending["request_id"]})
+    assert old_request["status"] == "pending"
+    withdrawn = call(actors["qiaosheng"], "memory.deletion.withdraw", {"request_id": pending["request_id"]})
+    assert withdrawn["status"] == "withdrawn" and diary.get(mid)["text"] == entry["text"]
 
 
 def test_idempotent_writes_store_only_pointers_and_reject_old_content_or_pin_replay(actors):
@@ -224,3 +242,94 @@ def test_owner_host_capabilities_require_explicit_binding_even_on_replay_and_sta
             })
             assert result.json()["error"]["code"] == -32002
     assert len(call(host, "memory.diary.list", {} )["items"]) == 1
+
+
+@pytest.mark.parametrize("action", ["create", "update", "pin"])
+def test_failed_diary_receipt_rolls_back_and_concurrent_retries_commit_once(actors, action):
+    actor = actors["jiaming"]
+    cap = "memory.diary." + action
+    entry = create(actor) if action != "create" else None
+    if action == "create":
+        args = {"original_title": "重试", "text": "一次写入", "our_words": [{"speaker": "jiaming", "text": "一句话"}]}
+    elif action == "update":
+        args = {"memory_id": entry["memory_id"], "expected_version": 1, "text": "一次修订",
+                "our_words": [{"speaker": "qiaosheng", "text": "一条新话语"}]}
+    else:
+        args = {"memory_id": entry["memory_id"], "pinned": True}
+    with db.formal() as conn:
+        for event in ("INSERT", "UPDATE"):
+            conn.execute(f"CREATE TRIGGER fail_receipt_{event} BEFORE {event} ON idempotency_records"
+                         f" WHEN NEW.capability='{cap}' AND NEW.status='completed'"
+                         " BEGIN SELECT RAISE(ABORT, 'receipt disk fault'); END")
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="receipt disk fault"):
+            call(actor, cap, args, "interrupted-save")
+        if entry is None:
+            assert call(actor, "memory.diary.list", {})["items"] == []
+        else:
+            assert call(actor, "memory.diary.get", {"memory_id": entry["memory_id"]}) == entry
+        with db.formal() as conn:
+            assert not conn.execute("SELECT 1 FROM idempotency_records WHERE idempotency_key='t:interrupted-save'").fetchone()
+            assert conn.execute("SELECT COUNT(*) FROM memory_our_words").fetchone()[0] == 0
+    finally:
+        with db.formal() as conn:
+            conn.execute("DROP TRIGGER fail_receipt_INSERT")
+            conn.execute("DROP TRIGGER fail_receipt_UPDATE")
+
+    barrier = Barrier(2)
+
+    def confirm():
+        barrier.wait(timeout=5)
+        return registry.invoke(actor, cap, args, "interrupted-save")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(confirm) for _ in range(2)]
+        replies = [future.result(timeout=10) for future in futures]
+    assert sum(bool(reply.get("idempotent_replay")) for reply in replies) == 1
+    assert replies[0]["data"] == replies[1]["data"]
+    current = diary.get(replies[0]["data"]["memory_id"])
+    assert current["version"] == (2 if action == "update" else 1)
+    assert current["pinned"] is (action == "pin")
+    assert len(current["our_words"]) == (0 if action == "pin" else 1)
+    assert len(call(actor, "memory.diary.list", {})["items"]) == 1
+
+
+def test_pre_atomic_running_diary_key_never_recreates_a_committed_entry(actors):
+    actor = actors["qiaosheng"]
+    payload = {"original_title": "旧版本保存", "text": "回执未完成"}
+    entry = call(actor, "memory.diary.create", payload)
+    with db.formal() as conn:
+        # Persisted v47 state after the old writer stopped between its two commits.
+        conn.execute("INSERT INTO idempotency_records(principal_id,capability,idempotency_key,"
+                     " payload_hash,status,result_ref,created_at)"
+                     " VALUES(?, 'memory.diary.create', 't:old-save', ?, 'running', NULL, datetime('now','-5 minutes'))",
+                     (actor.principal_id, memory.canonical_hash(payload)))
+    reject(actor, "memory.diary.create", payload, "OUTCOME_UNKNOWN", "old-save")
+    assert [item["memory_id"] for item in call(actor, "memory.diary.list", {})["items"]] == [entry["memory_id"]]
+
+
+def test_mcp_diary_create_requires_a_key_and_replays_the_same_diary(actors):
+    from mariposa.app import app
+    cap = "mariposa_memory_diary_create"
+    headers = {"Authorization": "Bearer " + TOKENS["jiaming"]}
+    with TestClient(app) as client:
+        def rpc(method, params):
+            return client.post("/mcp", headers=headers, json={
+                "jsonrpc": "2.0", "id": 1, "method": method, "params": params}).json()["result"]
+
+        tool = next(t for t in rpc("tools/list", {})["tools"] if t["name"] == cap)
+        assert tool["annotations"]["idempotentHint"] and "idempotency_key" in tool["inputSchema"]["required"]
+
+        def create_mcp(args, **transport):
+            result = rpc("tools/call", {"name": cap, "arguments": args, **transport})
+            return json.loads(result["content"][0]["text"])
+
+        payload = {"original_title": "直连日记", "text": "临时正文"}
+        assert create_mcp(payload)["error"]["code"] == "IDEMPOTENCY_KEY_REQUIRED"
+        keyed = {**payload, "idempotency_key": "one-save"}
+        first = create_mcp(keyed)["data"]
+        assert create_mcp(keyed)["data"]["memory_id"] == first["memory_id"]
+        assert create_mcp(payload, _client_idempotency_key="one-save")["data"]["memory_id"] == first["memory_id"]
+        assert create_mcp({**keyed, "text": "不同内容"})["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+        assert create_mcp(keyed, _client_idempotency_key="different")["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    assert len(call(actors["jiaming"], "memory.diary.list", {})["items"]) == 1

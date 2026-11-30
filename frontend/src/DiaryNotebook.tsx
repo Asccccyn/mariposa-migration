@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, ApiError, errorMessage, operationId } from './api'
+import { api, ApiError, diarySaveRejected, errorMessage, operationId } from './api'
 
 type DiaryWord = { word_id?: string; speaker: 'qiaosheng' | 'jiaming'; text: string }
 type PinSummary = { total: number; qiaosheng: number; limit: number; qiaosheng_limit: number }
@@ -12,11 +12,6 @@ type DiaryPage = { items: Diary[]; next_cursor?: Record<string, string> | null; 
 const AUTHORS: Record<string, string> = { qiaosheng: '宿主用户', jiaming: 'char', unknown: '作者待核实' }
 const button = 'rounded-full border border-[#d9c995] px-3 py-1.5 text-sm text-[#1f3a68] disabled:opacity-40'
 const field = 'w-full rounded-lg border border-[#e6dcc3] bg-[#fffdf7] px-3 py-2 text-sm text-[#33405f] outline-none focus:border-[#a8862c]'
-
-// Only an explicit rejection proves a write did not commit. Transport failures
-// keep the submitted payload and key until that same operation is confirmed.
-const definiteRejection = (error: unknown) => error instanceof ApiError &&
-  /^(SCHEMA_VIOLATION|INVALID_.*|VERSION_CONFLICT|ORIGINAL_TITLE_.*|DIARY_(TEXT_REQUIRED|DATE_IMMUTABLE|CATEGORY_IMMUTABLE|FIELD_NOT_ALLOWED|OWNER_HOST_REQUIRED|NOT_ACTIVE)|FORBIDDEN|UNAUTHORIZED|UNAUTHENTICATED|NOT_FOUND|OWNER_MISMATCH|LEGACY_CONTENT_GAP|IDEMPOTENCY_(KEY_REQUIRED|CONFLICT)|RATE_LIMITED|QUOTA_EXCEEDED|MARIPOSA_NOT_CONFIGURED|bad_request)$/.test(error.code)
 
 function PinCount({ summary }: { summary?: PinSummary }) {
   return <p className="text-xs leading-relaxed text-[#8a7a52]">
@@ -84,12 +79,15 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
         const target = typeof e.detail.memory_id === 'string' ? e.detail.memory_id : record?.memory_id
         setSavedId(target || null); setRecovery('stale')
         setError('这次保存已经完成，日记随后又有修改。请读取现有日记核对；你的草稿仍保留。')
-      } else if (definiteRejection(e)) {
-        attempt.current = null; setRecovery(null); setError(errorMessage(e))
+      } else if (diarySaveRejected(e, recovery === 'unknown')) {
+        attempt.current = null; setRecovery(null)
+        setError(e.code === 'BODY_TOO_LARGE' ? '日记内容超过请求大小上限，请缩短后再保存。' : errorMessage(e))
         if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') setConflict(true)
       } else {
         setRecovery('unknown')
-        setError('暂时无法确认是否保存成功，内容已保留。请点击「重试确认」，确认这次保存后再编辑。')
+        setError(e instanceof ApiError && e.code === 'RATE_LIMITED'
+          ? '确认请求受到限流，草稿已保留。请稍后点击「重试确认」。'
+          : '暂时无法确认是否保存成功，内容已保留。请点击「重试确认」，确认这次保存后再编辑。')
       }
     } finally { inflight.current = false; setBusy(false) }
   }

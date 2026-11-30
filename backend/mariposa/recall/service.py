@@ -19,6 +19,7 @@ from ..errors import Forbidden, NotFound
 from ..memory import service as _mem_svc
 canonical_hash = _mem_svc.canonical_hash
 from ..retrieval import evidence as evidence_mod
+from ..retrieval.eligibility import RECALLABLE_SQL
 from .paging import _persist_page_set_in_tx as _paging_persist
 from ..retrieval import query_plan as qp
 from ..retrieval import semantic, selection, words as words_mod
@@ -1210,7 +1211,7 @@ def revalidate_receipts(session_id: str) -> dict:
                 mid = ref[len("memory:"):]
                 row = conn.execute(
                     "SELECT visibility, compression_state,"
-                    " current_version_no FROM memories WHERE memory_id=?",
+                    f" current_version_no FROM memories m WHERE m.memory_id=? AND {RECALLABLE_SQL}",
                     (mid,)).fetchone()
                 checked += 1
                 if (row is None or row["visibility"] != "active" or
@@ -1222,7 +1223,7 @@ def revalidate_receipts(session_id: str) -> dict:
                 row = conn.execute(
                     "SELECT m.visibility, m.compression_state"
                     " FROM memory_our_words w JOIN memories m"
-                    " ON m.memory_id = w.memory_id WHERE w.word_id=?",
+                    f" ON m.memory_id = w.memory_id WHERE w.word_id=? AND {RECALLABLE_SQL}",
                     (wid,)).fetchone()
                 checked += 1
                 if row is None or row["visibility"] != "active" or \

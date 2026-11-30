@@ -28,7 +28,7 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
                 our_words_add: list[dict] | None = None,
                 our_words_revise: list[dict] | None = None, *,
                 diary_only: bool = False, diary_words=_UNSET,
-                audit_context: dict | None = None) -> dict:
+                audit_context: dict | None = None, conn=None) -> dict:
     """一次编辑在同一版本校验和事务内更新正文、日期、标题、分类与
     我们的话。
 
@@ -43,107 +43,101 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
     消息正文的连续片段（服务端逐字保证）。新增/修改共用此门。
     """
     from . import our_words as ow_mod
-    with db.formal() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            m = conn.execute("SELECT * FROM memories WHERE memory_id=?",
-                             (memory_id,)).fetchone()
-            if m is None:
-                raise NotFound("memory not found", memory_id=memory_id)
-            from . import diary
-            is_diary = diary.is_diary(conn, memory_id)
-            if diary_only:
-                diary.require_diary(conn, memory_id)
-            if is_diary:
-                if memory_date is not _UNSET or date_confidence is not _UNSET:
-                    raise Forbidden("日记写入日期不可修改", code="DIARY_DATE_IMMUTABLE")
-                if text is not None and not text.strip():
-                    raise Forbidden("日记正文不可清空", code="DIARY_TEXT_REQUIRED")
-            if m["current_version_no"] != expected_version:
-                raise VersionConflict("memory version moved",
-                                      expected=expected_version,
-                                      current=m["current_version_no"])
-            v = conn.execute(
-                "SELECT * FROM memory_versions WHERE memory_id=? AND version_no=?",
-                (memory_id, expected_version)).fetchone()
-            if text is not None:
-                new_text = None if v["event_text"] is not None else text
-            else:
-                new_text = None if v["event_text"] is not None else v["hold_text"]
-            if m["compression_state"] == "forgotten_summary":
+    with db.formal_write(conn) as conn:
+        m = conn.execute("SELECT * FROM memories WHERE memory_id=?",
+                         (memory_id,)).fetchone()
+        if m is None:
+            raise NotFound("memory not found", memory_id=memory_id)
+        from . import diary
+        is_diary = diary.is_diary(conn, memory_id)
+        if diary_only:
+            diary.require_diary(conn, memory_id)
+        if is_diary:
+            if memory_date is not _UNSET or date_confidence is not _UNSET:
+                raise Forbidden("日记写入日期不可修改", code="DIARY_DATE_IMMUTABLE")
+            if text is not None and not text.strip():
+                raise Forbidden("日记正文不可清空", code="DIARY_TEXT_REQUIRED")
+        if m["current_version_no"] != expected_version:
+            raise VersionConflict("memory version moved",
+                                  expected=expected_version,
+                                  current=m["current_version_no"])
+        v = conn.execute(
+            "SELECT * FROM memory_versions WHERE memory_id=? AND version_no=?",
+            (memory_id, expected_version)).fetchone()
+        if text is not None:
+            new_text = None if v["event_text"] is not None else text
+        else:
+            new_text = None if v["event_text"] is not None else v["hold_text"]
+        if m["compression_state"] == "forgotten_summary":
+            raise Forbidden(
+                "历史摘要存在正文缺口，不能作为完整正文原地修订；"
+                "请先核对离线迁移资料", code="LEGACY_CONTENT_GAP")
+        if categories is not _UNSET:
+            from . import categories as category_service
+            category_service.replace(conn, memory_id, categories,
+                                     principal_id)
+        now = _now()
+        # A01 + F04：未提供新正文时，经统一入口延续当前 revision 正文
+        #（event_text 优先，v1 旧数据回退 hold_text）
+        new_event = text if text is not None else memory.version_body(v)
+        new_title = v["original_title"]
+        if original_title is not _UNSET:
+            t = str(original_title).strip()
+            if not t:
+                raise Forbidden("original_title 不可修订为空",
+                                code="ORIGINAL_TITLE_REQUIRED")
+            if len(t) > 30:
                 raise Forbidden(
-                    "历史摘要存在正文缺口，不能作为完整正文原地修订；"
-                    "请先核对离线迁移资料", code="LEGACY_CONTENT_GAP")
-            if categories is not _UNSET:
-                from . import categories as category_service
-                category_service.replace(conn, memory_id, categories,
-                                         principal_id)
-            now = _now()
-            # A01 + F04：未提供新正文时，经统一入口延续当前 revision 正文
-            #（event_text 优先，v1 旧数据回退 hold_text）
-            new_event = text if text is not None else memory.version_body(v)
-            new_title = v["original_title"]
-            if original_title is not _UNSET:
-                t = str(original_title).strip()
-                if not t:
-                    raise Forbidden("original_title 不可修订为空",
-                                    code="ORIGINAL_TITLE_REQUIRED")
-                if len(t) > 30:
-                    raise Forbidden(
-                        f"标题超长（{len(t)} > 30 字符）",
-                        code="ORIGINAL_TITLE_TOO_LONG", length=len(t))
-                new_title = t
-            old_schema = v["schema_version"] or 1
-            # N01：hash 输入与 canonical 正文字段一致——v2 正文在
-            # event_text，只 hash hold_text(NULL) 会让不同正文同指纹
-            payload = {"representation": "full", "hold_text": new_text,
-                       "event_text": new_event, "origin": "update",
-                       "original_title": new_title}
-            # 不留档（2026-10-18 她裁定）：就地覆写当前版本行，不插入
-            # 历史版本。版本计数器仍 +1——它是内容换代信号（查看票据/
-            # 回忆 CAS 的防串改依赖它，F01），不是历史档案。
-            new_version = expected_version + 1
-            conn.execute(
-                "UPDATE memory_versions SET version_no=?, hold_text=?,"
-                " original_title=?, payload_hash=?, event_text=?,"
-                " created_at=? WHERE memory_id=? AND version_no=?",
-                (new_version, new_text, new_title,
-                 memory.canonical_hash(payload), new_event, now,
-                 memory_id, expected_version))
-            conn.execute(
-                "UPDATE memories SET current_version_no=?, memory_date=?,"
-                " date_confidence=?, updated_at=? WHERE memory_id=?",
-                (new_version,
-                 m["memory_date"] if memory_date is _UNSET else memory_date,
-                 ("unknown" if memory_date is None else m["date_confidence"])
-                 if date_confidence is _UNSET else date_confidence,
-                 now, memory_id))
-            word_ids = _apply_word_ops(conn, ow_mod, principal_id, memory_id,
-                                       our_words_add, our_words_revise, now)
-            if diary_words is not _UNSET:
-                diary.require_diary(conn, memory_id)
-                diary.replace_words(conn, memory_id, diary_words, principal_id, now)
-            from ..retrieval import field_projection as _fp
-            _fp.build_for_memory(conn, memory_id)
-            memory.rebuild_full_projection(conn, memory_id)
-            audit.record(conn, "memory.updated", principal_id,
-                         resource_id=memory_id,
-                         resource_version=new_version,
-                         payload={"title_changed": original_title is not _UNSET
-                                  and new_title != v["original_title"],
-                                  "text_changed": text is not None,
-                                  "date_changed": memory_date is not _UNSET,
-                                  "categories_changed": categories is not _UNSET,
-                                  "words_added": len(our_words_add or []),
-                                  "words_revised": len(our_words_revise or []),
-                                  "in_place": True,
-                                  "diary_words_replaced": diary_words is not _UNSET,
-                                  **(audit_context or {})})
-            diary_result = diary.get_in_tx(conn, memory_id) if diary_only else None
-            conn.execute("COMMIT")
-        except Exception:
-            conn.execute("ROLLBACK")
-            raise
+                    f"标题超长（{len(t)} > 30 字符）",
+                    code="ORIGINAL_TITLE_TOO_LONG", length=len(t))
+            new_title = t
+        old_schema = v["schema_version"] or 1
+        # N01：hash 输入与 canonical 正文字段一致——v2 正文在
+        # event_text，只 hash hold_text(NULL) 会让不同正文同指纹
+        payload = {"representation": "full", "hold_text": new_text,
+                   "event_text": new_event, "origin": "update",
+                   "original_title": new_title}
+        # 不留档（2026-10-18 她裁定）：就地覆写当前版本行，不插入
+        # 历史版本。版本计数器仍 +1——它是内容换代信号（查看票据/
+        # 回忆 CAS 的防串改依赖它，F01），不是历史档案。
+        new_version = expected_version + 1
+        conn.execute(
+            "UPDATE memory_versions SET version_no=?, hold_text=?,"
+            " original_title=?, payload_hash=?, event_text=?,"
+            " created_at=? WHERE memory_id=? AND version_no=?",
+            (new_version, new_text, new_title,
+             memory.canonical_hash(payload), new_event, now,
+             memory_id, expected_version))
+        conn.execute(
+            "UPDATE memories SET current_version_no=?, memory_date=?,"
+            " date_confidence=?, updated_at=? WHERE memory_id=?",
+            (new_version,
+             m["memory_date"] if memory_date is _UNSET else memory_date,
+             ("unknown" if memory_date is None else m["date_confidence"])
+             if date_confidence is _UNSET else date_confidence,
+             now, memory_id))
+        word_ids = _apply_word_ops(conn, ow_mod, principal_id, memory_id,
+                                   our_words_add, our_words_revise, now)
+        if diary_words is not _UNSET:
+            diary.require_diary(conn, memory_id)
+            diary.replace_words(conn, memory_id, diary_words, principal_id, now)
+        from ..retrieval import field_projection as _fp
+        _fp.build_for_memory(conn, memory_id)
+        memory.rebuild_full_projection(conn, memory_id)
+        audit.record(conn, "memory.updated", principal_id,
+                     resource_id=memory_id,
+                     resource_version=new_version,
+                     payload={"title_changed": original_title is not _UNSET
+                              and new_title != v["original_title"],
+                              "text_changed": text is not None,
+                              "date_changed": memory_date is not _UNSET,
+                              "categories_changed": categories is not _UNSET,
+                              "words_added": len(our_words_add or []),
+                              "words_revised": len(our_words_revise or []),
+                              "in_place": True,
+                              "diary_words_replaced": diary_words is not _UNSET,
+                              **(audit_context or {})})
+        diary_result = diary.get_in_tx(conn, memory_id) if diary_only else None
     # SOL_R31/D3（M06）：提交后增量索引接线（事务外、幂等有界；失败
     # 不回滚写入，缺失向量由 pending 哨兵如实暴露待回填）
     if not is_diary:

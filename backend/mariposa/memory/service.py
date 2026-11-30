@@ -530,6 +530,9 @@ def get(conn, memory_id: str) -> dict:
     cats = categories_mod.list_of(conn, memory_id)
     if cats:
         out["categories"] = cats
+        if "diary" in cats:
+            from .diary import written_date
+            out["written_date"] = written_date(m["created_at"])
     mood = conn.execute(
         "SELECT mood_text, author, captured_at, evidence_state FROM"
         " memory_moods WHERE memory_id=?", (memory_id,)).fetchone()

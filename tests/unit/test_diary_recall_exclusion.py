@@ -4,7 +4,8 @@ from __future__ import annotations
 import pytest
 
 from mariposa import config, db
-from mariposa.errors import NotFound
+from mariposa.capabilities import registry
+from mariposa.errors import Forbidden, NotFound
 from mariposa.identity import service as identity
 from mariposa.memory import detail, listing, service as memory
 from mariposa.recall import revalidation, service as recall
@@ -146,3 +147,31 @@ def test_pre_upgrade_detail_ticket_cannot_reopen_diary(corpus, kind):
     assert caught.value.code == "DETAIL_NOT_RECALLABLE"
     assert detail.read_bucket_direct(journal)["memory_id"] == journal
     assert listing.diary_get(journal)["text"] == "海边灯塔共同散步"
+
+def test_delivered_word_receipt_checks_its_current_diary_parent_and_status(corpus):
+    actor, data = corpus
+    mid = data["sweet"]["memory_id"]
+
+    def call(capability, args):
+        return registry.invoke(actor, capability, args, None)["data"]
+
+    room = "diary-compat"
+    query = {"original_request": "灯塔", "lexical_terms": ["灯塔"], "channels": ["words", "event"],
+             "request_ref": "diary-transition"}
+    packet = call("memory.recall.start", {"query_plan": query, "conversation_scope": room})
+    refs = {card["resource_ref"]: card["memory_ref"] for card in packet["candidates"]}
+    word_ref = next(resource for resource in refs if resource.startswith("our_word:"))
+    args = {"detail_ref": refs[word_ref], "conversation_scope": room, "section": "memory", "view": "model"}
+    assert call("memory.detail.read", args)["kind"] == "word"
+    # v46 allowed recategorization while the delivered receipt was live.
+    # Restore that historical state; all session, receipt and reference IDs above
+    # were issued by the public recall path and stay exactly as delivered.
+    with db.formal() as conn:
+        conn.execute("UPDATE memory_categories SET category='diary' WHERE memory_id=?", (mid,))
+    with pytest.raises(Forbidden) as blocked:
+        call("memory.detail.read", args)
+    assert blocked.value.code == "DETAIL_NOT_RECALLABLE"
+    status = call("memory.recall.status", {"session_id": packet["recall_session_id"], "conversation_scope": room})
+    assert word_ref in status["receipts_revalidated"]["invalid_refs"]
+    assert set(refs).issubset(status["receipts_revalidated"]["invalid_refs"])
+    assert not call("memory.diary.get", {"memory_id": mid})["pinned"]

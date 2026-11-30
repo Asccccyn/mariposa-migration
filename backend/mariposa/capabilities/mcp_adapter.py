@@ -16,10 +16,11 @@ import json
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from ..errors import Forbidden, MariposaError
+from ..errors import Forbidden, IdempotencyConflict, MariposaError
 from ..identity import Principal
 from ..identity import service as identity
 from . import registry
+from .transport import DIARY_WRITES
 
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "mariposa", "version": "0.1.0"}
@@ -120,6 +121,12 @@ def _tools_for(principal: Principal) -> list[dict]:
         schema = input_schemas.schema_for(cap.name) or {
             "type": "object", "properties": {}, "additionalProperties": True}
         description = cap.description
+        if cap.name in DIARY_WRITES:
+            schema = {**schema,
+                      "required": [*schema.get("required", []), "idempotency_key"],
+                      "properties": {**schema["properties"], "idempotency_key": {
+                          "type": "string", "minLength": 1, "maxLength": 256,
+                          "description": "本次保存的操作键。确认或重试时沿用原键和原内容。"}}}
         if cap.name == "memory.hold":
             schema = copy.deepcopy(schema)
             for field in _HOLD_BINDING_FIELDS:
@@ -145,7 +152,7 @@ def _tools_for(principal: Principal) -> list[dict]:
             "description": description,
             "inputSchema": schema,
             "annotations": {"readOnlyHint": not cap.write,
-                            "idempotentHint": cap.idempotent},
+                            "idempotentHint": cap.name in DIARY_WRITES or cap.idempotent},
         })
     return tools
 
@@ -385,15 +392,31 @@ async def handle(request: Request, profile: str) -> JSONResponse:
             import asyncio as _asyncio
             if canonical == "memory.detail.read":
                 arguments = {**arguments, "view": "model"}
+            key = params.get("_client_idempotency_key")
+            if canonical in DIARY_WRITES:
+                # The public tool argument and the legacy transport field
+                # identify the same operation, including older keyed clients.
+                if "idempotency_key" in arguments:
+                    arguments = dict(arguments)
+                    argument_key = arguments.pop("idempotency_key")
+                    if key is not None and key != argument_key:
+                        raise IdempotencyConflict("日记工具和传输层的操作键不一致")
+                    key = argument_key
+                if not isinstance(key, str) or not key.strip() or len(key) > 256:
+                    raise Forbidden("日记写操作需要有效的 idempotency_key",
+                                    code="IDEMPOTENCY_KEY_REQUIRED", http_status=400)
             out = await _asyncio.to_thread(
-                registry.invoke, principal, canonical, arguments,
-                params.get("_client_idempotency_key"),
+                registry.invoke, principal, canonical, arguments, key,
                 default_output_profile="compact_v1")
         except MariposaError as e:
             # Business failures stay tool errors in every negotiated channel.
+            error = {"code": e.code, "message": str(e)}
+            if canonical in DIARY_WRITES:
+                error["detail"] = {field: e.detail[field] for field in
+                                   ("memory_id", "current_version", "current", "pin_summary",
+                                    "diary_operation_status") if field in e.detail}
             return _rpc_result(msg_id, _tool_result(
-                {"ok": False, "error": {"code": e.code, "message": str(e)}},
-                envelope, is_error=True))
+                {"ok": False, "error": error}, envelope, is_error=True))
         # After execution/idempotency: stored receipts and HTTP responses stay canonical.
         from .model_output import project as model_output
         if isinstance(out, dict) and isinstance(out.get("data"), dict):

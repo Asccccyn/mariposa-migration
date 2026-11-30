@@ -170,5 +170,9 @@ def test_legacy_event_date_is_not_presented_as_diary_writing_date(people):
     assert delivered["written_date"] == item["written_date"]
     assert delivered["memory_date"] == item["written_date"]
     assert "late_entry" not in delivered
+    from mariposa.memory import listing
+    card = next(row for row in listing.list_memories()["items"] if row["memory_id"] == item["memory_id"])
+    assert card["memory_date"] == "2020-01-01"
+    assert card["written_date"] == listing.diary_get(item["memory_id"])["written_date"] == delivered["written_date"]
     with db.formal() as conn:
         assert conn.execute("SELECT memory_date FROM memories WHERE memory_id=?", (item["memory_id"],)).fetchone()[0] == "2020-01-01"

@@ -148,7 +148,7 @@ function Drawer({ open, side, onClose, children, glass }: { open: boolean; side:
 /* ---------- 工具 ---------- */
 const fmtTime = (t?: string | null) =>
   t ? t.replace('T', ' ').replace(/\.\d+.*$/, '') : '—'
-const dateOf = (b: Bucket) => b.memory_date || ''
+const dateOf = (b: Bucket) => b.written_date || b.memory_date || ''
 function collectMemoryIds(v: any, out: Set<string>) {
   // 容错提取：relations.list 返回里的 memory 端点
   if (!v || typeof v !== 'object') return

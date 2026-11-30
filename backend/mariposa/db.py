@@ -29,6 +29,17 @@ def formal():
 
 
 @contextmanager
+def formal_write(existing: sqlite3.Connection | None = None):
+    """Join the caller's write transaction, or own one until the block exits."""
+    if existing is not None:
+        yield existing
+        return
+    with formal() as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+
+
+@contextmanager
 def workspace():
     conn = _connect(config.WORKSPACE_DB)
     try:
