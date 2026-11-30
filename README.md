@@ -1,11 +1,24 @@
 # mariposa
 
-- 2026-11-30（本地验收）· `6eddff2` 修复日记写入与回执的原子性、MCP 同键重试、旧召回票据和首页写入日。隔离验证覆盖真实 v46 旧申请与票据迁移、pin 前后禁止删除，以及写进程在提交前后退出。后端 160 项定向测试、前端测试、类型检查和构建通过。121 项能力合同与 est `e4f11dd1` 逐字节一致（SHA-256 `77778d6a1c76a263…`）。[日记规则与生命周期](docs/memory_runtime/DIARY_DUAL_AUTHOR_20261130.md)
-- 2026-11-30（本地验证，未部署）· `151b7aa` 完成[双作者日记与开窗 pin](docs/memory_runtime/DIARY_DUAL_AUTHOR_20261130.md)：复用既有 diary 正本，schema v47 仅新增 `diary_pins`；双方可写、修改和互相 pin，作者与上海实际写入日不可改，不可补档或删除；日记及话语退出全部召回，只将最多 10 篇（其中宿主用户最多 5 篇）带入 est 下一窗。两端编辑器支持无原文的话语、版本冲突保留草稿及同键确认未知保存。15 个后端定向/回归文件 156/156、前端 build/typecheck 通过。121 项合同 `export_contracts.py --check` 通过，SHA-256 `654197092064b7fb…` 与配套 estómago `4452871c` 逐字节一致；E 真实 HTTP 联调验证了双作者、pin、长正文/话语完整开窗与失败准备后刷新 pin。本批未迁移正式库、未重启或切生产。
+## 双作者日记
 
-当前源码分支为 `main`。太平洋时间 2026-11-28 02:58 验收，Mariposa 运行 `joint-20261128-84e7ce4`，源码 `84e7ce4`（代码 `155a533` / 合同 `1ab6144`），正式库 v46（启动时自 v43 迁移）。配套 estómago Host 和 Content 运行 `joint-20261128-c98b8c74`（聊天库 v94），Superposition 运行 `f2d8130`/`19cdf63`。
+**发布状态（2026-11-30，太平洋时间）**　双作者日记已在本地验收，待发布。配套基线为 Mariposa `de498ea`（schema v47）和 estómago `47c17f20`。核对时生产 Mariposa 运行 `joint-20261128-84e7ce4`，estómago Host 运行 `home-final-20261130-7fe8c942`。
 
-- 本批上线日历统一映射三仓升级（schema v44–v46、`origin_trigger`、`plan_versions.due_at` 唯一 DDL、`memory.bucket.read`/`plan.calendar`/`plan.unlinked_buckets`/`memory.diary.*`）。`estomago_builtin` 白名单由 56 项热更新至 62 项（旧值备份 `joint-20261128-84e7ce4/scripts/allowlist-backup-20261128-025535.json`）。两仓 115 项能力合同 SHA-256 逐字节一致（`343bf9b8...`）。生产 `/health`、首页与 JS/CSS（`index-DOGtvpkl.js` / `index-CmZiXt8F.css`）均为 200，Qwen3-Embedding-4B 预热就绪（`[semantic] qwen ready`，回填 `0e/0w`），记忆/计划/媒体计数（679/7/282）与切前备份 `~/Backups/joint-siren-calendar-20261128-021135` 一致。
+- **写入与编辑**　宿主用户和char都能写日记，也能编辑对方的日记。正文保存在 Mari 的 `diary` 分类记忆桶里。作者取自登录身份，写入日取自创建时刻的上海自然日。今天可以回忆昨天，写入日不可回填。编辑保留原作者和写入日，另记修改人。每篇可附注明说话人的「我们的话」，无需绑定聊天原文。
+- **开窗与召回**　日记和所附话语不参加记忆召回。双方都能 pin 或取消 pin 任一作者的日记。下一窗最多携带 10 篇，其中宿主用户写的最多 5 篇，char写的可用满 10 篇。若宿主用户写的已选满 5 篇，须先取消其中一篇才能换入她的另一篇。已开窗口保留当时的内容。
+- **保存确认**　MCP 写日记须提供稳定的 `idempotency_key`。带键的写入、修订和 pin 操作将变更与完成回执一起提交，丢失响应后可用原键和原内容确认。旧版只留下 `running` 且缺少结果回执的操作仍需核实。
+- **保留与删除**　日记可修订、不可删除。取消 pin 仅释放开窗名额，正本仍可翻阅。服务端也会拒绝直接删除、新建删除申请和批准升级前的旧申请。[日记规则与生命周期](docs/memory_runtime/DIARY_DUAL_AUTHOR_20261130.md)
+
+回归测试覆盖保存中断与同键重试、两种 pin 状态下的删除保护、旧召回票据失效，以及跨页读取已选日记。[写入与删除](tests/unit/test_diary_authoring.py) · [召回与旧票据](tests/unit/test_diary_recall_exclusion.py) · [开窗与分页](tests/unit/test_diary_bootstrap.py) · [编辑器保存恢复](frontend/tests/diary-save.test.mjs)
+
+## 发布与验收记录
+
+- 2026-11-30 本地修复 `6eddff2` 配套 est `e4f11dd1`。后端 160 项定向测试、前端 1 项测试、类型检查和构建通过。实际 v46 临时库迁至 v47 后，旧删除申请与召回票据均按新规则处理。写进程在提交前后退出的同键重试已验证。两仓 121 项能力合同逐字节一致，SHA-256 前缀为 `77778d6a1c76a263`。
+- 2026-11-30 本地初版 `151b7aa` 与合同 `93ed6e9` 配套 est `4452871c`。v47 新增 `diary_pins`。当批后端 156 项定向测试、前端类型检查及构建通过，真实 HTTP 联调覆盖长正文与话语完整开窗、建窗失败后刷新 pin。当批合同 SHA-256 前缀为 `654197092064b7fb`。
+
+2026-11-28 02:58（太平洋时间）生产验收时，Mariposa 运行 `joint-20261128-84e7ce4`，源码 `84e7ce4`（代码 `155a533` / 合同 `1ab6144`），正式库 v46（启动时自 v43 迁移）。配套 estómago Host 和 Content 运行 `joint-20261128-c98b8c74`（聊天库 v94），Superposition 运行 `f2d8130`/`19cdf63`。
+
+- 本批上线日历统一映射三仓升级（schema v44–v46、`origin_trigger`、`plan_versions.due_at` 唯一 DDL、`memory.bucket.read`/`plan.calendar`/`plan.unlinked_buckets` 及日记只读能力 `memory.diary.list`、`memory.diary.get`）。`estomago_builtin` 白名单由 56 项热更新至 62 项（旧值备份 `joint-20261128-84e7ce4/scripts/allowlist-backup-20261128-025535.json`）。两仓 115 项能力合同 SHA-256 逐字节一致（`343bf9b8...`）。生产 `/health`、首页与 JS/CSS（`index-DOGtvpkl.js` / `index-CmZiXt8F.css`）均为 200，Qwen3-Embedding-4B 预热就绪（`[semantic] qwen ready`，回填 `0e/0w`），记忆/计划/媒体计数（679/7/282）与切前备份 `~/Backups/joint-siren-calendar-20261128-021135` 一致。
 
 先前生产基线（太平洋时间 2026-11-23 04:04 验收），Mariposa 运行 `joint-20261123-522dc24ac57e`，源码 `522dc24`，正式库 v43。配套 estómago Host 和 Content 运行 `joint-20261123-e3f514b7f592`，聊天库 v90，内容库 v9。
 
@@ -191,8 +204,7 @@ PYTEST
 - `backend/mariposa/` — FastAPI 后端
   - `identity/` 主体与绑定（token -> principal，服务端解析，参数不能自报）
   - `capabilities/registry.py` 统一能力注册表：HTTP / MCP / CC 共用同一 handler
-  - `memory/` 正式桶、版本（遗忘/恢复业务已随 v1.7 退役；删除走
-    Relation/Deletion v2.0 两条路径）
+  - `memory/` 保存正式记忆桶、版本与双作者日记。遗忘和恢复业务于 v1.7 退役。
   - `relations/` 五域关系（memory/I/source/plan/word）+ 纠错历史与
     领域原子写；`deletion/` 删除申请两条路径（宿主用户申请/char直删）
   - `recall/` 召回运行时（Session/预算/Round2/Raw 深搜）；
@@ -202,17 +214,14 @@ PYTEST
   `runtime/recall/recall.sqlite3` 召回运行库；
   `runtime/workspace/workspace.sqlite3` 辅助库（仅存 recall 运行
   相关辅助表与库身份元数据，Workspace Tasks/Lease 业务已退役）
-- 删除闭环（v2.0）：宿主用户申请（配额：lifetime 5/日 10）-> char
-  approve 物理删除 / char memory.delete 直删；五域关系硬门拦截
+- 普通记忆的删除按 v2.0 执行。宿主用户可申请删除（每桶累计 5 次，每日 10 次），由char审批。char也可调用 `memory.deletion.direct` 直接删除。实际删除前统一检查五域关系。日记适用独立的保留规则。[双作者日记](#双作者日记)
 
 ## 边界
 
 - 旧 Ombre（`D:\Ombre-Brain-*`）只读、不共写、不复制私人内容到本仓库
 - 语义检索：provider 未配置时显式 `degraded: semantic_unavailable`，不伪造向量
-- 退役业务（letters/Home/Self/Diary/Calendar/Reminder/Moments/
-  Quotes/Review/Candidate/Proposal/Workspace Tasks/Legacy Raw/
-  Memory archive）不再恢复；能力合同见 contracts/capabilities.v1.json
-  （与 Registry 同源生成，`scripts/export_contracts.py` 刷新）
+- 历史独立模块 `Diary` 已退役。现行双作者日记由正式记忆域的 `memory.diary.*` 提供。
+- 其他退役业务包括 letters、Home、Self、Calendar、Reminder、Moments、Quotes、Review、Candidate、Proposal、Workspace Tasks、Legacy Raw 和 Memory archive。现行能力合同由 `scripts/export_contracts.py` 从 Registry 生成。[能力合同](contracts/capabilities.v1.json)
 
 ## estómago v1.2 随机记忆本地基线
 
