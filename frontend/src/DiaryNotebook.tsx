@@ -184,6 +184,7 @@ function DiaryDeletion({ diary, request, onChanged }: {
         pending.current = null; setUncertain(false); setMessage(errorMessage(e)); onChanged(e.code === 'NOT_FOUND' && !!diary)
       } else if (diarySaveRejected(e, uncertain)) {
         pending.current = null; setUncertain(false); setMessage(errorMessage(e))
+        if (e.code === 'CONFLICT') onChanged(false)
       } else {
         setUncertain(true); setMessage('提交结果待确认，请用原操作重试。')
       }
@@ -306,7 +307,7 @@ export default function DiaryNotebook({ onChanged }: { onChanged: () => void | P
     <div className="flex flex-wrap gap-2">
       {[['', '全部日记'], ['qiaosheng', '宿主用户的日记'], ['jiaming', 'char的日记']].map(([value, label]) => <button key={value} className={`${button} ${author === value ? 'bg-[#f3e6c2]' : ''}`} aria-pressed={author === value} onClick={() => setAuthor(value)}>{label}</button>)}
       <button className={`${button} ${pinnedOnly ? 'bg-[#f3e6c2]' : ''}`} aria-pressed={pinnedOnly} onClick={() => setPinnedOnly(value => !value)}>只看已 pin</button>
-      <button className={button} aria-pressed={unreadOnly} onClick={() => setUnreadOnly(value => !value)}>只看未读</button>
+      <button className={`${button} ${unreadOnly ? 'bg-[#f3e6c2]' : ''}`} aria-pressed={unreadOnly} onClick={() => setUnreadOnly(value => !value)}>只看未读</button>
       <button className={button} disabled={busy} onClick={() => void load()}>刷新</button>
     </div>
     {error && <p role="alert" className="text-sm text-[#a8622c]">{error}</p>}

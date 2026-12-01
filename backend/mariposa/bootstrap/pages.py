@@ -193,7 +193,7 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                     raise Forbidden("该字段仅用于已选日记", code="INVALID_ARGUMENT")
                 if fld not in ("event_text", "our_words", "mood_text", "mood"):
                     raise Forbidden(
-                        f"memory_item.field 必须是 event_text/our_words/mood_text",
+                        "memory_item.field 必须是 event_text/our_words/mood_text/mood",
                         code="INVALID_ARGUMENT", field=fld)
                 off = _cur_int("offset")
                 vv = conn.execute(

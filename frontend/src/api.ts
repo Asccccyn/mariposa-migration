@@ -17,19 +17,37 @@ export const session = {
 export class ApiError extends Error {
   code: string
   detail: Record<string, unknown>
-  constructor(code: string, message: string, detail: Record<string, unknown> = {}) {
+  status?: number
+  constructor(code: string, message: string, detail: Record<string, unknown> = {}, status?: number) {
     super(message)
     this.code = code
     this.detail = detail
+    this.status = status
   }
 }
 
-/** A later gateway rejection cannot settle a previous write whose response was lost. */
+const UNCERTAIN_ERROR_CODES = new Set([
+  'OUTCOME_UNKNOWN',
+  'DIARY_OUTCOME_UNKNOWN',
+  'IDEMPOTENCY_IN_PROGRESS',
+  'MARIPOSA_UNREACHABLE',
+  'SESSION_CHANGED',
+  'INTERNAL',
+  'SERVICE_UNAVAILABLE',
+  'GATEWAY_TIMEOUT',
+  'BAD_GATEWAY',
+])
+
+/** A later gateway rejection cannot settle a previous write whose response was lost.
+ *  On the initial attempt, any structured 4xx domain/validation rejection (outside the
+ *  explicit uncertain-outcome codes) is a definite pre-commit rejection. */
 export function diarySaveRejected(error: unknown, confirming: boolean): error is ApiError {
   if (!(error instanceof ApiError)) return false
   if (error.detail.diary_operation_status === 'not_committed') return true
   if (confirming) return false
-  return /^(SCHEMA_VIOLATION|INVALID_.*|VERSION_CONFLICT|ORIGINAL_TITLE_.*|DIARY_(TEXT_REQUIRED|DATE_IMMUTABLE|CATEGORY_IMMUTABLE|FIELD_NOT_ALLOWED|OWNER_HOST_REQUIRED|NOT_ACTIVE|MOOD_TOO_LONG|AUTHOR_UNKNOWN|DELETE_REASON_REQUIRED)|FORBIDDEN|UNAUTHORIZED|UNAUTHENTICATED|NOT_FOUND|OWNER_MISMATCH|LEGACY_CONTENT_GAP|IDEMPOTENCY_(KEY_REQUIRED|CONFLICT)|RATE_LIMITED|QUOTA_EXCEEDED|MARIPOSA_NOT_CONFIGURED|BODY_TOO_LARGE|bad_request)$/.test(error.code)
+  if (error.status != null && (error.status < 400 || error.status >= 500)) return false
+  if (!error.code || UNCERTAIN_ERROR_CODES.has(error.code) || /^5\d\d$/.test(error.code)) return false
+  return true
 }
 
 function onUnauthorized() {
@@ -48,6 +66,8 @@ export async function login(password: string): Promise<string> {
     throw new ApiError(
       String(body.error || res.status),
       body.error_description || body.error || '登录失败',
+      {},
+      res.status,
     )
   }
   session.token = body.access_token
@@ -89,7 +109,7 @@ export async function api<T = any>(capability: string, args?: object, idem?: str
   if (generation !== session.generation) throw new ApiError('SESSION_CHANGED', '登录身份已改变，请重试')
   if (res.status === 401) {
     onUnauthorized()
-    throw new ApiError('UNAUTHORIZED', '登录已过期，请重新输入密码')
+    throw new ApiError('UNAUTHORIZED', '登录已过期，请重新输入密码', {}, 401)
   }
   const body = await res.json().catch(() => ({}))
   if (!res.ok) {
@@ -97,6 +117,7 @@ export async function api<T = any>(capability: string, args?: object, idem?: str
       String(body.error?.code || res.status),
       String(body.error?.message || body.error?.detail || res.status),
       body.error?.detail || {},
+      res.status,
     )
   }
   if (generation !== session.generation) throw new ApiError('SESSION_CHANGED', '登录身份已改变，请重试')

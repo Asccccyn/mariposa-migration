@@ -429,8 +429,9 @@ async def handle(request: Request, profile: str) -> JSONResponse:
             error = {"code": e.code, "message": str(e)}
             if canonical in DIARY_WRITES:
                 error["detail"] = {field: e.detail[field] for field in
-                                   ("memory_id", "deleted", "current_version", "current", "pin_summary",
-                                    "diary_operation_status") if field in e.detail}
+                                   ("memory_id", "request_id", "deleted", "current_version",
+                                    "current", "pin_summary", "diary_operation_status")
+                                   if field in e.detail}
             return _rpc_result(msg_id, _tool_result(
                 {"ok": False, "error": error}, envelope, is_error=True))
         # After execution/idempotency: stored receipts and HTTP responses stay canonical.

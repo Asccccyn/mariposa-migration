@@ -265,5 +265,16 @@ def test_mcp_unread_projection_and_deleted_terminal_state(actors):
         assert set(opened["our_words"][0]) == {"word_id", "speaker", "text"}
         assert rpc("list", {})["data"]["items"] == []
         assert len(rpc("list", {"unread_only": False})["data"]["items"]) == 2
+        first_req = rpc(
+            "delete",
+            {"memory_id": peer["memory_id"], "reason": "重复申请检查", "idempotency_key": "mcp-req-1"},
+        )["data"]
+        dup_req = rpc(
+            "delete",
+            {"memory_id": peer["memory_id"], "reason": "第二次申请", "idempotency_key": "mcp-req-2"},
+        )
+        assert dup_req["ok"] is False
+        assert dup_req["error"]["code"] == "CONFLICT"
+        assert dup_req["error"]["detail"]["request_id"] == first_req["request_id"]
         rpc("delete", {"memory_id": own["memory_id"], "idempotency_key": "mcp-delete"})
         assert rpc("create", args)["error"]["detail"]["deleted"] is True
