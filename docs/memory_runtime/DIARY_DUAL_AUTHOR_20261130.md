@@ -68,7 +68,7 @@ v51 为仍在库且原作者可核实的旧通用日记补记创建事实，使�
 | `memory.diary.delete.withdraw` | `request_id`；发起方撤回 `pending` 申请 |
 | `memory.diary.owner.{list,get,create,update,pin,delete,delete.list,delete.decide,delete.withdraw}` | 仅 est 用户页面的可信宿主映射（读写均以 `qiaosheng` 身份执行，保证已读态与删除审批身份不与模型串用）；MCP 发现与执行均拒绝 |
 
-“我们的话”每条使用 speaker（qiaosheng / jiaming）和 text；编辑已有条目带 word_id。
+“我们的话”每条使用 speaker（qiaosheng / jiaming）和 text，编辑已有条目带 word_id。更新时省略 `our_words` 会保留原话，显式提交 `[]` 会清空。网页取得带稳定 ID 的完整话语后，才可提交整组修改。
 日记的原作者与话语中的说话人是两个不同字段，不能混用。
 
 est 继续使用已有 estomago_builtin 服务绑定。owner 专属能力要求：

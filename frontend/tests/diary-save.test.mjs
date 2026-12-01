@@ -1,7 +1,30 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { api, ApiError } from '../src/api.ts'
-import { createDiaryOperations, diaryWriteRejected } from '../../contracts/diary-operations.mjs'
+import { createDiaryOperations, diaryWordsPatch, diaryWriteRejected, storedDiaryWords } from '../../contracts/diary-operations.mjs'
+import { validDiaryReceipt } from '../../contracts/diary-receipts.mjs'
+
+test('标题和申请理由以 Mari 存储的 Unicode 空白规则核对', () => {
+  const actor = 'qiaosheng'
+  for (const [input, stored] of [['\u0085标题\u001f', '标题'], ['\ufeff标题\ufeff', '\ufeff标题\ufeff']]) {
+    const entry = { memory_id:'d1', version:1, author:actor, written_date:'2026-12-01', original_title:stored, text:'正文' }
+    assert.ok(validDiaryReceipt('create', {original_title:input}, actor, entry))
+    assert.equal(validDiaryReceipt('create', {original_title:'另一个标题'}, actor, entry), false)
+    const request = { memory_id:'d1', request_id:'r1', status:'pending', requester_principal:actor, approver_principal:'jiaming', reason:stored }
+    const receipt = { memory_id:'d1', request_id:'r1', status:'pending_approval', deleted:false, request }
+    assert.ok(validDiaryReceipt('delete', {memory_id:'d1',reason:input}, actor, receipt))
+  }
+})
+
+test('只有基于可核实话语的修改才替换整组', () => {
+  const word = { word_id:'w1', speaker:'jiaming', text:'原话' }
+  for (const source of [undefined, [{speaker:'jiaming',text:'缺少身份'}], [word, word]]) {
+    assert.deepEqual(diaryWordsPatch(storedDiaryWords(source), []), {})
+  }
+  const original = storedDiaryWords([word])
+  assert.deepEqual(diaryWordsPatch(original, [{...word}]), {})
+  assert.deepEqual(diaryWordsPatch(original, []), {our_words:[]})
+})
 
 test('首次明确拒绝可改草稿，确认期间只有该操作键的回滚证明能解锁', () => {
   for (const code of ['BODY_TOO_LARGE', 'RATE_LIMITED', 'FORBIDDEN', 'CONFLICT', 'DIARY_AUTHOR_UNKNOWN', 'DIARY_PIN_LIMIT']) {

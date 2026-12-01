@@ -1,5 +1,27 @@
 import { validDiaryReceipt } from './diary-receipts.mjs'
 
+// An update replaces the whole word list. An omitted list leaves the stored words alone.
+export function storedDiaryWords(value) {
+  if (!Array.isArray(value)) return undefined
+  const ids = new Set()
+  for (const word of value) {
+    if (!word || typeof word.word_id !== 'string' || !word.word_id || ids.has(word.word_id)
+        || !['qiaosheng', 'jiaming'].includes(word.speaker) || typeof word.text !== 'string') return undefined
+    ids.add(word.word_id)
+  }
+  return value
+}
+
+export function diaryWordsPatch(original, draft) {
+  if (!original) return {}
+  const unchanged = original.length === draft.length && original.every((word, index) => {
+    const next = draft[index]
+    return word.word_id === next.word_id && word.speaker === next.speaker && word.text === next.text
+  })
+  if (unchanged) return {}
+  return { our_words: draft.map(({ word_id, speaker, text }) => ({ ...(word_id ? { word_id } : {}), speaker, text })) }
+}
+
 const uncertainCodes = new Set([
   'OUTCOME_UNKNOWN', 'DIARY_OUTCOME_UNKNOWN', 'IDEMPOTENCY_IN_PROGRESS', 'MARIPOSA_UNREACHABLE',
   'SESSION_CHANGED', 'INTERNAL', 'SERVICE_UNAVAILABLE', 'GATEWAY_TIMEOUT', 'BAD_GATEWAY',

@@ -19,6 +19,13 @@ function matches(schema, value) {
   }
 }
 
+function storedText(value) {
+  // Python str.strip() uses Unicode White_Space plus the four information separators.
+  return typeof value === 'string'
+    ? value.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, '')
+    : undefined
+}
+
 export function validDiaryReceipt(action, args, actor, result, target) {
   const schema = contract.actions[action]
   if (!schema || !matches(schema, result) || !['qiaosheng', 'jiaming'].includes(actor)) return false
@@ -26,7 +33,7 @@ export function validDiaryReceipt(action, args, actor, result, target) {
   if (targetId && result.memory_id !== targetId) return false
   if (action === 'create' || action === 'update') {
     return result.author === actor && result.version === (action === 'create' ? 1 : args.expected_version + 1)
-      && (!args.original_title || result.original_title === args.original_title.trim())
+      && (!args.original_title || result.original_title === storedText(args.original_title))
   }
   if (action === 'pin') return result.pinned === args.pinned
   if (result.status === 'deleted') return action === 'delete' && result.author === actor
@@ -36,7 +43,7 @@ export function validDiaryReceipt(action, args, actor, result, target) {
   if (request.status !== status || request.request_id !== result.request_id || request.memory_id !== result.memory_id
       || request.requester_principal === request.approver_principal || (args.request_id && result.request_id !== args.request_id)
       || (status === 'approved' && !result.deleted) || (status === 'pending' && result.deleted)) return false
-  if (action === 'delete') return request.requester_principal === actor && request.reason === args.reason?.trim()
+  if (action === 'delete') return request.requester_principal === actor && request.reason === storedText(args.reason)
   if (action === 'delete.withdraw') return status === 'withdrawn' && request.requester_principal === actor
   return action === 'delete.decide' && request.approver_principal === actor
     && status === (args.decision === 'approve' ? 'approved' : 'rejected')

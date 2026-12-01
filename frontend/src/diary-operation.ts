@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react'
-import { createDiaryOperations } from '../../contracts/diary-operations.mjs'
+import { createDiaryOperations, type DiaryWord } from '../../contracts/diary-operations.mjs'
 import { api, capabilityBody, operationId, session } from './api'
 
-export type DiaryWord = { word_id?: string; speaker: 'jiaming' | 'qiaosheng'; text: string }
+export type { DiaryWord }
 type DiaryDraft = { title: string; text: string; mood: string; words: DiaryWord[] }
 type Action = 'create' | 'update' | 'pin' | 'delete' | 'delete.decide' | 'delete.withdraw'
 type Intent = { action: Action; args: Record<string, unknown>; draft?: DiaryDraft; target?: object }
