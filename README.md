@@ -1,12 +1,14 @@
 # mariposa
 
+**春季跨天日历生产基线 · 2026-12-01 08:01 PST**　estómago Host `spring-spans-20261201-65545890` 配套 Mariposa `spring-spans-20261201-a2ba60b`。春季月图按记忆正本的起止日期画两日木桥和连续花篱，事件发生日仍独立计段。对照正本验收三、四、五月分别为 6、14、4 条相交记录，四月至五月的同一条记忆在两个月均可查看。
+
 **日记修复开发基线 · 2026-12-01（待发布）**　`ab4c6e1` 配套 estómago `2253a0c7`。只改标题或正文会保留原话，主动清空仍替换整组。网页与模型按 Mari 的 Unicode 空白规则确认原键。包含跨日事件区间投影 `98ea325`。
 
 **日记开发复审基线 · 2026-12-01（待发布）**　`bef266d` 配套 estómago `a289f3a4`。两个网页共用原键确认流程，日记详情与 pin 开窗直接装配文字心情。普通记忆继续使用其标签、事件日与补录展示。库版本 v51。
 
 **日记重构开发基线 · 2026-12-01（待发布）**　`e130f5e` 配套 estómago `eec4127f`。Mari v51 统一各写动作的成功回执与历史创建事实，保留事件日日历和原文字心情。能力制品同时发布供两个网页和模型使用的回执合同。参见 [日记合同](docs/memory_runtime/DIARY_DUAL_AUTHOR_20261130.md)。
 
-**当前日历生产基线 · 2026-12-01 05:05 PST**　`event-calendar-20261201-42aeb5d`、配套 estómago `event-calendar-20261201-ac0696f4`。开发代码 `e5bcb94`。月接口 `memory.calendar.jiaming_events` 按正本 `memory_date` 投影char的有效普通记忆，每日分别返回 `confirmed` 和 `unverified`；心跳、自动唤醒、日记、计划及无事件日记录不进入主素材。回溯补记与历史导入适用相同规则，修正事件日期后随正本移动。线上核对 656 条，正式库仍为 v49。
+**上一版事件日日历 · 2026-12-01 05:05 PST**　`event-calendar-20261201-42aeb5d`、配套 estómago `event-calendar-20261201-ac0696f4`。开发代码 `e5bcb94`。月接口 `memory.calendar.jiaming_events` 按正本 `memory_date` 投影char的有效普通记忆，每日分别返回 `confirmed` 和 `unverified`；心跳、自动唤醒、日记、计划及无事件日记录不进入主素材。回溯补记与历史导入适用相同规则，修正事件日期后随正本移动。线上核对 656 条，正式库仍为 v49。
 
 **上一版日历生产基线 · 2026-12-01 04:30 PST**　`calendar-20261201-b25b974`（生产代码 `f7d3b0d`，开发对应 `f39a55e`）从原线上 v49 增加上海写入日统计。配套 estómago Host `calendar-20261201-81c7eb8d`。正式库保持 v49；前端 dist、召回资源和原事件日日历沿用上次生产基线。源站健康和首页均为 200，十一月、十二月的 `jiaming_writes` 与正式库逐日相符。切换回执及热备见 `~/Backups/calendar-cutover-20261201-0418`。
 
@@ -28,6 +30,8 @@
 回归测试覆盖自由心情与 pin 开窗、双向对称未读与 `owner` 身份隔离、自删直删与删对方审批/撤回、日历上海日期聚合、原位覆写清多版本、保存中断同键重试、旧召回票据失效及跨页读取。[审计整改专项](tests/unit/test_diary_audit_enhancements.py) · [写入与保护](tests/unit/test_diary_authoring.py) · [召回与旧票据](tests/unit/test_diary_recall_exclusion.py) · [开窗与分页](tests/unit/test_diary_bootstrap.py) · [编辑器保存恢复](frontend/tests/diary-save.test.mjs)
 
 ## 发布与验收记录
+
+- 2026-12-01 08:01 PST（已上线）· 春季跨天记忆。estómago 开发与界面 `65545890`，Mariposa 开发 `98ea325`、合同 `21da9db`，正式记忆服务从 v49 基线移入 `c12cdb2` 并配对合同 `a2ba60b`。回退至上一版后修正验收脚本并重新切换，通过正式逐日比对，聊天库 v98、记忆库 v49。
 
 - **2026-11-30 23:41 PST 生产验收（她授权「切生产」）**：Mariposa 切至 `diary-20261130-7205d60`（归档 `ffa1722` / 代码 `7205d60`，PID `31665`，正式库自 v46 迁至 **v49**），配套 estómago Host（PID `31997`）与 Content（PID `31985`）切至 `diary-20261130-5233791e`（归档 `5233791e`，聊天库 v96）。切前五库 `VACUUM INTO` 热备及 `quick_check` 全通过（`~/Backups/diary-cutover-20261130-233857`）。切后正式库外键检查 0 错，记忆/日记/计划/原文消息计数一致（`683/21/7/53841`），v49 已解除历史日记 8 条原文绑定与 37 条话语出处并补齐 21 条已知作者已读；`estomago_builtin`（`bdg_ab9949216e61bf2a5ee9`）白名单热更新 62→79 项（旧值备份 `diary-20261130-7205d60/scripts/allowlist-backup-20261130-234052.json`）。`/health`、首页 HTML 及重建前端静态资源（`index-ZvUPK9XM.js` / `index-0mjSAX5U.css`）均为 200，Qwen3-Embedding-4B 预热就绪（`[semantic] qwen ready`，回填 `0e/0w`）。
 - 2026-11-30 二轮复审重构 `7205d60` 配套 est `f5a61bf0`：前端错误判定从正则白名单改为结构化不确定码 + HTTP 状态（消除 `CONFLICT` 误锁重试），MCP 重复删除申请 `CONFLICT` 补齐 `request_id`，`pages.py` 与未读按钮高亮同步修正。合同检查 132 项、56 项定向后端测试、前端单测与类型检查通过。
