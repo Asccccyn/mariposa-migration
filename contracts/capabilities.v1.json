@@ -1,12 +1,14 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "d45afcd4171af43b2275463b35bcd0db0083a799",
+  "source_commit": "c2521b96b6a9332e12cb2f1178b900de300bf3da",
   "source_files": {
-    "backend/mariposa/capabilities/registry.py": "cb1f65a1d56ea9e22d9c5a5e354422d076a74c79cc403fcec0f5f0d1975ab36f",
-    "backend/mariposa/capabilities/input_schemas.py": "657dc0cfde185d4eab99bbf55449f67494b1a2738c93fa1d73d535021d22a4c8",
+    "backend/mariposa/capabilities/registry.py": "e8fcff80a90c16d92f990e81a4f9a271a9ee90acac2c117cfe87907c2284c576",
+    "backend/mariposa/capabilities/input_schemas.py": "4e7aa4e650185ce30a7cece1d6d8ee4b7ef28806a9c223577aa1d191d0802376",
+    "backend/mariposa/capabilities/transport.py": "a612863467442c9996e7f58091f2c3459eff11c2eea9ed65f84838d2a565f0e3",
+    "backend/mariposa/memory/extras.py": "0d48af501c6ddd72890f9c4d46ede1dc69a7fc3cb5e6e502e89132f86d6cbe1f",
     "backend/mariposa/memory/categories.py": "58350606625d9bbe2462c79db6d73cd05a6cd436eb17808791dfe1cb79d779af",
-    "backend/mariposa/memory/service.py": "e156f5243d87b5d27d73cb1b30b0db778323e92a566449c4c1cac9a23bb236ff",
+    "backend/mariposa/memory/service.py": "a9e898e5a47b1892ea94791b6100da4a17c513070395d034f738c0dcb095ec81",
     "backend/mariposa/memory/relations.py": "437a58ae6603f572e2519db6db6c828aa42eda7746bb6a7cfe5e39aebdfdd527",
     "backend/mariposa/plans/service.py": "cfe4c4ccde671c2527773b0acbc011cc4cbe50c1c623eff4d0fad387534d846b",
     "backend/mariposa/canonical.py": "ffbc168159027603e01a9426a56573065928f6fca518840007e90267e0372926",
@@ -14,9 +16,9 @@
     "backend/mariposa/retrieval/query_plan.py": "aeeb426055278665f23dcf74a02f38f8ba7f3d86ec1038c9045d8e7fd8d0d8e8",
     "backend/mariposa/recall/round2.py": "01f1f89ce4d2474573facec4bbec97d83888e427d5d9399e0da05086d0a7d85b",
     "backend/mariposa/config.py": "b79e208555ed24d5a1cb7667f73b710b1baffb92cffe9308b33d0bedeac94d02",
-    "backend/mariposa/memory/diary.py": "afe9a38b597e07f8de9a32ba1e73effb66de7ddf36dd93c9665e0975db73ece5",
-    "backend/mariposa/memory/listing.py": "ca776f0426bf84c9a81e1d0ba60ce31a57099a9ea44b1eace3f2e72cdf6ba804",
-    "scripts/export_contracts.py": "84359aaf1cf44f2439b116e1253fd0bb6380cf6610a3ccb223b6c2be32bec056"
+    "backend/mariposa/memory/diary.py": "d1e439245a13b82697c4940b8999c6c685a2712a021041f070764a8f532dd607",
+    "backend/mariposa/memory/listing.py": "7687ed1694108f6d49ecd3fd3c3eb5d5fc59e9578b00721c72fe8b506a1fb2fd",
+    "scripts/export_contracts.py": "62682b143ec8af2189f6fcd3c2c3f629622c7819f5c4efc672bcc16c648e8f89"
   },
   "capabilities": [
     {
@@ -1788,13 +1790,14 @@
       "write": false,
       "status": "available",
       "idempotent": false,
-      "description": "日记本按写入时间分页，可按作者、未读与 pin 筛选；日记不参加召回",
+      "description": "日记本按写入时间分页；references_only 只投影首次创建事实，供新动态汇集",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "references_only": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "仅返回一次性的日记创建事实，不返回正文或更新活动"
           },
           "author": {
             "type": "string",
@@ -2088,7 +2091,8 @@
         "additionalProperties": false,
         "properties": {
           "references_only": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "仅返回一次性的日记创建事实，不返回正文或更新活动"
           },
           "author": {
             "type": "string",
@@ -2290,7 +2294,7 @@
       "write": true,
       "status": "available",
       "idempotent": true,
-      "description": "按 expected_version 原地覆盖日记正文/标题/心情/我们的话，保留原作者与写入日，不留旧版",
+      "description": "仅原作者可按 expected_version 编辑同一篇日记；保留作者及首次写入日，编辑不提醒",
       "input_schema": {
         "type": "object",
         "additionalProperties": false,
@@ -2476,13 +2480,11 @@
                 "plan",
                 "sex",
                 "anniversary",
-                "reloplay",
-                "diary"
+                "reloplay"
               ]
             },
-            "description": "普通分类可并列多选；diary、reloplay 各自单分类隔离。daily=日常；milestone=关系重大转折或对我们是什么有新结论；第一次归 anniversary，争吵不归此类；sad=事件本身是难过的；sweet=事件本身温柔、亲密或被爱；当时情绪另写心情；date=约会；plan=计划桶，须以 plan_ids 绑定已有计划；sex=做爱；anniversary=纪念日、值得纪念的时刻或第一次；reloplay=角色扮演的虚构剧情；diary=成篇的信或日记，一篇一桶",
+            "description": "普通分类可并列多选；reloplay 单分类隔离。daily=日常；milestone=关系重大转折或对我们是什么有新结论；第一次归 anniversary，争吵不归此类；sad=事件本身是难过的；sweet=事件本身温柔、亲密或被爱；当时情绪另写心情；date=约会；plan=计划桶，须以 plan_ids 绑定已有计划；sex=做爱；anniversary=纪念日、值得纪念的时刻或第一次；reloplay=角色扮演的虚构剧情",
             "x-exclusive": [
-              "diary",
               "reloplay"
             ]
           },
@@ -2566,7 +2568,7 @@
               "contemporaneous",
               "retrospective"
             ],
-            "description": "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。日记例外：只能 contemporaneous 且不传日期/发生区间；建议用 memory.diary.create。"
+            "description": "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。"
           },
           "operation_id": {
             "type": "string",
