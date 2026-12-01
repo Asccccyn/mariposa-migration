@@ -1,7 +1,7 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "98ea32538db5a15549d134f8594202107e056615",
+  "source_commit": "ab4c6e1ca621788277532d9a24e6b4f8b8d3dd93",
   "source_files": {
     "backend/mariposa/capabilities/registry.py": "e8fcff80a90c16d92f990e81a4f9a271a9ee90acac2c117cfe87907c2284c576",
     "backend/mariposa/capabilities/input_schemas.py": "4e7aa4e650185ce30a7cece1d6d8ee4b7ef28806a9c223577aa1d191d0802376",
@@ -20,10 +20,10 @@
     "backend/mariposa/memory/listing.py": "b69d5a9f9720f91fae819b51a251b8a88b78dd6a72c9b6b82f6cc4dc7f2e6ba9",
     "scripts/export_contracts.py": "9a85cf4a5e67ce03d2d321d5442d2141b9b3bd8b5715a2f1ac173069d7cd71cb",
     "contracts/diary-receipts.json": "b9fc07ffc8d13733d18f9f989b62f1c7771b370b114131e12fb4a1b6ace91b70",
-    "contracts/diary-receipts.mjs": "17b22e8e632c74b40851b03b4bbaa12d5ff91021cab2dc4d7a121fb9e9e725c7",
+    "contracts/diary-receipts.mjs": "64bedeb8c7a9fd08f76822ff04b66c2b88f361c004b120566357554a06a4063d",
     "contracts/diary-receipts.d.mts": "89d36fe135bf22e6842d77fd1de70b42791f8e2eca5a147f450603e4adb3127d",
-    "contracts/diary-operations.mjs": "d9c25ec1986480f3ea112526aec53fce14d72abd0bcaf2b9ab24ecd39bf32dbb",
-    "contracts/diary-operations.d.mts": "db11276f9291bb715e76c0dfd2d36142e81def2dc1ac96e139e5d415ab8d9921"
+    "contracts/diary-operations.mjs": "41a2841875112210fd2756007c60bc5714de231747101250ff4e83fd8f45ddd1",
+    "contracts/diary-operations.d.mts": "0e5b5e16cb7b23c82cf42687e3fe3a42697e99617f4d035c694983efcda15de1"
   },
   "$defs": {
     "entry": {
