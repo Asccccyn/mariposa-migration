@@ -2,14 +2,14 @@
 
 ## 双作者日记
 
-**发布状态（2026-11-30，太平洋时间）**　双作者日记已在本地验收，待发布。配套基线为 Mariposa `de498ea`（schema v47）和 estómago `47c17f20`。核对时生产 Mariposa 运行 `joint-20261128-84e7ce4`，estómago Host 运行 `home-final-20261130-7fe8c942`。
+**发布状态（2026-11-30，太平洋时间）**　双作者日记及审计整改已在本地验收，待发布。配套基线为 Mariposa `d90acb3`（schema v48，132 项能力合同）和 estómago `583542d1`（库 v96）。核对时生产 Mariposa 运行 `joint-20261128-84e7ce4`（v46），estómago Host 运行 `home-final-20261130-7fe8c942`（静态热更新 `469bce92`）。
 
-- **写入与编辑**　宿主用户和char都能写日记，也能编辑对方的日记。正文保存在 Mari 的 `diary` 分类记忆桶里。作者取自登录身份，写入日取自创建时刻的上海自然日。今天可以回忆昨天，写入日不可回填。编辑保留原作者和写入日，另记修改人。每篇可附注明说话人的「我们的话」，无需绑定聊天原文。
-- **开窗与召回**　日记和所附话语不参加记忆召回。双方都能 pin 或取消 pin 任一作者的日记。下一窗最多携带 10 篇，其中宿主用户写的最多 5 篇，char写的可用满 10 篇。若宿主用户写的已选满 5 篇，须先取消其中一篇才能换入她的另一篇。已开窗口保留当时的内容。
-- **保存确认**　MCP 写日记须提供稳定的 `idempotency_key`。带键的写入、修订和 pin 操作将变更与完成回执一起提交，丢失响应后可用原键和原内容确认。旧版只留下 `running` 且缺少结果回执的操作仍需核实。
-- **保留与删除**　日记可修订、不可删除。取消 pin 仅释放开窗名额，正本仍可翻阅。服务端也会拒绝直接删除、新建删除申请和批准升级前的旧申请。[日记规则与生命周期](docs/memory_runtime/DIARY_DUAL_AUTHOR_20261130.md)
+- **写入、自由心情与编辑**　宿主用户和char都能写日记，也能编辑对方的日记。正文保存在 Mari 的 `diary` 分类记忆桶里。作者取自登录身份，写入日取自创建时刻的上海自然日；今天可以回忆昨天，写入日不可回填。编辑原位覆写并清理历史多版本行，保留原作者和写入日，另记修改人。每篇可附轻量自由心情 `mood`（`diary_moods`，≤200 字符）及注明说话人的「我们的话」，无需绑定聊天原文。
+- **双向未读、日历与召回**　`diary_reads` 按阅读者记录已读：写完与修改对操作者自读、对另一方初始未读，修改不重置对方已读；用户网页通过 `memory.diary.owner.{list,get}` 隔离读取身份。`memory.diary.calendar` 按上海写入日聚合日记（含心跳写入）供日历展示。日记和所附话语不参加记忆召回或普通记忆心跳。
+- **开窗 pin**　双方都能 pin 或取消 pin 任一作者的日记。下一窗最多携带 10 篇（含标题、写入日、心情、正文、我们的话），其中宿主用户写的最多 5 篇，char写的可用满 10 篇。若宿主用户写的已选满 5 篇，须先取消其中一篇才能换入她的另一篇。已开窗口保留当时的内容。
+- **保存确认与对称删除**　MCP 日记写能力须提供稳定的 `idempotency_key`，变更与完成回执同事务提交，丢失响应后可用原键和原内容确认（若目标后续已删则返回 `OPERATION_REPLAY_STALE` 且 `deleted: true`）。日记适用专用对称删除生命周期（`memory.diary.delete*`）：删自己写的直接物理删除（同事务清理 `diary_pins`/`diary_reads`/`diary_moods`/子表与索引），删对方写的须填理由并由原作者审批（`approve` 物理删除、`reject` 必填拒绝理由，发起方可 `withdraw`）。通用 `memory.deletion.*` 与改类绕过继续拒绝日记。[日记规则与生命周期](docs/memory_runtime/DIARY_DUAL_AUTHOR_20261130.md)
 
-回归测试覆盖保存中断与同键重试、两种 pin 状态下的删除保护、旧召回票据失效，以及跨页读取已选日记。[写入与删除](tests/unit/test_diary_authoring.py) · [召回与旧票据](tests/unit/test_diary_recall_exclusion.py) · [开窗与分页](tests/unit/test_diary_bootstrap.py) · [编辑器保存恢复](frontend/tests/diary-save.test.mjs)
+回归测试覆盖自由心情与 pin 开窗、双向对称未读与 `owner` 身份隔离、自删直删与删对方审批/撤回、日历上海日期聚合、原位覆写清多版本、保存中断同键重试、旧召回票据失效及跨页读取。[审计整改专项](tests/unit/test_diary_audit_enhancements.py) · [写入与保护](tests/unit/test_diary_authoring.py) · [召回与旧票据](tests/unit/test_diary_recall_exclusion.py) · [开窗与分页](tests/unit/test_diary_bootstrap.py) · [编辑器保存恢复](frontend/tests/diary-save.test.mjs)
 
 ## 发布与验收记录
 
@@ -215,7 +215,7 @@ PYTEST
   `runtime/recall/recall.sqlite3` 召回运行库；
   `runtime/workspace/workspace.sqlite3` 辅助库（仅存 recall 运行
   相关辅助表与库身份元数据，Workspace Tasks/Lease 业务已退役）
-- 普通记忆的删除按 v2.0 执行。宿主用户可申请删除（每桶累计 5 次，每日 10 次），由char审批。char也可调用 `memory.deletion.direct` 直接删除。实际删除前统一检查五域关系。日记适用独立的保留规则。[双作者日记](#双作者日记)
+- 普通记忆的删除按 v2.0 执行。宿主用户可申请删除（每桶累计 5 次，每日 10 次），由char审批。char也可调用 `memory.deletion.direct` 直接删除。实际删除前统一检查五域关系。日记适用独立的对称删除生命周期（自删直删、删对方需原作者审批；通用删除接口仍拒绝日记）。[双作者日记](#双作者日记)
 
 ## 边界
 
