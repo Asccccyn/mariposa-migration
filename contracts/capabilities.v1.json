@@ -1,11 +1,11 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "e5bcb9495100e65a53469728e62d1ddf7da23edd",
+  "source_commit": "e130f5e13c0620e3b46749c5fa75119b206f6467",
   "source_files": {
     "backend/mariposa/capabilities/registry.py": "e8fcff80a90c16d92f990e81a4f9a271a9ee90acac2c117cfe87907c2284c576",
     "backend/mariposa/capabilities/input_schemas.py": "4e7aa4e650185ce30a7cece1d6d8ee4b7ef28806a9c223577aa1d191d0802376",
-    "backend/mariposa/capabilities/transport.py": "a612863467442c9996e7f58091f2c3459eff11c2eea9ed65f84838d2a565f0e3",
+    "backend/mariposa/capabilities/transport.py": "11e0b01f04ccc9547b0e5c13f9df412091c0926fc3c8258d6a114bcfe82b2b40",
     "backend/mariposa/memory/extras.py": "0d48af501c6ddd72890f9c4d46ede1dc69a7fc3cb5e6e502e89132f86d6cbe1f",
     "backend/mariposa/memory/categories.py": "58350606625d9bbe2462c79db6d73cd05a6cd436eb17808791dfe1cb79d779af",
     "backend/mariposa/memory/service.py": "a9e898e5a47b1892ea94791b6100da4a17c513070395d034f738c0dcb095ec81",
@@ -16,9 +16,207 @@
     "backend/mariposa/retrieval/query_plan.py": "aeeb426055278665f23dcf74a02f38f8ba7f3d86ec1038c9045d8e7fd8d0d8e8",
     "backend/mariposa/recall/round2.py": "01f1f89ce4d2474573facec4bbec97d83888e427d5d9399e0da05086d0a7d85b",
     "backend/mariposa/config.py": "b79e208555ed24d5a1cb7667f73b710b1baffb92cffe9308b33d0bedeac94d02",
-    "backend/mariposa/memory/diary.py": "d1e439245a13b82697c4940b8999c6c685a2712a021041f070764a8f532dd607",
-    "backend/mariposa/memory/listing.py": "1e7271695546344a33e0a916fa690c2ccd59fe28bdbf3e57c81fc5e7756dd547",
-    "scripts/export_contracts.py": "62682b143ec8af2189f6fcd3c2c3f629622c7819f5c4efc672bcc16c648e8f89"
+    "backend/mariposa/memory/diary.py": "55de8e1b73736ebbd53f0fdcfb105e89e7064e90d638067e24e76f1d202eba13",
+    "backend/mariposa/memory/listing.py": "3e8b52b8928a9aacd00a8469a96ec14bb67e2ddc1fc48cd407567c0e6442ac55",
+    "scripts/export_contracts.py": "3be1412009811e7420914ff10a99637b0ded0940fe07bf3da43b038baf066c36",
+    "contracts/diary-receipts.json": "b9fc07ffc8d13733d18f9f989b62f1c7771b370b114131e12fb4a1b6ace91b70",
+    "contracts/diary-receipts.mjs": "17b22e8e632c74b40851b03b4bbaa12d5ff91021cab2dc4d7a121fb9e9e725c7",
+    "contracts/diary-receipts.d.mts": "89d36fe135bf22e6842d77fd1de70b42791f8e2eca5a147f450603e4adb3127d"
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "version",
+        "author",
+        "written_date",
+        "original_title",
+        "text"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "author": {
+          "enum": [
+            "jiaming",
+            "qiaosheng"
+          ]
+        },
+        "written_date": {
+          "type": "string",
+          "minLength": 1
+        },
+        "original_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "pin": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "pinned",
+        "pin_summary"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "pin_summary": {
+          "type": "object",
+          "required": [
+            "total",
+            "qiaosheng",
+            "limit",
+            "qiaosheng_limit"
+          ],
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "qiaosheng": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "qiaosheng_limit": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "selfDelete": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "status",
+        "deleted",
+        "author"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "const": "deleted"
+        },
+        "deleted": {
+          "const": true
+        },
+        "author": {
+          "enum": [
+            "jiaming",
+            "qiaosheng"
+          ]
+        }
+      }
+    },
+    "application": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "request_id",
+        "status",
+        "deleted",
+        "request"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "pending_approval",
+            "approved",
+            "rejected",
+            "superseded",
+            "withdrawn"
+          ]
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "request": {
+          "type": "object",
+          "required": [
+            "memory_id",
+            "request_id",
+            "status",
+            "requester_principal",
+            "approver_principal",
+            "reason"
+          ],
+          "properties": {
+            "memory_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "approved",
+                "rejected",
+                "superseded",
+                "withdrawn"
+              ]
+            },
+            "requester_principal": {
+              "enum": [
+                "jiaming",
+                "qiaosheng"
+              ]
+            },
+            "approver_principal": {
+              "enum": [
+                "jiaming",
+                "qiaosheng"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
   },
   "capabilities": [
     {
@@ -1617,6 +1815,9 @@
             }
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/entry"
       }
     },
     {
@@ -1647,6 +1848,16 @@
             "maxLength": 500
           }
         }
+      },
+      "output_schema": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/selfDelete"
+          },
+          {
+            "$ref": "#/$defs/application"
+          }
+        ]
       }
     },
     {
@@ -1685,6 +1896,9 @@
             "maxLength": 500
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/application"
       }
     },
     {
@@ -1750,6 +1964,9 @@
             "minLength": 1
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/application"
       }
     },
     {
@@ -1918,6 +2135,9 @@
             }
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/entry"
       }
     },
     {
@@ -1947,6 +2167,16 @@
             "maxLength": 500
           }
         }
+      },
+      "output_schema": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/selfDelete"
+          },
+          {
+            "$ref": "#/$defs/application"
+          }
+        ]
       }
     },
     {
@@ -1984,6 +2214,9 @@
             "maxLength": 500
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/application"
       }
     },
     {
@@ -2047,6 +2280,9 @@
             "minLength": 1
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/application"
       }
     },
     {
@@ -2176,6 +2412,9 @@
             "type": "boolean"
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/pin"
       }
     },
     {
@@ -2253,6 +2492,9 @@
             }
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/entry"
       }
     },
     {
@@ -2282,6 +2524,9 @@
             "type": "boolean"
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/pin"
       }
     },
     {
@@ -2360,6 +2605,9 @@
             }
           }
         }
+      },
+      "output_schema": {
+        "$ref": "#/$defs/entry"
       }
     },
     {
