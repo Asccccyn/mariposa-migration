@@ -760,3 +760,30 @@ def test_calendar_scene_uses_event_date_and_keeps_origin_groups(actors, monkeypa
     memory_extras.update_text("jiaming", historical["memory_id"], 1, memory_date="2026-05-02")
     assert month("2026-04")["jiaming_events"][0]["unverified"] == 0
     assert month("2026-05")["jiaming_events"] == [{"date": "2026-05-02", "confirmed": 0, "unverified": 1}]
+
+
+def test_calendar_spans_overlap_month_without_multiplying_daily_counts(actors):
+    owner, model = _web_principal(actors), _chat_principal(actors)
+    def hold(who, start, end, **extra):
+        args = dict(original_title="春游", text="沿溪散步", categories=["daily"],
+                    creation_mode="retrospective", memory_date="2026-04-30",
+                    occurred_start=start, occurred_end=end)
+        return registry.invoke(who, "memory.hold", {**args, **extra}, None)["data"]["memory_id"]
+    def month(period):
+        return registry.invoke(owner, "memory.calendar", {"period": period}, None)["data"]
+
+    bridge = hold(model, "2026-04-30", "2026-05-01")
+    fence = hold(actors["jiaming"], "2026-04-29", "2026-05-04")
+    hold(model, "2026-04-30", "2026-04-30")
+    hold(owner, "2026-04-30", "2026-05-01")
+    hold(_hb_principal(actors), "2026-04-30", "2026-05-01")
+    hold(model, "2026-04-30", "2026-05-01", categories=["plan"], plan_due_at="2026-05-31")
+    spans = [
+        {"memory_id": fence, "start": "2026-04-29", "end": "2026-05-04",
+         "anchor": "2026-04-30", "origin_group": "unverified"},
+        {"memory_id": bridge, "start": "2026-04-30", "end": "2026-05-01",
+         "anchor": "2026-04-30", "origin_group": "normal"},
+    ]
+    assert month("2026-04")["jiaming_spans"] == month("2026-05")["jiaming_spans"] == spans
+    assert month("2026-04")["jiaming_events"] == [{"date": "2026-04-30", "confirmed": 2, "unverified": 1}]
+    assert month("2026-05")["jiaming_events"] == month("2026-06")["jiaming_spans"] == []

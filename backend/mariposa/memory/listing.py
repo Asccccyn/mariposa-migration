@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from .. import audit, db
 from ..errors import Forbidden, NotFound
@@ -76,6 +76,33 @@ _EVENT_SOURCE_COUNT_SQL = (
 )
 
 
+def _calendar_spans(conn, period: str) -> list[dict]:
+    """Explicit event intervals intersecting the month, including carry-in."""
+    rows = conn.execute(
+        "SELECT m.memory_id, m.memory_date AS anchor,"
+        " substr(m.occurred_start,1,10) AS start, substr(m.occurred_end,1,10) AS end,"
+        f" CASE WHEN {_NORMAL_ORIGIN_SQL} THEN 'normal' ELSE 'unverified' END AS origin_group"
+        " FROM memories m JOIN memory_versions v"
+        " ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
+        f" WHERE {_CALENDAR_ELIGIBLE_SQL} AND v.authored_by='jiaming'"
+        f" AND ({_NORMAL_ORIGIN_SQL} OR {_UNVERIFIED_ORIGIN_SQL})"
+        " AND substr(m.occurred_start,1,10) < substr(m.occurred_end,1,10)"
+        " AND substr(m.occurred_start,1,10) <= ? AND substr(m.occurred_end,1,10) >= ?"
+        " ORDER BY start, end, m.memory_id", (period + "-31", period + "-01"),
+    )
+    spans = []
+    for row in rows:
+        # The stored event endpoints may also be partial/free-form dates.
+        # Only two actual calendar days define a drawable closed interval.
+        try:
+            if any(date.fromisoformat(row[k]).isoformat() != row[k] for k in ("start", "end")):
+                continue
+        except ValueError:
+            continue
+        spans.append(dict(row))
+    return spans
+
+
 def calendar(period: str, after: str | None = None, limit: int = 50,
              origin_group: str = "normal") -> dict:
     """月格与日卡共用 M 的统一日历筛选口径（§7.1 / §11.7）。
@@ -95,6 +122,8 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
                         code="INVALID_ARGUMENT")
     with db.formal() as conn:
         if len(period) == 7:
+            # Counts and spans describe the same revision during concurrent edits.
+            conn.execute("BEGIN")
             rows = conn.execute(
                 "SELECT m.memory_date AS date,"
                 f" sum(CASE WHEN {_NORMAL_ORIGIN_SQL} THEN 1 ELSE 0 END) AS total,"
@@ -127,7 +156,8 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
                     jiaming_events.append({"date": day["date"], "confirmed": confirmed,
                                            "unverified": unverified})
                 days.append(day)
-            return {"days": days, "undated_count": undated, "jiaming_events": jiaming_events}
+            return {"days": days, "undated_count": undated, "jiaming_events": jiaming_events,
+                    "jiaming_spans": _calendar_spans(conn, period)}
 
         origin_sql = _NORMAL_ORIGIN_SQL if origin_group == "normal" else _UNVERIFIED_ORIGIN_SQL
         rows = conn.execute(
