@@ -1,10 +1,10 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "4b8ed8f9fa8a4367b7fc8d3e3d531a68387f3fe9",
+  "source_commit": "6a1df66c7d348c767ee7cc4bd1e9bfc895127fb7",
   "source_files": {
-    "backend/mariposa/capabilities/registry.py": "356d89f9b75816f49ad2ffea67391ed15ebe24aa67c83d7dfe038e98c19cc315",
-    "backend/mariposa/capabilities/input_schemas.py": "e57a02928d7075ab477de5d20df56ed463b68b0a4bfad18c3e67054d0f47b962",
+    "backend/mariposa/capabilities/registry.py": "cb1f65a1d56ea9e22d9c5a5e354422d076a74c79cc403fcec0f5f0d1975ab36f",
+    "backend/mariposa/capabilities/input_schemas.py": "657dc0cfde185d4eab99bbf55449f67494b1a2738c93fa1d73d535021d22a4c8",
     "backend/mariposa/memory/categories.py": "58350606625d9bbe2462c79db6d73cd05a6cd436eb17808791dfe1cb79d779af",
     "backend/mariposa/memory/service.py": "e156f5243d87b5d27d73cb1b30b0db778323e92a566449c4c1cac9a23bb236ff",
     "backend/mariposa/memory/relations.py": "437a58ae6603f572e2519db6db6c828aa42eda7746bb6a7cfe5e39aebdfdd527",
@@ -1792,6 +1792,9 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "references_only": {
+            "type": "boolean"
+          },
           "author": {
             "type": "string",
             "enum": [
@@ -2083,6 +2086,9 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "references_only": {
+            "type": "boolean"
+          },
           "author": {
             "type": "string",
             "enum": [
