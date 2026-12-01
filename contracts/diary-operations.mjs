@@ -22,6 +22,57 @@ export function diaryWordsPatch(original, draft) {
   return { our_words: draft.map(({ word_id, speaker, text }) => ({ ...(word_id ? { word_id } : {}), speaker, text })) }
 }
 
+// Match the values an HTML input/textarea can display. Unchanged fields never
+// enter an update, so editing the title also preserves a stored CRLF body.
+export function diaryFormFields(entry) {
+  return {
+    title: (entry?.original_title ?? '').replace(/[\r\n]/g, ''),
+    text: (entry?.text ?? '').replace(/\r\n?/g, '\n'),
+    mood: (entry?.mood ?? '').replace(/[\r\n]/g, ''),
+  }
+}
+
+function changedFields(entry, draft) {
+  const original = diaryFormFields(entry)
+  const fields = {}
+  for (const name of ['title', 'text', 'mood']) {
+    if (draft[name] !== original[name]) fields[name] = draft[name]
+  }
+  return fields
+}
+
+export function diaryFieldPatch(entry, draft) {
+  const fields = changedFields(entry, draft)
+  const result = {}
+  if (fields.title !== undefined) result.original_title = fields.title.trim()
+  if (fields.text !== undefined) result.text = fields.text
+  if (fields.mood !== undefined) result.mood = fields.mood.trim() || null
+  return result
+}
+
+export function rebaseDiaryFields(entry, draft, latest) {
+  return { ...diaryFormFields(latest), ...changedFields(entry, draft) }
+}
+
+export async function collectDiaryRequests(readPage) {
+  const items = []
+  let cursor
+  do {
+    const page = await readPage(cursor)
+    if (!Array.isArray(page.items)) throw new Error('删除申请目录不完整。')
+    items.push(...page.items)
+    const next = page.next_cursor
+    if (next && (typeof next.created_at !== 'string' || !next.created_at
+      || typeof next.request_id !== 'string' || !next.request_id
+      || (cursor && (next.created_at > cursor.created_at
+        || (next.created_at === cursor.created_at && next.request_id >= cursor.request_id))))) {
+      throw new Error('删除申请目录游标无效。')
+    }
+    cursor = next
+  } while (cursor)
+  return items
+}
+
 const uncertainCodes = new Set([
   'OUTCOME_UNKNOWN', 'DIARY_OUTCOME_UNKNOWN', 'IDEMPOTENCY_IN_PROGRESS', 'MARIPOSA_UNREACHABLE',
   'SESSION_CHANGED', 'INTERNAL', 'SERVICE_UNAVAILABLE', 'GATEWAY_TIMEOUT', 'BAD_GATEWAY',

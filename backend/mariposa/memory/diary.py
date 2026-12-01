@@ -352,31 +352,36 @@ def _physical_delete_diary(conn, memory_id: str, actor: str, *,
                           "host_principal": host_principal.principal_id if host_principal else None})
 
 
-def _decorate_delete_request(conn, row) -> dict:
-    d = dict(row)
-    info = conn.execute(
-        "SELECT m.created_at, v.original_title, v.authored_by"
-        " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id"
-        " AND v.version_no=m.current_version_no WHERE m.memory_id=?",
-        (d["memory_id"],),
-    ).fetchone()
-    if info is not None:
-        raw_author = info["authored_by"]
-        d["original_title"] = info["original_title"]
-        d["written_date"] = written_date(info["created_at"])
-        d["author"] = raw_author if raw_author in _READERS else "unknown"
-    return d
+_REQUEST_PROJECTION = """
+    SELECT r.*, m.created_at AS diary_created_at, v.original_title, v.authored_by AS diary_author
+    FROM diary_deletion_requests r
+    LEFT JOIN memories m ON m.memory_id=r.memory_id
+    LEFT JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no
+"""
+
+
+def _request_item(row) -> dict:
+    item = dict(row)
+    created_at = item.pop("diary_created_at")
+    author = item.pop("diary_author")
+    item["deleted"] = created_at is None
+    if created_at is None:
+        item.pop("original_title")
+    else:
+        item["written_date"] = written_date(created_at)
+        item["author"] = author if author in _READERS else "unknown"
+    return item
 
 
 def deletion_receipt(conn, request_id: str) -> dict:
-    row = conn.execute("SELECT * FROM diary_deletion_requests WHERE request_id=?", (request_id,)).fetchone()
+    row = conn.execute(_REQUEST_PROJECTION + " WHERE r.request_id=?", (request_id,)).fetchone()
     if row is None:
         raise NotFound("diary deletion request not found", request_id=request_id)
+    item = _request_item(row)
     return {
-        "request_id": row["request_id"], "memory_id": row["memory_id"],
-        "status": "pending_approval" if row["status"] == "pending" else row["status"],
-        "deleted": not is_diary(conn, row["memory_id"]),
-        "request": _decorate_delete_request(conn, row), "pin_summary": pin_summary(conn),
+        "request_id": request_id, "memory_id": item["memory_id"],
+        "status": "pending_approval" if item["status"] == "pending" else item["status"],
+        "deleted": item["deleted"], "request": item, "pin_summary": pin_summary(conn),
     }
 
 
@@ -425,34 +430,42 @@ def delete(principal, memory_id: str, reason: str | None = None, *,
 
 def delete_requests_list(principal, *, status: str | None = None,
                          memory_id: str | None = None,
-                         role: str = "all") -> dict:
+                         role: str = "all", request_id: str | None = None,
+                         cursor: dict | None = None, limit: int = 200) -> dict:
     if role not in ("all", "approver", "requester"):
         raise Forbidden("role 必须是 all / approver / requester", code="INVALID_ARGUMENT")
     where: list[str] = []
     params: list = []
     if role == "approver":
-        where.append("approver_principal=?")
+        where.append("r.approver_principal=?")
         params.append(principal.principal_id)
     elif role == "requester":
-        where.append("requester_principal=?")
+        where.append("r.requester_principal=?")
         params.append(principal.principal_id)
     else:
-        where.append("(approver_principal=? OR requester_principal=?)")
+        where.append("(r.approver_principal=? OR r.requester_principal=?)")
         params.extend([principal.principal_id, principal.principal_id])
     if status:
-        where.append("status=?")
+        where.append("r.status=?")
         params.append(status)
     if memory_id:
-        where.append("memory_id=?")
+        where.append("r.memory_id=?")
         params.append(memory_id)
+    if request_id:
+        where.append("r.request_id=?")
+        params.append(request_id)
+    if cursor:
+        where.append("(r.created_at,r.request_id)<(?,?)")
+        params.extend((cursor["created_at"], cursor["request_id"]))
     with db.formal() as conn:
         rows = conn.execute(
-            "SELECT * FROM diary_deletion_requests WHERE " + " AND ".join(where)
-            + " ORDER BY created_at DESC LIMIT 200",
-            params,
+            _REQUEST_PROJECTION + " WHERE " + " AND ".join(where)
+            + " ORDER BY r.created_at DESC,r.request_id DESC LIMIT ?", (*params, limit + 1),
         ).fetchall()
-        items = [_decorate_delete_request(conn, r) for r in rows]
-    return {"items": items, "count": len(items)}
+        items = [_request_item(row) for row in rows[:limit]]
+    next_cursor = ({key: items[-1][key] for key in ("created_at", "request_id")}
+                   if len(rows) > limit else None)
+    return {"items": items, "count": len(items), "next_cursor": next_cursor, "has_more": next_cursor is not None}
 
 
 def delete_decide(principal, request_id: str, decision: str,

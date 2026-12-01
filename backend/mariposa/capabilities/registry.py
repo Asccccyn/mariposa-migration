@@ -1607,8 +1607,8 @@ def _diary_delete(principal: Principal, a: dict, *, conn=None) -> dict:
 def _diary_delete_list(principal: Principal, a: dict) -> dict:
     from ..memory import diary
     return diary.delete_requests_list(
-        principal, status=a.get("status"), memory_id=a.get("memory_id"),
-        role=str(a.get("role") or "all"),
+        principal, status=a.get("status"), memory_id=a.get("memory_id"), request_id=a.get("request_id"),
+        role=str(a.get("role") or "all"), cursor=a.get("cursor"), limit=_int_arg(a, "limit", 200, 1, 200),
     )
 
 
@@ -1670,11 +1670,7 @@ def _diary_owner_delete(principal: Principal, a: dict, *, conn=None) -> dict:
 
 def _diary_owner_delete_list(principal: Principal, a: dict) -> dict:
     from ..memory import diary
-    owner = diary.host_actor(principal, "memory.diary.owner.delete.list")
-    return diary.delete_requests_list(
-        owner, status=a.get("status"), memory_id=a.get("memory_id"),
-        role=str(a.get("role") or "all"),
-    )
+    return _diary_delete_list(diary.host_actor(principal, "memory.diary.owner.delete.list"), a)
 
 
 def _diary_owner_delete_decide(principal: Principal, a: dict, *, conn=None) -> dict:

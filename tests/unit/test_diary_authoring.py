@@ -379,3 +379,22 @@ def test_withdraw_and_self_delete_return_the_same_business_receipt_on_first_succ
     own = call(owner, "memory.diary.delete", {"memory_id": item["memory_id"]}, "self")
     assert own["author"] == "qiaosheng" and own["deleted"] is True
     assert registry.diary_operation_receipt(owner, "memory.diary.delete", "self")["data"] == own
+
+
+def test_delete_request_pages_and_exact_lookup_follow_the_same_participant_scope(actors, monkeypatch):
+    owner, other = actors["qiaosheng"], actors["jiaming"]
+    mid = create(owner)["memory_id"]
+    monkeypatch.setattr(diary, "_now", lambda: "2026-12-01T12:00:00+00:00")
+    ids = []
+    for i in range(3):
+        req = call(other, "memory.diary.delete", {"memory_id": mid, "reason": str(i)})
+        ids.append(req["request_id"])
+        call(other, "memory.diary.delete.withdraw", {"request_id": req["request_id"]})
+    first = call(owner, "memory.diary.delete.list", {"role": "approver", "limit": 2})
+    last = call(owner, "memory.diary.delete.list", {"role": "approver", "limit": 2, "cursor": first["next_cursor"]})
+    assert [item["request_id"] for item in first["items"] + last["items"]] == sorted(ids, reverse=True)
+    assert last["next_cursor"] is None
+    call(owner, "memory.diary.delete", {"memory_id": mid})
+    exact = call(other, "memory.diary.delete.list", {"request_id": ids[0], "role": "requester"})
+    assert [(item["status"], item["deleted"]) for item in exact["items"]] == [("withdrawn", True)]
+    assert call(owner, "memory.diary.delete.list", {"request_id": ids[0], "role": "requester"})["items"] == []

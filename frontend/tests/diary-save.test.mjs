@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { api, ApiError } from '../src/api.ts'
-import { createDiaryOperations, diaryWordsPatch, diaryWriteRejected, storedDiaryWords } from '../../contracts/diary-operations.mjs'
+import { diaryFieldPatch, rebaseDiaryFields, createDiaryOperations, diaryWordsPatch, diaryWriteRejected, storedDiaryWords } from '../../contracts/diary-operations.mjs'
 import { validDiaryReceipt } from '../../contracts/diary-receipts.mjs'
 
 test('标题和申请理由以 Mari 存储的 Unicode 空白规则核对', () => {
@@ -86,4 +86,15 @@ test('待确认内容按身份与原键恢复，已经送出的写入只做小�
   assert.deepEqual(lookups,['key-1'])
   assert.equal(preflights,2)
   assert.deepEqual(store.entries(),[])
+})
+
+test('只改标题保留原正文格式，冲突只重放用户改动的字段', () => {
+  const entry = {original_title:'旧题',text:'    甲\r\n乙\n\n',mood:'原心情'}
+  const draft = {title:'新题',text:'    甲\n乙\n\n',mood:'原心情'}
+  assert.deepEqual(diaryFieldPatch(entry,draft),{original_title:'新题'})
+  const latest = {...entry,text:'新的正文',mood:'新的心情'}
+  const rebased = rebaseDiaryFields(entry,draft,latest)
+  assert.deepEqual(rebased,{title:'新题',text:'新的正文',mood:'新的心情'})
+  assert.deepEqual(diaryFieldPatch(latest,rebased),{original_title:'新题'})
+  assert.deepEqual(diaryFieldPatch(latest,{...rebased,title:'旧题',text:'  乙\n',mood:''}),{text:'  乙\n',mood:null})
 })

@@ -1402,6 +1402,9 @@ JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_ver
 WHERE v.authored_by IN ('jiaming','qiaosheng') AND NOT EXISTS (
  SELECT 1 FROM audit_events a WHERE a.event_type='diary.created' AND a.resource_id=m.memory_id);
 """),
+    (52, """
+CREATE INDEX idx_diary_request_page ON diary_deletion_requests(created_at DESC, request_id DESC);
+"""),
 ]
 
 

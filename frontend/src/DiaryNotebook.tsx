@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { diaryWordsPatch, storedDiaryWords, type DiaryWord } from '../../contracts/diary-operations.mjs'
+import { collectDiaryRequests, diaryFieldPatch, diaryFormFields, rebaseDiaryFields, diaryWordsPatch, storedDiaryWords, type DiaryWord } from '../../contracts/diary-operations.mjs'
 import { api, ApiError, errorMessage, session } from './api'
 import { runDiaryOperation, useDiaryAttempt, useDiaryAttempts } from './diary-operation'
 
@@ -27,9 +27,10 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
   const [record, setRecord] = useState(diary)
   const slot = record ? 'edit:' + record.memory_id : 'create'
   const attempt = useDiaryAttempt(slot)
-  const [title, setTitle] = useState(attempt?.draft?.title ?? diary?.original_title ?? '')
-  const [text, setText] = useState(attempt?.draft?.text ?? diary?.text ?? '')
-  const [mood, setMood] = useState(attempt?.draft?.mood ?? diary?.mood ?? '')
+  const initial = attempt?.draft ?? diaryFormFields(diary)
+  const [title, setTitle] = useState(initial.title)
+  const [text, setText] = useState(initial.text)
+  const [mood, setMood] = useState(initial.mood)
   const originalWords = record ? storedDiaryWords(record.our_words) : []
   const [words, setWords] = useState<DiaryWord[]>(() => attempt?.draft?.words ?? originalWords ?? [])
   const [version, setVersion] = useState(diary?.version)
@@ -61,6 +62,8 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
       if (!freshWords && (wordChanges || (!recovery && !conflict))) throw new Error('“我们的话”尚未完整载入，请重试读取。')
       if (recovery === 'stale' || !wordChanges) setWords(freshWords ?? [])
       setComparison({ latest: fresh, submittedWords: recovery === 'stale' ? wordChanges : undefined })
+      const rebased = rebaseDiaryFields(record, { title, text, mood }, fresh)
+      setTitle(rebased.title); setText(rebased.text); setMood(rebased.mood)
       setRecord(fresh); setVersion(fresh.version); setConflict(false)
       setRecovery(null); setSavedId(null)
       setError('已读取现有日记。你的草稿仍保留，请对照下方内容后再保存；后续修改会写入这一篇日记。')
@@ -76,6 +79,8 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
       if (!title.trim() || !text.trim()) { setError('请填写标题和正文。'); return }
       if (wordPatch.our_words?.some(word => !word.text.trim())) { setError('请填写每句话，或移除空白行。'); return }
     }
+    const changes = { ...diaryFieldPatch(record, { title, text, mood }), ...wordPatch }
+    if (record && !attempt && !Object.keys(changes).length) { onSaved(record); return }
     inflight.current = true; setBusy(true); setError('')
     try {
       const saved = await runDiaryOperation<Diary>(slot, {
@@ -83,9 +88,7 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
         draft: { title, text, mood, words },
         args: {
           ...(record ? { memory_id: record.memory_id, expected_version: version } : {}),
-          original_title: title.trim(), text: text.trim(),
-          ...(mood.trim() !== (record?.mood || '').trim() ? { mood: mood.trim() || null } : {}),
-          ...wordPatch,
+          ...changes,
         },
       })
       onSaved(saved)
@@ -260,7 +263,7 @@ export function DiaryDetail({ memoryId, onChanged, onClose, onRead }: {
     {error && <p role="alert" className="my-2 text-sm text-[#a8622c]">{error}</p>}
     {gone && <p>日记已删除。</p>}
     {!diary && !busy && !gone && <button className={button} onClick={() => void load()}>重试读取</button>}
-    {diary && (editing ? <DiaryEditor diary={diary} onCancel={removed => {
+    {diary && (editing ? <DiaryEditor diary={(editAttempt?.target as Diary | undefined) ?? diary} onCancel={removed => {
       setEditing(false)
       if (removed) { setGone(true); setDiary(null); onClose?.(); void onChanged() }
     }} onSaved={saved => {
@@ -313,11 +316,11 @@ export default function DiaryNotebook({ onChanged }: { onChanged: () => void | P
     setBusy(true); setError('')
     try {
       const [page, approvals] = await Promise.all([api<DiaryPage>('memory.diary.list', { limit: 50, ...(author ? { author } : {}), ...(pinnedOnly ? { pinned: true } : {}), ...(unreadOnly ? { unread_only: true } : {}), ...(append && cursor ? { cursor } : {}) }),
-        append ? null : api<{ items: DeleteRequest[] }>('memory.diary.delete.list', { status: 'pending' })])
+        append ? null : collectDiaryRequests<DeleteRequest>(cursor => api('memory.diary.delete.list', { status: 'pending', cursor }))])
       if (seq !== sequence.current) return
       setItems(previous => append ? [...previous, ...page.items] : page.items)
       setCursor(page.next_cursor || null); setSummary(page.pin_summary)
-      if (approvals) setRequests(approvals.items)
+      if (approvals) setRequests(approvals)
     } catch (e) { if (seq === sequence.current) setError(errorMessage(e)) }
     finally { if (seq === sequence.current) setBusy(false) }
   }

@@ -1733,6 +1733,16 @@ V2_INPUT_SCHEMAS["memory.diary.delete"] = {
 V2_INPUT_SCHEMAS["memory.diary.delete.list"] = {
     "type": "object", "additionalProperties": False,
     "properties": {
+        "request_id": {"type": "string", "minLength": 1},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+        "cursor": {
+            "type": "object", "additionalProperties": False,
+            "required": ["created_at", "request_id"],
+            "properties": {
+                "created_at": {"type": "string", "minLength": 1},
+                "request_id": {"type": "string", "minLength": 1},
+            },
+        },
         "status": {"type": "string", "enum": ["pending", "approved", "rejected", "withdrawn", "superseded"]},
         "memory_id": {"type": "string", "minLength": 1},
         "role": {"type": "string", "enum": ["all", "approver", "requester"]},

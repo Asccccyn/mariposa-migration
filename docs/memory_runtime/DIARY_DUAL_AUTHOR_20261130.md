@@ -1,6 +1,6 @@
 # 双作者日记与开窗 pin · 2026-12-01
 
-本页说明 2026-12-01 的待发布合同。本批开发目标为 Mariposa v51 与 est 聊天库 v99。两仓开发与生产基线见各自 README。
+本页说明 2026-12-01 的待发布合同。本批开发目标为 Mariposa v52 与 est 聊天库 v100。两仓开发与生产基线见各自 README。
 
 
 ### 日记写操作回执与历史创建事实
@@ -151,3 +151,9 @@ est 使用真实日记前端 DOM 回归（`calendar-audit-remediation.test.ts`�
 `tests/integration/calendar-cross-repo.test.ts` 的独立 E/M/S HTTP 联调。
 
 所有验证使用临时数据与受控供应商，不访问真实聊天或付费模型。具体本批结果与提交号记录在两仓 README。
+
+## 编辑草稿与审批查询
+
+网页按原稿与当前输入的差异生成更新参数。只改标题时保留正本正文的缩进和换行；版本冲突后，未动字段采用刚读取的版本，已修改字段保留在草稿中供对照。
+
+`memory.diary.delete.list` 及其 owner 映射可用 `request_id` 精确查询参与者的申请。列表返回 `next_cursor`，含不可变的 `created_at` 与 `request_id`，每页最多 200 条。终态申请保留在原查询中，`deleted` 表示当前日记正本是否已删除。v52 为这一排序增加索引。
