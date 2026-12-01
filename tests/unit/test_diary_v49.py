@@ -115,6 +115,14 @@ def test_v49_detaches_only_diaries_and_backfills_only_known_authors(monkeypatch,
         original["our_words"][0][k] for k in ("word_id", "speaker", "text")
     )
     assert call(jm, "memory.diary.get", {"memory_id": other, "mark_read": False})["unread"] is True
+    # The old generic hold had no diary.created audit row. The newly backfilled
+    # creation identity must still resolve after the canonical bucket is gone.
+    ref_args = {"references_only": True, "author": "jiaming"}
+    fact = next(r for r in call(qs, "memory.diary.list", ref_args)["items"] if r["memory_id"] == diary)
+    call(jm, "memory.diary.delete", {"memory_id": diary})
+    after = [r for r in call(qs, "memory.diary.list", ref_args)["items"] if r["memory_id"] == diary]
+    assert after == [fact] and fact["created_at"] == original["created_at"]
+
 
 
 @pytest.mark.parametrize("approved", [False, True])

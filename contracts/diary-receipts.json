@@ -1,0 +1,224 @@
+{
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "version",
+        "author",
+        "written_date",
+        "original_title",
+        "text"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "author": {
+          "enum": [
+            "jiaming",
+            "qiaosheng"
+          ]
+        },
+        "written_date": {
+          "type": "string",
+          "minLength": 1
+        },
+        "original_title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "pin": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "pinned",
+        "pin_summary"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "pin_summary": {
+          "type": "object",
+          "required": [
+            "total",
+            "qiaosheng",
+            "limit",
+            "qiaosheng_limit"
+          ],
+          "properties": {
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "qiaosheng": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "qiaosheng_limit": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "selfDelete": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "status",
+        "deleted",
+        "author"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "const": "deleted"
+        },
+        "deleted": {
+          "const": true
+        },
+        "author": {
+          "enum": [
+            "jiaming",
+            "qiaosheng"
+          ]
+        }
+      }
+    },
+    "application": {
+      "type": "object",
+      "required": [
+        "memory_id",
+        "request_id",
+        "status",
+        "deleted",
+        "request"
+      ],
+      "properties": {
+        "memory_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "enum": [
+            "pending_approval",
+            "approved",
+            "rejected",
+            "superseded",
+            "withdrawn"
+          ]
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "request": {
+          "type": "object",
+          "required": [
+            "memory_id",
+            "request_id",
+            "status",
+            "requester_principal",
+            "approver_principal",
+            "reason"
+          ],
+          "properties": {
+            "memory_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "request_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "approved",
+                "rejected",
+                "superseded",
+                "withdrawn"
+              ]
+            },
+            "requester_principal": {
+              "enum": [
+                "jiaming",
+                "qiaosheng"
+              ]
+            },
+            "approver_principal": {
+              "enum": [
+                "jiaming",
+                "qiaosheng"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  },
+  "actions": {
+    "create": {
+      "$ref": "#/$defs/entry"
+    },
+    "update": {
+      "$ref": "#/$defs/entry"
+    },
+    "pin": {
+      "$ref": "#/$defs/pin"
+    },
+    "delete": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/selfDelete"
+        },
+        {
+          "$ref": "#/$defs/application"
+        }
+      ]
+    },
+    "delete.decide": {
+      "$ref": "#/$defs/application"
+    },
+    "delete.withdraw": {
+      "$ref": "#/$defs/application"
+    }
+  }
+}

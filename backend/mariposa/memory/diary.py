@@ -368,6 +368,18 @@ def _decorate_delete_request(conn, row) -> dict:
     return d
 
 
+def deletion_receipt(conn, request_id: str) -> dict:
+    row = conn.execute("SELECT * FROM diary_deletion_requests WHERE request_id=?", (request_id,)).fetchone()
+    if row is None:
+        raise NotFound("diary deletion request not found", request_id=request_id)
+    return {
+        "request_id": row["request_id"], "memory_id": row["memory_id"],
+        "status": "pending_approval" if row["status"] == "pending" else row["status"],
+        "deleted": not is_diary(conn, row["memory_id"]),
+        "request": _decorate_delete_request(conn, row), "pin_summary": pin_summary(conn),
+    }
+
+
 def delete(principal, memory_id: str, reason: str | None = None, *,
            host_principal=None, conn=None) -> dict:
     """对称日记删除：自己写的直接物理删除；删对方写的创建审批申请。"""
@@ -379,7 +391,7 @@ def delete(principal, memory_id: str, reason: str | None = None, *,
             return {
                 "memory_id": memory_id,
                 "status": "deleted",
-                "deleted": True,
+                "deleted": True, "author": author,
                 "pin_summary": pin_summary(conn),
             }
         cleaned_reason = (reason or "").strip()
@@ -408,16 +420,7 @@ def delete(principal, memory_id: str, reason: str | None = None, *,
                      resource_id=memory_id, entry_source=principal.entry_source,
                      payload={"request_id": rid, "approver": approver,
                               **_actor_context(principal, host_principal)})
-        req = _decorate_delete_request(conn, conn.execute(
-            "SELECT * FROM diary_deletion_requests WHERE request_id=?", (rid,)
-        ).fetchone())
-        return {
-            "memory_id": memory_id,
-            "status": "pending_approval",
-            "deleted": False,
-            "request_id": rid,
-            "request": req,
-        }
+        return deletion_receipt(conn, rid)
 
 
 def delete_requests_list(principal, *, status: str | None = None,
@@ -483,7 +486,6 @@ def delete_decide(principal, request_id: str, decision: str,
                          resource_id=row["memory_id"], entry_source=principal.entry_source,
                          payload={"request_id": request_id,
                                   **_actor_context(principal, host_principal)})
-            deleted = False
         else:
             # 先将本申请标 approved，再执行物理删（避免被 _physical_delete_diary 误标 superseded）
             conn.execute(
@@ -499,19 +501,7 @@ def delete_decide(principal, request_id: str, decision: str,
                          resource_id=row["memory_id"], entry_source=principal.entry_source,
                          payload={"request_id": request_id,
                                   **_actor_context(principal, host_principal)})
-            deleted = True
-        updated = _decorate_delete_request(conn, conn.execute(
-            "SELECT * FROM diary_deletion_requests WHERE request_id=?",
-            (request_id,),
-        ).fetchone())
-        return {
-            "request_id": request_id,
-            "memory_id": row["memory_id"],
-            "status": updated["status"],
-            "deleted": deleted,
-            "request": updated,
-            "pin_summary": pin_summary(conn),
-        }
+        return deletion_receipt(conn, request_id)
 
 
 def delete_withdraw(principal, request_id: str, *,
@@ -537,16 +527,7 @@ def delete_withdraw(principal, request_id: str, *,
                      resource_id=row["memory_id"], entry_source=principal.entry_source,
                      payload={"request_id": request_id,
                               **_actor_context(principal, host_principal)})
-        updated = _decorate_delete_request(conn, conn.execute(
-            "SELECT * FROM diary_deletion_requests WHERE request_id=?",
-            (request_id,),
-        ).fetchone())
-        return {
-            "request_id": request_id,
-            "memory_id": row["memory_id"],
-            "status": "withdrawn",
-            "request": updated,
-        }
+        return deletion_receipt(conn, request_id)
 
 
 # ---------------------------------------------------------------- 日历同步

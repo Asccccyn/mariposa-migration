@@ -208,28 +208,33 @@ def diary_list(author: str | None = None, limit: int = 50,
     page_where = "WHERE (created_at, memory_id) < (?, ?)" if cursor_id is not None else ""
     page_params = [cursor_created_at, cursor_id] if cursor_id is not None else []
     if references_only:
-        # The creation fact is durable in the same transaction as a dedicated write.
-        # Older diaries still present have their original timestamp and author on the bucket.
-        deleted = ""
-        deleted_params = []
-        if author in ("qiaosheng", "jiaming") and pinned is None and unread_only is not True:
-            deleted = (
-                " UNION ALL SELECT a.resource_id AS memory_id,"
-                " COALESCE(json_extract(a.payload,'$.created_at'),a.occurred_at) AS created_at,"
-                " a.actor_principal AS author FROM audit_events a"
-                " WHERE a.event_type='diary.created' AND a.actor_principal=?"
-                " AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.memory_id=a.resource_id)"
-            )
-            deleted_params.append(author)
+        if author == "unknown":
+            # Unattributed legacy buckets can be browsed; they cannot target a peer.
+            source_sql = ("SELECT m.memory_id,m.created_at,'unknown' AS author FROM memories m"
+                          " JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
+                          " WHERE " + " AND ".join(where))
+            source_params = params
+        else:
+            source_sql = ("SELECT a.resource_id AS memory_id,"
+                          " COALESCE(json_extract(a.payload,'$.created_at'),a.occurred_at) AS created_at,"
+                          " a.actor_principal AS author FROM audit_events a"
+                          " LEFT JOIN memories m ON m.memory_id=a.resource_id"
+                          " WHERE a.event_type='diary.created' AND a.actor_principal=?"
+                          " AND (m.visibility='active' OR m.memory_id IS NULL)")
+            source_params = [author]
+            if pinned is not None or unread_only is True:
+                source_sql += " AND m.memory_id IS NOT NULL"
+            if pinned is not None:
+                source_sql += (" AND " + ("" if pinned else "NOT ") +
+                               "EXISTS(SELECT 1 FROM diary_pins p WHERE p.memory_id=m.memory_id)")
+            if unread_only is True and reader_principal in ("jiaming", "qiaosheng"):
+                source_sql += " AND NOT EXISTS(SELECT 1 FROM diary_reads r WHERE r.memory_id=m.memory_id AND r.reader_principal=?)"
+                source_params.append(reader_principal)
         with db.formal() as conn:
             rows = conn.execute(
-                "WITH creations AS (SELECT m.memory_id,m.created_at,v.authored_by AS author"
-                " FROM memories m JOIN memory_versions v"
-                " ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
-                " WHERE " + " AND ".join(where) + deleted +
-                ") SELECT memory_id,created_at,author,'create' AS action FROM creations " + page_where +
-                " ORDER BY created_at DESC,memory_id DESC LIMIT ?",
-                (*params, *deleted_params, *page_params, limit + 1),
+                "WITH creations AS (" + source_sql + ") SELECT memory_id,created_at,author,'create' AS action"
+                " FROM creations " + page_where + " ORDER BY created_at DESC,memory_id DESC LIMIT ?",
+                (*source_params, *page_params, limit + 1),
             ).fetchall()
         items = [dict(row) for row in rows[:limit]]
         cursor = ({key: items[-1][key] for key in ("memory_id", "created_at")}

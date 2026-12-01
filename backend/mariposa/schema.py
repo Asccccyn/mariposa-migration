@@ -1387,6 +1387,21 @@ DELETE FROM memory_mood_tags WHERE memory_id IN (
     SELECT memory_id FROM memory_categories WHERE category='diary'
 );
 """),
+    (51, """
+-- Older dedicated writes recorded the server audit time but did not attach the
+-- actual creation timestamp. Enrich that fact while its canonical bucket exists.
+UPDATE audit_events AS a SET payload=json_set(COALESCE(a.payload,'{}'),'$.created_at',
+  (SELECT m.created_at FROM memories m WHERE m.memory_id=a.resource_id))
+WHERE a.event_type='diary.created' AND json_extract(a.payload,'$.created_at') IS NULL
+  AND EXISTS(SELECT 1 FROM memory_categories c WHERE c.memory_id=a.resource_id AND c.category='diary');
+INSERT INTO audit_events(event_id,event_type,occurred_at,actor_principal,resource_id,payload)
+SELECT 'legacy-diary-created:' || m.memory_id, 'diary.created', strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+       v.authored_by, m.memory_id, json_object('created_at',m.created_at,'origin','legacy_diary')
+FROM memories m JOIN memory_categories c ON c.memory_id=m.memory_id AND c.category='diary'
+JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no
+WHERE v.authored_by IN ('jiaming','qiaosheng') AND NOT EXISTS (
+ SELECT 1 FROM audit_events a WHERE a.event_type='diary.created' AND a.resource_id=m.memory_id);
+"""),
 ]
 
 

@@ -367,3 +367,15 @@ def test_mcp_diary_create_requires_a_key_and_replays_the_same_diary(actors):
         assert create_mcp({**keyed, "text": "不同内容"})["error"]["code"] == "IDEMPOTENCY_CONFLICT"
         assert create_mcp(keyed, _client_idempotency_key="different")["error"]["code"] == "IDEMPOTENCY_CONFLICT"
     assert len(call(actors["jiaming"], "memory.diary.list", {})["items"]) == 1
+
+def test_withdraw_and_self_delete_return_the_same_business_receipt_on_first_success_and_replay(actors):
+    owner, peer = actors["qiaosheng"], actors["jiaming"]
+    item = create(owner)
+    request = call(peer, "memory.diary.delete", {"memory_id": item["memory_id"], "reason": "合成申请"}, "request")
+    args = {"request_id": request["request_id"]}
+    first = call(peer, "memory.diary.delete.withdraw", args, "withdraw")
+    assert first["deleted"] is False and first["status"] == first["request"]["status"] == "withdrawn"
+    assert registry.diary_operation_receipt(peer, "memory.diary.delete.withdraw", "withdraw")["data"] == first
+    own = call(owner, "memory.diary.delete", {"memory_id": item["memory_id"]}, "self")
+    assert own["author"] == "qiaosheng" and own["deleted"] is True
+    assert registry.diary_operation_receipt(owner, "memory.diary.delete", "self")["data"] == own

@@ -18,17 +18,33 @@ sources = ["backend/mariposa/capabilities/registry.py", "backend/mariposa/capabi
            "backend/mariposa/recall/models.py", "backend/mariposa/retrieval/query_plan.py",
            "backend/mariposa/recall/round2.py", "backend/mariposa/config.py",
            "backend/mariposa/memory/diary.py", "backend/mariposa/memory/listing.py", "scripts/export_contracts.py"]
+receipt_files = ["contracts/diary-receipts.json", "contracts/diary-receipts.mjs", "contracts/diary-receipts.d.mts"]
+sources.extend(receipt_files)
+receipts = json.loads((root / receipt_files[0]).read_text())
+
+
+def diary_output(name):
+    if not name.startswith("memory.diary."):
+        return {}
+    action = name.removeprefix("memory.diary.").removeprefix("owner.")
+    shape = receipts["actions"].get(action)
+    if shape is None:
+        return {}
+    return {"output_schema": shape}
+
+
 source_commit = subprocess.check_output(["git", "log", "-1", "--format=%H", "--", *sources], cwd=root, text=True).strip()
 out = {
     "contract_version": "1.1",
     "generated_from": "backend/mariposa/capabilities/registry.py",
     "source_commit": source_commit,
     "source_files": {path: hashlib.sha256((root/path).read_bytes()).hexdigest() for path in sources},
+    "$defs": receipts["$defs"],
     "capabilities": [
         {"canonical_name": name, "transport_name": "mariposa_" + name.replace(".", "_"),
          "allowed_principals": sorted(cap.allowed_principals), "write": cap.write,
          "status": cap.status, "idempotent": cap.idempotent, "description": cap.description,
-         "input_schema": schema_for(name)}
+         "input_schema": schema_for(name), **diary_output(name)}
         for name, cap in sorted(REGISTRY.items())
     ],
 }

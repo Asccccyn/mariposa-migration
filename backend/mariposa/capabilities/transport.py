@@ -40,23 +40,12 @@ def _diary_replay(conn, capability: str, receipt: dict, reader_principal: str | 
     """日记回执只留指针；重放读当前正本，不存也不复活旧正文。"""
     from ..memory import diary
     if capability.endswith((".delete", ".delete.decide", ".delete.withdraw")):
-        out = {
-            "memory_id": receipt["memory_id"],
-            "status": receipt.get("status", "deleted"),
-            **({"deleted": receipt["deleted"]} if "deleted" in receipt else {}),
-            **({"request_id": receipt["request_id"]} if receipt.get("request_id") else {}),
-            "pin_summary": diary.pin_summary(conn),
-        }
         if receipt.get("request_id"):
-            row = conn.execute(
-                "SELECT * FROM diary_deletion_requests WHERE request_id=?",
-                (receipt["request_id"],),
-            ).fetchone()
-            if row is not None:
-                out["request"] = diary._decorate_delete_request(conn, row)
-                out["status"] = "pending_approval" if row["status"] == "pending" else row["status"]
-                out["deleted"] = not diary.is_diary(conn, row["memory_id"])
-        return out
+            return diary.deletion_receipt(conn, receipt["request_id"])
+        if not capability.endswith(".delete") or receipt.get("status") != "deleted" or receipt.get("deleted") is not True:
+            raise OutcomeUnknown("原日记操作回执缺少申请身份", capability=capability)
+        return {"memory_id": receipt["memory_id"], "status": "deleted", "deleted": True,
+                "author": reader_principal, "pin_summary": diary.pin_summary(conn)}
     try:
         current = diary.get_in_tx(conn, receipt["memory_id"], reader_principal=reader_principal)
     except NotFound:
