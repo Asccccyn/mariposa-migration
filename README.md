@@ -1,5 +1,7 @@
 # mariposa
 
+**日记开发复审基线 · 2026-12-01（待发布）**　`bef266d` 配套 estómago `a289f3a4`。两个网页共用原键确认流程，日记详情与 pin 开窗直接装配文字心情。普通记忆继续使用其标签、事件日与补录展示。库版本 v51。
+
 **日记重构开发基线 · 2026-12-01（待发布）**　`e130f5e` 配套 estómago `eec4127f`。Mari v51 统一各写动作的成功回执与历史创建事实，保留事件日日历和原文字心情。能力制品同时发布供两个网页和模型使用的回执合同。参见 [日记合同](docs/memory_runtime/DIARY_DUAL_AUTHOR_20261130.md)。
 
 **当前日历生产基线 · 2026-12-01 05:05 PST**　`event-calendar-20261201-42aeb5d`、配套 estómago `event-calendar-20261201-ac0696f4`。开发代码 `e5bcb94`。月接口 `memory.calendar.jiaming_events` 按正本 `memory_date` 投影char的有效普通记忆，每日分别返回 `confirmed` 和 `unverified`；心跳、自动唤醒、日记、计划及无事件日记录不进入主素材。回溯补记与历史导入适用相同规则，修正事件日期后随正本移动。线上核对 656 条，正式库仍为 v49。
