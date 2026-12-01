@@ -218,6 +218,14 @@ def test_legacy_mood_paging_and_new_generic_mood_limit(actors):
         cursor = page["next_cursor"]
     assert text == legacy
 
+    before = call(jm, "memory.diary.get", {"memory_id": mid})
+    call(jm, "memory.mood.update", {"memory_id": mid, "mood": {"text": "起风", "tags": []}})
+    revised = call(jm, "memory.diary.get", {"memory_id": mid})
+    assert revised["version"] == before["version"] + 1
+    assert revised["mood"] == "起风"
+    call(jm, "memory.diary.update", {"memory_id": mid, "expected_version": revised["version"], "mood": ""})
+    assert not call(jm, "memory.diary.get", {"memory_id": mid}).get("mood")
+
 
 def test_mcp_unread_projection_and_deleted_terminal_state(actors):
     from mariposa.app import app
