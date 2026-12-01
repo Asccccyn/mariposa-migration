@@ -731,3 +731,26 @@ def test_audit_p1_4_and_p1_5_ddl_validation_tz_and_date_end_migration(actors, mo
     assert u1["total"] == 3 and len(u1["items"]) == 2 and u1["has_more"] is True and u1["next_cursor"]
     u2 = registry.invoke(p_web, "plan.unlinked_buckets", {"limit": 2, "after": u1["next_cursor"]}, None)["data"]
     assert len(u2["items"]) == 1 and u2["has_more"] is False
+
+
+def test_month_separates_jiaming_first_write_from_event_date(actors, monkeypatch):
+    owner, model = _web_principal(actors), _chat_principal(actors)
+    payload = {"original_title": "补记", "text": "旧事", "categories": ["daily"],
+               "creation_mode": "retrospective", "memory_date": "2026-09-11"}
+    def hold(who, when, **changes):
+        monkeypatch.setattr(memory, "_now", lambda: when)
+        return registry.invoke(who, "memory.hold", {**payload, **changes}, None)["data"]
+
+    hold(model, "2026-10-31T15:59:59.999999+00:00")
+    first = hold(model, "2026-10-31T16:00:00+00:00")
+    hold(model, "2026-11-01T14:00:00+00:00")
+    hold(_hb_principal(actors), "2026-11-01T14:00:00+00:00")
+    hold(model, "2026-11-01T14:00:00+00:00", categories=["plan"], plan_due_at="2026-11-20")
+    memory_extras.update_text("qiaosheng", first["memory_id"], 1, text="之后编辑")
+    def month(period):
+        return registry.invoke(owner, "memory.calendar", {"period": period}, None)["data"]
+    assert month("2026-09")["jiaming_writes"] == []
+    assert month("2026-10")["jiaming_writes"] == [{"date": "2026-10-31", "writes": 1}]
+    november = month("2026-11")
+    assert november["days"] == []
+    assert november["jiaming_writes"] == [{"date": "2026-11-01", "writes": 2}]

@@ -76,6 +76,29 @@ _EVENT_SOURCE_COUNT_SQL = (
 )
 
 
+def _jiaming_writes_in_month(conn, period: str) -> list[dict]:
+    """Ordinary first holds, by their verified write time rather than event date."""
+    from .diary import written_date
+
+    # A wide date-prefix range accepts historical offset/Z spellings. Use the
+    # actual Shanghai conversion for both calendar boundaries and grouping.
+    start = period + "-01"
+    rows = conn.execute(
+        "SELECT m.held_at FROM memories m JOIN memory_versions v"
+        " ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
+        f" WHERE {_CALENDAR_ELIGIBLE_SQL} AND {_NORMAL_ORIGIN_SQL}"
+        " AND v.authored_by='jiaming' AND m.held_at_confidence='exact'"
+        " AND m.held_at>=date(?,'-1 day') AND m.held_at<date(?,'+1 month','+1 day')",
+        (start, start),
+    )
+    totals: dict[str, int] = {}
+    for row in rows:
+        day = written_date(row["held_at"])
+        if day[:7] == period:
+            totals[day] = totals.get(day, 0) + 1
+    return [{"date": day, "writes": totals[day]} for day in sorted(totals)]
+
+
 def calendar(period: str, after: str | None = None, limit: int = 50,
              origin_group: str = "normal") -> dict:
     """月格与日卡共用 M 的统一日历筛选口径（§7.1 / §11.7）。
@@ -112,7 +135,8 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
                 f"SELECT count(*) FROM memories m WHERE {_CALENDAR_ELIGIBLE_SQL}"
                 " AND m.memory_date IS NULL"
             ).fetchone()[0]
-            return {"days": [dict(row) for row in rows], "undated_count": undated}
+            return {"days": [dict(row) for row in rows], "undated_count": undated,
+                    "jiaming_writes": _jiaming_writes_in_month(conn, period)}
 
         origin_sql = _NORMAL_ORIGIN_SQL if origin_group == "normal" else _UNVERIFIED_ORIGIN_SQL
         rows = conn.execute(
