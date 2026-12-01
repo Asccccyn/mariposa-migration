@@ -1,7 +1,7 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "bef266dbeee05b689e0666d3866bf6254c2d884e",
+  "source_commit": "98ea32538db5a15549d134f8594202107e056615",
   "source_files": {
     "backend/mariposa/capabilities/registry.py": "e8fcff80a90c16d92f990e81a4f9a271a9ee90acac2c117cfe87907c2284c576",
     "backend/mariposa/capabilities/input_schemas.py": "4e7aa4e650185ce30a7cece1d6d8ee4b7ef28806a9c223577aa1d191d0802376",
@@ -17,7 +17,7 @@
     "backend/mariposa/recall/round2.py": "01f1f89ce4d2474573facec4bbec97d83888e427d5d9399e0da05086d0a7d85b",
     "backend/mariposa/config.py": "b79e208555ed24d5a1cb7667f73b710b1baffb92cffe9308b33d0bedeac94d02",
     "backend/mariposa/memory/diary.py": "bc1a8560053b450425835e62fad501a273275276e40dd79fbbbcbde3d609b8be",
-    "backend/mariposa/memory/listing.py": "3e8b52b8928a9aacd00a8469a96ec14bb67e2ddc1fc48cd407567c0e6442ac55",
+    "backend/mariposa/memory/listing.py": "b69d5a9f9720f91fae819b51a251b8a88b78dd6a72c9b6b82f6cc4dc7f2e6ba9",
     "scripts/export_contracts.py": "9a85cf4a5e67ce03d2d321d5442d2141b9b3bd8b5715a2f1ac173069d7cd71cb",
     "contracts/diary-receipts.json": "b9fc07ffc8d13733d18f9f989b62f1c7771b370b114131e12fb4a1b6ace91b70",
     "contracts/diary-receipts.mjs": "17b22e8e632c74b40851b03b4bbaa12d5ff91021cab2dc4d7a121fb9e9e725c7",
