@@ -346,18 +346,37 @@ def _register() -> dict[str, Capability]:
     add("plan.unlinked_buckets", _plan_unlinked_buckets, _owners(), False,
         description="历史带 plan 分类但缺少 plan_memory_links 的桶列表与总数（PLAN_MAPPING_GAP 同源入口）")
     add("memory.diary.list", _diary_list, _owners(), False,
-        description="日记本按写入时间分页，可按作者与 pin 筛选；日记不参加召回")
+        description="日记本按写入时间分页，可按作者、未读与 pin 筛选；日记不参加召回")
     add("memory.diary.get", _diary_get, _owners(), False,
-        description="独立日记本单篇完整读取（仅限 diary 分类桶）")
+        description="独立日记本单篇完整读取（含正文、轻量心情与我们的话，默认标记已读）")
+    add("memory.diary.calendar", _diary_calendar, _owners(), False,
+        description="按上海时区写入日（written_date）读取日记月计数与日分页")
     add("memory.diary.create", _diary_create, _owners(), True,
-        description="写今天的日记；作者和上海写入日自动确定，可附我们的话，无需绑定原文；不能补档或删除")
+        description="写今天的日记；作者和上海写入日自动确定，可附轻量自由心情与我们的话，写完对自己算已读")
     add("memory.diary.update", _diary_update, _owners(), True, True,
-        description="按 expected_version 编辑日记正文/标题/我们的话，保留原作者与实际写入日；不留正文历史")
+        description="按 expected_version 原地覆盖日记正文/标题/心情/我们的话，保留原作者与写入日，不留旧版")
     add("memory.diary.pin", _diary_pin, _owners(), True, True,
         description="双方均可 pin/取消 pin 任一作者日记；开窗共10篇，其中宿主用户最多5篇，取消pin不删除日记")
-    for action, handler in (("create", _diary_owner_create),
-                            ("update", _diary_owner_update), ("pin", _diary_owner_pin)):
-        add(f"memory.diary.owner.{action}", handler, {"jiaming"}, True, idempotent=action != "create",
+    add("memory.diary.delete", _diary_delete, _owners(), True, True,
+        description="删除日记：自己写的直接物理删除，删对方写的须填理由发起审批")
+    add("memory.diary.delete.list", _diary_delete_list, _owners(), False,
+        description="查看与自己相关的日记删除审批申请")
+    add("memory.diary.delete.decide", _diary_delete_decide, _owners(), True, True,
+        description="日记原作者审批对方的日记删除申请（approve 物理删除 / reject 填理由拒绝）")
+    add("memory.diary.delete.withdraw", _diary_delete_withdraw, _owners(), True, True,
+        description="撤回自己发起的待审批日记删除申请")
+    for action, handler, write, idemp in (
+        ("list", _diary_owner_list, False, False),
+        ("get", _diary_owner_get, False, False),
+        ("create", _diary_owner_create, True, False),
+        ("update", _diary_owner_update, True, True),
+        ("pin", _diary_owner_pin, True, True),
+        ("delete", _diary_owner_delete, True, True),
+        ("delete.list", _diary_owner_delete_list, False, False),
+        ("delete.decide", _diary_owner_delete_decide, True, True),
+        ("delete.withdraw", _diary_owner_delete_withdraw, True, True),
+    ):
+        add(f"memory.diary.owner.{action}", handler, {"jiaming"}, write, idempotent=idemp,
             description=f"est 用户页面专用日记 {action} 映射；仅明确授权的可信宿主绑定，MCP 不开放")
     add("memory.list", _memory_list, _owners(), False,
         description="记忆倒序列表（历史 forgotten_summary 只给摘要表示）")
@@ -1507,7 +1526,7 @@ def _memory_bucket_read(principal: Principal, a: dict) -> dict:
     )
 
 
-def _diary_list(principal: Principal, a: dict) -> dict:
+def _diary_list_for(reader_principal: str, a: dict) -> dict:
     cur = a.get("cursor")
     cursor_date = a.get("cursor_date")
     cursor_id = None
@@ -1520,16 +1539,40 @@ def _diary_list(principal: Principal, a: dict) -> dict:
         cursor_date=cursor_date,
         cursor_id=cursor_id,
         pinned=a.get("pinned"),
+        unread_only=a.get("unread_only"),
+        reader_principal=reader_principal,
     )
 
 
+def _diary_list(principal: Principal, a: dict) -> dict:
+    return _diary_list_for(principal.principal_id, a)
+
+
 def _diary_get(principal: Principal, a: dict) -> dict:
-    return listing.diary_get(str(a.get("memory_id", "")))
+    return listing.diary_get(
+        str(a.get("memory_id", "")),
+        reader_principal=principal.principal_id,
+        mark_read=bool(a.get("mark_read", True)),
+    )
+
+
+def _diary_calendar(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    reader = "qiaosheng" if principal.entry_source == "estomago_builtin" else principal.principal_id
+    return diary.calendar(
+        period=str(a.get("period", "")),
+        after=a.get("after"),
+        limit=_int_arg(a, "limit", 50, 1, 200),
+        reader_principal=reader,
+    )
 
 
 def _diary_create(principal: Principal, a: dict, *, conn=None) -> dict:
     from ..memory import diary
-    return diary.create(principal, a["original_title"], a["text"], a.get("our_words"), conn=conn)
+    return diary.create(
+        principal, a["original_title"], a["text"], a.get("our_words"),
+        mood=a.get("mood"), conn=conn,
+    )
 
 
 def _diary_update(principal: Principal, a: dict, *, conn=None) -> dict:
@@ -1542,10 +1585,55 @@ def _diary_pin(principal: Principal, a: dict, *, conn=None) -> dict:
     return diary.pin(principal, a["memory_id"], a["pinned"], conn=conn)
 
 
+def _diary_delete(principal: Principal, a: dict, *, conn=None) -> dict:
+    from ..memory import diary
+    return diary.delete(principal, a["memory_id"], a.get("reason"), conn=conn)
+
+
+def _diary_delete_list(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    return diary.delete_requests_list(
+        principal, status=a.get("status"), memory_id=a.get("memory_id"),
+        role=str(a.get("role") or "all"),
+    )
+
+
+def _diary_delete_decide(principal: Principal, a: dict, *, conn=None) -> dict:
+    from ..memory import diary
+    return diary.delete_decide(
+        principal, a["request_id"], a["decision"],
+        a.get("rejection_reason"), conn=conn,
+    )
+
+
+def _diary_delete_withdraw(principal: Principal, a: dict, *, conn=None) -> dict:
+    from ..memory import diary
+    return diary.delete_withdraw(principal, a["request_id"], conn=conn)
+
+
+def _diary_owner_list(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.list")
+    return _diary_list_for(owner.principal_id, a)
+
+
+def _diary_owner_get(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.get")
+    return listing.diary_get(
+        str(a.get("memory_id", "")),
+        reader_principal=owner.principal_id,
+        mark_read=bool(a.get("mark_read", True)),
+    )
+
+
 def _diary_owner_create(principal: Principal, a: dict, *, conn=None) -> dict:
     from ..memory import diary
     owner = diary.host_actor(principal, "memory.diary.owner.create")
-    return diary.create(owner, a["original_title"], a["text"], a.get("our_words"), host_principal=principal, conn=conn)
+    return diary.create(
+        owner, a["original_title"], a["text"], a.get("our_words"),
+        mood=a.get("mood"), host_principal=principal, conn=conn,
+    )
 
 
 def _diary_owner_update(principal: Principal, a: dict, *, conn=None) -> dict:
@@ -1558,6 +1646,36 @@ def _diary_owner_pin(principal: Principal, a: dict, *, conn=None) -> dict:
     from ..memory import diary
     owner = diary.host_actor(principal, "memory.diary.owner.pin")
     return diary.pin(owner, a["memory_id"], a["pinned"], host_principal=principal, conn=conn)
+
+
+def _diary_owner_delete(principal: Principal, a: dict, *, conn=None) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.delete")
+    return diary.delete(owner, a["memory_id"], a.get("reason"), host_principal=principal, conn=conn)
+
+
+def _diary_owner_delete_list(principal: Principal, a: dict) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.delete.list")
+    return diary.delete_requests_list(
+        owner, status=a.get("status"), memory_id=a.get("memory_id"),
+        role=str(a.get("role") or "all"),
+    )
+
+
+def _diary_owner_delete_decide(principal: Principal, a: dict, *, conn=None) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.delete.decide")
+    return diary.delete_decide(
+        owner, a["request_id"], a["decision"], a.get("rejection_reason"),
+        host_principal=principal, conn=conn,
+    )
+
+
+def _diary_owner_delete_withdraw(principal: Principal, a: dict, *, conn=None) -> dict:
+    from ..memory import diary
+    owner = diary.host_actor(principal, "memory.diary.owner.delete.withdraw")
+    return diary.delete_withdraw(owner, a["request_id"], host_principal=principal, conn=conn)
 
 
 def _memory_list(principal: Principal, a: dict) -> dict:

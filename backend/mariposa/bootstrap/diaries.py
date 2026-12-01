@@ -18,7 +18,8 @@ def _item(conn, memory_id: str) -> dict:
     item.pop("late_entry", None)
     return {**item, "author": author if author in ("qiaosheng", "jiaming") else "unknown",
             "authored_by": author, "created_at": row["created_at"],
-            "memory_date": written_date, "written_date": written_date, "pinned": True}
+            "memory_date": written_date, "written_date": written_date,
+            "mood": diary.read_mood(conn, memory_id), "pinned": True}
 
 
 def section(conn, offset: int = 0) -> dict:

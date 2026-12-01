@@ -1652,6 +1652,7 @@ V2_INPUT_SCHEMAS["memory.diary.list"] = {
     "properties": {
         "author": {"type": "string", "enum": ["jiaming", "qiaosheng", "unknown"]},
         "pinned": {"type": "boolean"},
+        "unread_only": {"type": "boolean"},
         "limit": {"type": "integer", "minimum": 1, "maximum": 200},
         "cursor_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
         "cursor": {"type": "object", "additionalProperties": False,
@@ -1662,7 +1663,10 @@ V2_INPUT_SCHEMAS["memory.diary.list"] = {
 }
 V2_INPUT_SCHEMAS["memory.diary.get"] = {
     "type": "object", "additionalProperties": False, "required": ["memory_id"],
-    "properties": {"memory_id": {"type": "string", "minLength": 1}},
+    "properties": {
+        "memory_id": {"type": "string", "minLength": 1},
+        "mark_read": {"type": "boolean"},
+    },
 }
 
 # 日记的作者和写入日只由认证主体与服务端时钟产生。
@@ -1674,12 +1678,19 @@ _DIARY_WORD = {
         "text": {"type": "string", "minLength": 1},
     },
 }
+_DIARY_MOOD = {
+    "anyOf": [
+        {"type": "string", "maxLength": 200},
+        {"type": "null"},
+    ],
+}
 V2_INPUT_SCHEMAS["memory.diary.create"] = {
     "type": "object", "additionalProperties": False,
     "required": ["original_title", "text"],
     "properties": {
         "original_title": {"type": "string", "minLength": 1, "maxLength": 30},
         "text": {"type": "string", "minLength": 1},
+        "mood": _DIARY_MOOD,
         "our_words": {"type": "array", "items": _DIARY_WORD},
     },
 }
@@ -1691,6 +1702,7 @@ V2_INPUT_SCHEMAS["memory.diary.update"] = {
         "expected_version": {"type": "integer", "minimum": 1},
         "original_title": {"type": "string", "minLength": 1, "maxLength": 30},
         "text": {"type": "string", "minLength": 1},
+        "mood": _DIARY_MOOD,
         "our_words": {"type": "array", "items": {
             **_DIARY_WORD,
             "properties": {**_DIARY_WORD["properties"],
@@ -1706,5 +1718,46 @@ V2_INPUT_SCHEMAS["memory.diary.pin"] = {
         "pinned": {"type": "boolean"},
     },
 }
-for _action in ("create", "update", "pin"):
+V2_INPUT_SCHEMAS["memory.diary.delete"] = {
+    "type": "object", "additionalProperties": False,
+    "required": ["memory_id"],
+    "properties": {
+        "memory_id": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 500},
+    },
+}
+V2_INPUT_SCHEMAS["memory.diary.delete.list"] = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "status": {"type": "string", "enum": ["pending", "approved", "rejected", "withdrawn", "superseded"]},
+        "memory_id": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "enum": ["all", "approver", "requester"]},
+    },
+}
+V2_INPUT_SCHEMAS["memory.diary.delete.decide"] = {
+    "type": "object", "additionalProperties": False,
+    "required": ["request_id", "decision"],
+    "properties": {
+        "request_id": {"type": "string", "minLength": 1},
+        "decision": {"type": "string", "enum": ["approve", "reject"]},
+        "rejection_reason": {"type": "string", "minLength": 1, "maxLength": 500},
+    },
+}
+V2_INPUT_SCHEMAS["memory.diary.delete.withdraw"] = {
+    "type": "object", "additionalProperties": False,
+    "required": ["request_id"],
+    "properties": {
+        "request_id": {"type": "string", "minLength": 1},
+    },
+}
+V2_INPUT_SCHEMAS["memory.diary.calendar"] = {
+    "type": "object", "additionalProperties": False, "required": ["period"],
+    "properties": {
+        "period": {"type": "string", "pattern": r"^\d{4}-\d{2}(-\d{2})?$"},
+        "after": {"type": "string", "minLength": 1},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+    },
+}
+for _action in ("list", "get", "create", "update", "pin",
+                "delete", "delete.list", "delete.decide", "delete.withdraw"):
     V2_INPUT_SCHEMAS[f"memory.diary.owner.{_action}"] = V2_INPUT_SCHEMAS[f"memory.diary.{_action}"]

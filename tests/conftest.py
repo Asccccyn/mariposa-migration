@@ -157,7 +157,7 @@ TOKENS = {"qiaosheng": "tok-q", "jiaming": "tok-j", "worker": "tok-w"}
 
 FORMAL_TABLES = [
     # 子表在前，父表在后
-    "diary_pins",
+    "diary_deletion_requests", "diary_reads", "diary_moods", "diary_pins",
     "episode_operations", "episode_scope_grants",
     "semantic_episodes",
     "i_revision_memory_relations", "i_item_revisions", "i_items",

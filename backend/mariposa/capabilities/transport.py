@@ -32,13 +32,34 @@ _IDEMPOTENCY_STALE_SECONDS = 60
 
 DIARY_WRITES = frozenset(
     f"memory.diary.{prefix}{action}"
-    for prefix in ("", "owner.") for action in ("create", "update", "pin"))
+    for prefix in ("", "owner.")
+    for action in ("create", "update", "pin", "delete", "delete.decide", "delete.withdraw"))
 
 
-def _diary_replay(conn, capability: str, receipt: dict) -> dict:
+def _diary_replay(conn, capability: str, receipt: dict, reader_principal: str | None = None) -> dict:
     """日记回执只留指针；重放读当前正本，不存也不复活旧正文。"""
     from ..memory import diary
-    current = diary.get_in_tx(conn, receipt["memory_id"])
+    if capability.endswith((".delete", ".delete.decide", ".delete.withdraw")):
+        out = {
+            "memory_id": receipt["memory_id"],
+            "status": receipt.get("status", "deleted"),
+            **({"deleted": receipt["deleted"]} if "deleted" in receipt else {}),
+            **({"request_id": receipt["request_id"]} if receipt.get("request_id") else {}),
+            "pin_summary": diary.pin_summary(conn),
+        }
+        if receipt.get("request_id"):
+            row = conn.execute(
+                "SELECT * FROM diary_deletion_requests WHERE request_id=?",
+                (receipt["request_id"],),
+            ).fetchone()
+            if row is not None:
+                out["request"] = diary._decorate_delete_request(conn, row)
+        return out
+    try:
+        current = diary.get_in_tx(conn, receipt["memory_id"], reader_principal=reader_principal)
+    except NotFound:
+        raise StaleOperation("日记已删除，旧保存回执不再有效",
+                             memory_id=receipt["memory_id"], deleted=True)
     if capability.endswith(".pin"):
         if current["pinned"] != receipt["pinned"]:
             raise StaleOperation("日记 pin 已变化，请刷新后重试", memory_id=current["memory_id"])
@@ -108,7 +129,8 @@ def _atomic_diary_write(principal, cap, arguments, key, payload_hash):
             if row["payload_hash"] != payload_hash:
                 raise IdempotencyConflict("same key with different diary payload", capability=cap.name)
             if row["status"] == "completed":
-                result = _diary_replay(conn, cap.name, json.loads(row["result_ref"]))
+                reader = "qiaosheng" if cap.name.startswith("memory.diary.owner.") else principal.principal_id
+                result = _diary_replay(conn, cap.name, json.loads(row["result_ref"]), reader_principal=reader)
                 return {"ok": True, "data": result, "idempotent_replay": True}
             # Only the earlier two-transaction implementation can leave a visible running row.
             if _idempotency_stale(row):
@@ -120,7 +142,7 @@ def _atomic_diary_write(principal, cap, arguments, key, payload_hash):
             # This key had no completed receipt and its entire mutation rolls back.
             error.detail["diary_operation_status"] = "not_committed"
             raise
-        receipt = {k: result[k] for k in ("memory_id", "version", "pinned") if k in result}
+        receipt = {k: result[k] for k in ("memory_id", "version", "pinned", "status", "deleted", "request_id") if k in result}
         conn.execute(
             "UPDATE idempotency_records SET status='completed', result_ref=?"
             " WHERE principal_id=? AND capability=? AND idempotency_key=?",

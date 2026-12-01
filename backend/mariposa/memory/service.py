@@ -449,6 +449,9 @@ def hold_in_tx(
         conn, memory_id=memory_id, principal_id=principal.principal_id,
         cats=cats, mood_data=mood_data, our_words=our_words,
         entry_source=entry_source, now=now)
+    if "diary" in cats:
+        from . import diary as _diary
+        _diary.mark_read(conn, memory_id, principal.principal_id, now)
     audit.record(
         conn, "memory.created", principal.principal_id,
         resource_id=memory_id, resource_version=1,

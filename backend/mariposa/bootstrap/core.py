@@ -177,6 +177,12 @@ def _state_hash(conn) -> str:
             " FROM memory_our_words w WHERE EXISTS (SELECT 1 FROM memory_categories c"
             " WHERE c.memory_id=w.memory_id AND c.category='diary') ORDER BY w.memory_id,w.ordinal,w.word_id"):
         diary_state.update(json.dumps(dict(row), ensure_ascii=False, sort_keys=True).encode())
+    for row in conn.execute(
+            "SELECT dm.memory_id, dm.mood, dm.updated_at FROM diary_moods dm"
+            " WHERE EXISTS (SELECT 1 FROM memory_categories c"
+            " WHERE c.memory_id=dm.memory_id AND c.category='diary')"
+            " ORDER BY dm.memory_id"):
+        diary_state.update(json.dumps(dict(row), ensure_ascii=False, sort_keys=True).encode())
     parts.append(f"diaries:{PIN_LIMIT}:{OWNER_PIN_LIMIT}:{diary_state.hexdigest()}")
     return hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()
 

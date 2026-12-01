@@ -28,6 +28,7 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
                 our_words_add: list[dict] | None = None,
                 our_words_revise: list[dict] | None = None, *,
                 diary_only: bool = False, diary_words=_UNSET,
+                diary_mood=_UNSET,
                 audit_context: dict | None = None, conn=None) -> dict:
     """一次编辑在同一版本校验和事务内更新正文、日期、标题、分类与
     我们的话。
@@ -108,6 +109,11 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
             (new_version, new_text, new_title,
              memory.canonical_hash(payload), new_event, now,
              memory_id, expected_version))
+        if is_diary:
+            # 覆盖不保留旧版：顺带清除 10-18 前老数据可能遗留的多版本行
+            conn.execute(
+                "DELETE FROM memory_versions WHERE memory_id=? AND version_no<>?",
+                (memory_id, new_version))
         conn.execute(
             "UPDATE memories SET current_version_no=?, memory_date=?,"
             " date_confidence=?, updated_at=? WHERE memory_id=?",
@@ -121,6 +127,12 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
         if diary_words is not _UNSET:
             diary.require_diary(conn, memory_id)
             diary.replace_words(conn, memory_id, diary_words, principal_id, now)
+        if diary_mood is not _UNSET:
+            diary.require_diary(conn, memory_id)
+            diary.set_mood(conn, memory_id, diary_mood, principal_id, now)
+        if is_diary:
+            # 修改对自己算已读，且不重置对方既有已读状态
+            diary.mark_read(conn, memory_id, principal_id, now)
         from ..retrieval import field_projection as _fp
         _fp.build_for_memory(conn, memory_id)
         memory.rebuild_full_projection(conn, memory_id)
@@ -136,8 +148,12 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
                               "words_revised": len(our_words_revise or []),
                               "in_place": True,
                               "diary_words_replaced": diary_words is not _UNSET,
+                              "diary_mood_changed": diary_mood is not _UNSET,
                               **(audit_context or {})})
-        diary_result = diary.get_in_tx(conn, memory_id) if diary_only else None
+        diary_result = (
+            diary.get_in_tx(conn, memory_id, reader_principal=principal_id)
+            if diary_only else None
+        )
     # SOL_R31/D3（M06）：提交后增量索引接线（事务外、幂等有界；失败
     # 不回滚写入，缺失向量由 pending 哨兵如实暴露待回填）
     if not is_diary:

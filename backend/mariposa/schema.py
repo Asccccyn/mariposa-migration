@@ -1311,6 +1311,39 @@ CREATE TABLE diary_pins(
   pinned_by TEXT NOT NULL REFERENCES principals(principal_id)
 );
 """),
+    (48, """
+-- 2026-11-30 日记审计整改：轻量自由心情（与普通记忆 memory_moods 解耦）、
+-- 对称已读追踪（写/改自读、对方未读）、对称删除审批（自删直删、删对方需审批）。
+CREATE TABLE diary_moods(
+  memory_id TEXT PRIMARY KEY REFERENCES memories(memory_id) ON DELETE CASCADE,
+  mood TEXT NOT NULL,
+  updated_by TEXT NOT NULL REFERENCES principals(principal_id),
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE diary_reads(
+  memory_id TEXT NOT NULL REFERENCES memories(memory_id) ON DELETE CASCADE,
+  reader_principal TEXT NOT NULL REFERENCES principals(principal_id),
+  read_at TEXT NOT NULL,
+  PRIMARY KEY(memory_id, reader_principal)
+);
+CREATE INDEX idx_diary_reads_reader ON diary_reads(reader_principal, memory_id);
+
+CREATE TABLE diary_deletion_requests(
+  request_id TEXT PRIMARY KEY,
+  memory_id TEXT NOT NULL,
+  requester_principal TEXT NOT NULL REFERENCES principals(principal_id),
+  approver_principal TEXT NOT NULL REFERENCES principals(principal_id),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK(status IN ('pending', 'approved', 'rejected', 'withdrawn', 'superseded')),
+  rejection_reason TEXT,
+  created_at TEXT NOT NULL,
+  decided_at TEXT
+);
+CREATE INDEX idx_diary_del_req_memory ON diary_deletion_requests(memory_id, status);
+CREATE INDEX idx_diary_del_req_approver ON diary_deletion_requests(approver_principal, status);
+"""),
 ]
 
 

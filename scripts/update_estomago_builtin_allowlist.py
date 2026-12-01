@@ -59,9 +59,14 @@ ALLOWLIST = [
     # 2026-11-27 日历统一映射裁定：计划日历、待补关联入口、完整桶直读与独立日记只读面
     "plan.calendar", "plan.unlinked_buckets",
     "memory.bucket.read",
-    "memory.diary.list", "memory.diary.get",
+    "memory.diary.list", "memory.diary.get", "memory.diary.calendar",
     "memory.diary.create", "memory.diary.update", "memory.diary.pin",
+    "memory.diary.delete", "memory.diary.delete.list",
+    "memory.diary.delete.decide", "memory.diary.delete.withdraw",
+    "memory.diary.owner.list", "memory.diary.owner.get",
     "memory.diary.owner.create", "memory.diary.owner.update", "memory.diary.owner.pin",
+    "memory.diary.owner.delete", "memory.diary.owner.delete.list",
+    "memory.diary.owner.delete.decide", "memory.diary.owner.delete.withdraw",
     # —— 订正/关系面 ——
     "memory.relations.correct", "memory.relations.link", "memory.relations.list",
     "relations.corrections.list", "source.binding.correct",

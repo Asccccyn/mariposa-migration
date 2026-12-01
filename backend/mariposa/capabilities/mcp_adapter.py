@@ -62,11 +62,18 @@ _MCP_FACE_BLOCKED = frozenset({
     # memory.detail.read。11-30日记升级：普通日记读写可用；仅代owner写面仍限HTTP。
     "memory.bucket.read",
     "memory.calendar",
+    "memory.diary.calendar",
     "plan.calendar",
     "plan.unlinked_buckets",
+    "memory.diary.owner.list",
+    "memory.diary.owner.get",
     "memory.diary.owner.create",
     "memory.diary.owner.update",
     "memory.diary.owner.pin",
+    "memory.diary.owner.delete",
+    "memory.diary.owner.delete.list",
+    "memory.diary.owner.delete.decide",
+    "memory.diary.owner.delete.withdraw",
 })
 
 _HOLD_BINDING_FIELDS = frozenset({"source_selections", "event_source_ranges"})
