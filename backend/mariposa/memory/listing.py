@@ -153,7 +153,7 @@ def diary_list(author: str | None = None, limit: int = 50,
                pinned: bool | None = None,
                unread_only: bool | None = None,
                reader_principal: str | None = None,
-               cursor_created_at: str | None = None) -> dict:
+               cursor_created_at: str | None = None, references_only: bool = False) -> dict:
     """日记按实际写入时间倒序；编辑不换日、不改作者、不打乱分页。"""
     from . import diary
     if author is not None and author not in ("jiaming", "qiaosheng", "unknown"):
@@ -191,6 +191,20 @@ def diary_list(author: str | None = None, limit: int = 50,
             cursor_created_at = anchor["created_at"]
         where.append("(m.created_at < ? OR (m.created_at = ? AND m.memory_id < ?))")
         params.extend([cursor_created_at, cursor_created_at, cursor_id])
+    if references_only:
+        # Activity polling uses the same visibility, author and cursor filters as the diary.
+        # Never prefetch prose or change diary_reads while preparing a hint.
+        with db.formal() as conn:
+            rows = conn.execute(
+                "SELECT m.memory_id, m.created_at, m.updated_at, m.current_version_no AS version, v.authored_by AS author "
+                "FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no "
+                "WHERE " + " AND ".join(where) + " ORDER BY m.created_at DESC, m.memory_id DESC LIMIT ?",
+                (*params, limit + 1)).fetchall()
+        items = [dict(row) for row in rows[:limit]]
+        cursor = ({key: items[-1][key] for key in ("memory_id", "created_at")}
+                  if len(rows) > limit else None)
+        return {"items": items, "has_more": cursor is not None, "next_cursor": cursor}
+
     read_select = (
         ", EXISTS (SELECT 1 FROM diary_reads dr"
         " WHERE dr.memory_id=m.memory_id AND dr.reader_principal=?) AS is_read"

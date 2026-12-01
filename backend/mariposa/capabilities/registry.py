@@ -1538,7 +1538,7 @@ def _diary_list_for(reader_principal: str, a: dict) -> dict:
         cursor_date = cur.get("memory_date", cursor_date)
         cursor_id = cur.get("memory_id")
     return listing.diary_list(
-        author=a.get("author"),
+        references_only=a.get("references_only", False), author=a.get("author"),
         limit=_int_arg(a, "limit", 50, 1, 200),
         cursor_date=cursor_date,
         cursor_id=cursor_id,

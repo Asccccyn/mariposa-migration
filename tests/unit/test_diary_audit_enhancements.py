@@ -92,6 +92,11 @@ def test_symmetric_read_unread_and_owner_read_isolation(actors):
     qs_unread = call(actors["host"], "memory.diary.owner.list", {"unread_only": True})
     assert [it["memory_id"] for it in qs_unread["items"]] == [jm_diary["memory_id"]]
 
+    notice = call(actors["jiaming"], "memory.diary.list", {"author": "qiaosheng", "references_only": True})["items"][0]
+    assert notice["memory_id"] == qs_diary["memory_id"]
+    assert set(notice) == {"memory_id", "version", "author", "created_at", "updated_at"}
+    assert len(call(actors["jiaming"], "memory.diary.list", {"unread_only": True})["items"]) == 1
+
     # Reading with mark_read=False (heartbeat bind) does NOT clear unread
     peek = call(actors["jiaming"], "memory.diary.get", {"memory_id": qs_diary["memory_id"], "mark_read": False})
     assert peek["unread"] is True

@@ -1650,6 +1650,7 @@ V2_INPUT_SCHEMAS["plan.unlinked_buckets"] = {
 V2_INPUT_SCHEMAS["memory.diary.list"] = {
     "type": "object", "additionalProperties": False,
     "properties": {
+        "references_only": {"type": "boolean"},
         "author": {"type": "string", "enum": ["jiaming", "qiaosheng", "unknown"]},
         "pinned": {"type": "boolean"},
         "unread_only": {"type": "boolean"},
