@@ -5,7 +5,7 @@ import { runDiaryOperation, useDiaryAttempt, useDiaryAttempts, type DiaryWord } 
 type PinSummary = { total: number; qiaosheng: number; limit: number; qiaosheng_limit: number }
 type Diary = {
   memory_id: string; original_title: string; text: string; excerpt?: string
-  author: string; authored_by?: string; written_date: string; created_at: string; updated_at: string
+  author: string; written_date: string; created_at: string; updated_at: string
   mood?: string | null; unread?: boolean; version: number; pinned: boolean; our_words?: DiaryWord[]; pin_summary?: PinSummary
 }
 type DiaryPage = { items: Diary[]; next_cursor?: Record<string, string> | null; pin_summary: PinSummary }

@@ -57,7 +57,7 @@ from .core import (  # noqa: E402
     BOOT_DAY_WINDOW_MODE, BOOT_I_SECTION_CHARS, BOOT_MEMORY_DAYS,
     BOOT_PLAN_SECTION_CHARS, BOOT_RULES_VERSION, BOOT_SECTION_LIMIT,
     BOOT_SOFT_TOKEN_BUDGET, BOOT_UPCOMING_DAYS, _ENTRY_ALLOWED,
-    _memory_slim, _pack_memory_rows, _state_hash, _three_day_window,
+    _pack_memory_rows, _state_hash, _three_day_window,
     bound_packet)
 from .core import ret_mod as _biztime  # noqa: E402,F401（历史名兼容）
 

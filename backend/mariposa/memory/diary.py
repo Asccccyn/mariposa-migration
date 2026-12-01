@@ -165,7 +165,7 @@ def get(memory_id: str, *, reader_principal: str | None = None,
 def get_in_tx(conn, memory_id: str, *, reader_principal: str | None = None) -> dict:
     from . import service as memory
     require_diary(conn, memory_id)
-    item = decorate(conn, memory.get(conn, memory_id), reader_principal=reader_principal)
+    item = decorate(conn, memory.get_representation(conn, memory_id), reader_principal=reader_principal)
     item["our_words"] = [dict(row) for row in conn.execute(
         "SELECT word_id, ordinal, speaker, text, created_by, created_at"
         " FROM memory_our_words WHERE memory_id=? ORDER BY ordinal, word_id", (memory_id,))]
@@ -238,8 +238,8 @@ def replace_words(conn, memory_id: str, words: list[dict], actor: str, now: str)
         raise Forbidden("our_words must be an array", code="INVALID_ARGUMENT")
     # 先清派生引用，再删改话语；旧 words_fts/向量不能留下已移除 word_id。
     remove_indexes(conn, memory_id)
-    previous = {r["word_id"]: r for r in conn.execute(
-        "SELECT * FROM memory_our_words WHERE memory_id=?", (memory_id,))}
+    previous = {row["word_id"] for row in conn.execute(
+        "SELECT word_id FROM memory_our_words WHERE memory_id=?", (memory_id,))}
     # 两阶段排序：先释放全部正序号，编辑器删除首句或重排时不会撞
     # UNIQUE(memory_id, ordinal)。事务失败时旧顺序自动回滚。
     for index, wid in enumerate(previous, 1):
@@ -260,10 +260,10 @@ def replace_words(conn, memory_id: str, words: list[dict], actor: str, now: str)
             wid = f"ow_{uuid.uuid4().hex[:12]}"
             conn.execute(
                 "INSERT INTO memory_our_words(word_id,memory_id,ordinal,speaker,text,"
-                "source_ref,created_by,created_at) VALUES(?,?,?,?,?,NULL,?,?)",
+                "created_by,created_at) VALUES(?,?,?,?,?,?,?)",
                 (wid, memory_id, ordinal, word["speaker"], word["text"], actor, now))
         keep.add(wid)
-    for wid in previous.keys() - keep:
+    for wid in previous - keep:
         conn.execute("DELETE FROM memory_our_words WHERE word_id=?", (wid,))
 
 

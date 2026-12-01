@@ -3,21 +3,13 @@ from __future__ import annotations
 
 from ..errors import Forbidden
 from ..memory import diary
-from .core import _memory_slim, _pack_memory_rows, _section_body
+from .core import _memory_content, _pack_memory_rows, _section_body
 
 
 def _item(conn, memory_id: str) -> dict:
-    item = _memory_slim(conn, memory_id, profile="estomago")
-    row = conn.execute(
-        "SELECT m.created_at, v.authored_by FROM memories m"
-        " JOIN memory_versions v ON v.memory_id=m.memory_id"
-        " AND v.version_no=m.current_version_no WHERE m.memory_id=?", (memory_id,),
-    ).fetchone()
+    item, row = _memory_content(conn, memory_id, "estomago")
     author = row["authored_by"]
     written_date = diary.written_date(row["created_at"])
-    item.pop("late_entry", None)
-    for field in ("mood_tags", "mood_text", "mood_text_total_chars", "mood_text_next", "mood_text_truncated"):
-        item.pop(field, None)
     mood = diary.read_mood(conn, memory_id)
     item["mood"] = None
     if mood:
@@ -41,7 +33,7 @@ def section(conn, offset: int = 0) -> dict:
         " ORDER BY m.created_at DESC, m.memory_id DESC LIMIT ? OFFSET ?",
         (diary.PIN_LIMIT, offset),
     ).fetchall()
-    items, _ = _pack_memory_rows(conn, rows, profile="estomago", item_builder=_item)
+    items, _ = _pack_memory_rows(conn, rows, item_builder=_item)
     next_offset = offset + len(items)
     return {"items": items, "count": len(items), "total": total,
             "limit": diary.PIN_LIMIT, "qiaosheng_limit": diary.OWNER_PIN_LIMIT,

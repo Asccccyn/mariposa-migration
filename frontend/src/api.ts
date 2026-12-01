@@ -26,30 +26,6 @@ export class ApiError extends Error {
   }
 }
 
-const UNCERTAIN_ERROR_CODES = new Set([
-  'OUTCOME_UNKNOWN',
-  'DIARY_OUTCOME_UNKNOWN',
-  'IDEMPOTENCY_IN_PROGRESS',
-  'MARIPOSA_UNREACHABLE',
-  'SESSION_CHANGED',
-  'INTERNAL',
-  'SERVICE_UNAVAILABLE',
-  'GATEWAY_TIMEOUT',
-  'BAD_GATEWAY',
-])
-
-/** A later gateway rejection cannot settle a previous write whose response was lost.
- *  On the initial attempt, any structured 4xx domain/validation rejection (outside the
- *  explicit uncertain-outcome codes) is a definite pre-commit rejection. */
-export function diarySaveRejected(error: unknown, confirming: boolean): error is ApiError {
-  if (!(error instanceof ApiError)) return false
-  if (error.detail.diary_operation_status === 'not_committed') return true
-  if (confirming) return false
-  if (error.status != null && (error.status < 400 || error.status >= 500)) return false
-  if (!error.code || UNCERTAIN_ERROR_CODES.has(error.code) || /^5\d\d$/.test(error.code)) return false
-  return true
-}
-
 function onUnauthorized() {
   logout()
   window.dispatchEvent(new CustomEvent('mariposa:unauthorized'))
@@ -124,6 +100,9 @@ export async function api<T = any>(capability: string, args?: object, idem?: str
   }
   const body = await res.json()
   if (generation !== session.generation) throw new ApiError('SESSION_CHANGED', '登录身份已改变，请重试')
+  if (body?.ok !== true || !Object.prototype.hasOwnProperty.call(body, 'data')) {
+    throw new ApiError('INVALID_CAPABILITY_RESPONSE', '服务回包不完整，请重试。')
+  }
   return body.data as T
 }
 

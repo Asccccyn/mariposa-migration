@@ -18,7 +18,10 @@ sources = ["backend/mariposa/capabilities/registry.py", "backend/mariposa/capabi
            "backend/mariposa/recall/models.py", "backend/mariposa/retrieval/query_plan.py",
            "backend/mariposa/recall/round2.py", "backend/mariposa/config.py",
            "backend/mariposa/memory/diary.py", "backend/mariposa/memory/listing.py", "scripts/export_contracts.py"]
-receipt_files = ["contracts/diary-receipts.json", "contracts/diary-receipts.mjs", "contracts/diary-receipts.d.mts"]
+receipt_files = [
+    "contracts/diary-receipts.json", "contracts/diary-receipts.mjs", "contracts/diary-receipts.d.mts",
+    "contracts/diary-operations.mjs", "contracts/diary-operations.d.mts",
+]
 sources.extend(receipt_files)
 receipts = json.loads((root / receipt_files[0]).read_text())
 

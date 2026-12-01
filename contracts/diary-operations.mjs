@@ -1,0 +1,70 @@
+import { validDiaryReceipt } from './diary-receipts.mjs'
+
+const uncertainCodes = new Set([
+  'OUTCOME_UNKNOWN', 'DIARY_OUTCOME_UNKNOWN', 'IDEMPOTENCY_IN_PROGRESS', 'MARIPOSA_UNREACHABLE',
+  'SESSION_CHANGED', 'INTERNAL', 'SERVICE_UNAVAILABLE', 'GATEWAY_TIMEOUT', 'BAD_GATEWAY',
+])
+
+export function diaryWriteRejected(error, confirming) {
+  if (error?.detail?.diary_operation_status === 'not_committed') return true
+  return !confirming && Number.isInteger(error?.status) && error.status >= 400 && error.status < 500
+    && !uncertainCodes.has(error.code)
+}
+
+function unknownReceipt() {
+  return Object.assign(new Error('日记操作结果待确认，原请求和草稿已保留。'), { code: 'DIARY_OUTCOME_UNKNOWN' })
+}
+
+/** Page-session state. The two authenticated transports provide their own exact JSON envelopes. */
+export function createDiaryOperations(transport, changed = () => {}) {
+  const attempts = new Map()
+  const slotFor = (actor, slot) => actor + ':' + slot
+  function publish(slot, attempt) {
+    if (attempt) attempts.set(slot, attempt)
+    else attempts.delete(slot)
+    changed()
+  }
+
+  return {
+    get: slot => attempts.get(slotFor(transport.actor(), slot)),
+    entries() {
+      const actor = transport.actor()
+      return [...attempts.values()].filter(attempt => attempt.actor === actor)
+    },
+    async run(slot, intent) {
+      const actor = transport.actor()
+      const scoped = slotFor(actor, slot)
+      const previous = attempts.get(scoped)
+      if (previous?.status === 'sending') throw unknownReceipt()
+      const attempt = previous ? { ...previous, status: 'sending' }
+        : { ...structuredClone(intent), actor, key: transport.newKey(), status: 'sending' }
+      if (!previous && transport.tooLarge(attempt)) {
+        throw Object.assign(new Error('日记内容超过请求大小上限，请缩短后再保存。'), { code: 'BODY_TOO_LARGE', status: 413 })
+      }
+
+      publish(scoped, attempt)
+      try {
+        let result
+        if (previous) {
+          result = await transport.lookup(attempt)
+          if (result?.diary_operation_status === 'unknown') {
+            if (attempt.receiptOnly || Object.keys(result).length !== 1) throw unknownReceipt()
+            result = await transport.write(attempt)
+          }
+        } else {
+          result = await transport.write(attempt)
+        }
+        if (!validDiaryReceipt(attempt.action, attempt.args, actor, result, attempt.target)) throw unknownReceipt()
+        publish(scoped)
+        return result
+      } catch (error) {
+        if (error?.code === 'OPERATION_REPLAY_STALE' || diaryWriteRejected(error, Boolean(previous))) {
+          publish(scoped)
+        } else {
+          publish(scoped, { ...attempt, status: 'unknown', receiptOnly: attempt.receiptOnly || error?.status === 413 })
+        }
+        throw error
+      }
+    },
+  }
+}

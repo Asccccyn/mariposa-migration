@@ -36,9 +36,10 @@ DIARY_WRITES = frozenset(
     for action in ("create", "update", "pin", "delete", "delete.decide", "delete.withdraw"))
 
 
-def _diary_replay(conn, capability: str, receipt: dict, reader_principal: str | None = None) -> dict:
+def _diary_replay(conn, principal: Principal, capability: str, receipt: dict) -> dict:
     """日记回执只留指针；重放读当前正本，不存也不复活旧正文。"""
     from ..memory import diary
+    reader_principal = "qiaosheng" if capability.startswith("memory.diary.owner.") else principal.principal_id
     if capability.endswith((".delete", ".delete.decide", ".delete.withdraw")):
         if receipt.get("request_id"):
             return diary.deletion_receipt(conn, receipt["request_id"])
@@ -84,8 +85,7 @@ def diary_operation_receipt(principal: Principal, capability: str, key: str) -> 
         if row is None or row["status"] != "completed":
             # An original HTTP request can still be waiting for its write transaction.
             return {"diary_operation_status": "unknown"}
-        reader = "qiaosheng" if capability.startswith("memory.diary.owner.") else principal.principal_id
-        return _diary_replay(conn, capability, json.loads(row["result_ref"]), reader_principal=reader)
+        return _diary_replay(conn, principal, capability, json.loads(row["result_ref"]))
 
 
 def _diary_rejection(data: str) -> MariposaError:
@@ -148,8 +148,7 @@ def _atomic_diary_write(principal, cap, arguments, key, payload_hash):
             if row["status"] == "failed":
                 raise _diary_rejection(row["result_ref"])
             if row["status"] == "completed":
-                reader = "qiaosheng" if cap.name.startswith("memory.diary.owner.") else principal.principal_id
-                result = _diary_replay(conn, cap.name, json.loads(row["result_ref"]), reader_principal=reader)
+                result = _diary_replay(conn, principal, cap.name, json.loads(row["result_ref"]))
                 return {"ok": True, "data": result, "idempotent_replay": True}
             # Only the earlier two-transaction implementation can leave a visible running row.
             if _idempotency_stale(row):

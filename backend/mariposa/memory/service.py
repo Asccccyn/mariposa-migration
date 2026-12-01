@@ -459,7 +459,7 @@ def hold_in_tx(
             **({"plan_ids": list(dict.fromkeys(plan_ids))} if plan_ids else {})}
 
 
-def get(conn, memory_id: str) -> dict:
+def get_representation(conn, memory_id: str) -> dict:
     """默认尊重当前表示：遗忘桶只返回批准摘要与缺席字段（§8.4）。"""
     m = conn.execute("SELECT * FROM memories WHERE memory_id=?", (memory_id,)).fetchone()
     if m is None:
@@ -531,6 +531,12 @@ def get(conn, memory_id: str) -> dict:
         if "diary" in cats:
             from .diary import written_date
             out["written_date"] = written_date(m["created_at"])
+    return out
+
+
+def get(conn, memory_id: str) -> dict:
+    """Read the generic memory view, including its ordinary mood metadata."""
+    out = get_representation(conn, memory_id)
     mood = conn.execute(
         "SELECT mood_text, author, captured_at, evidence_state FROM"
         " memory_moods WHERE memory_id=?", (memory_id,)).fetchone()
