@@ -1367,6 +1367,26 @@ WHERE source_ref IS NOT NULL AND memory_id IN (
     SELECT memory_id FROM memory_categories WHERE category='diary'
 );
 """),
+    (50, """
+-- v49 清掉当时的原文绑定。封闭写入口后，再处理 v49 期间可能新增的残留。
+DELETE FROM memory_source_binding_members WHERE binding_id IN (
+    SELECT b.binding_id FROM memory_source_bindings b JOIN memory_categories c
+    ON c.memory_id=b.memory_id WHERE c.category='diary'
+);
+DELETE FROM memory_source_bindings WHERE memory_id IN (
+    SELECT memory_id FROM memory_categories WHERE category='diary'
+);
+UPDATE memory_our_words SET source_ref=NULL,
+    source_binding_version=source_binding_version + CASE WHEN source_ref<>'' THEN 1 ELSE 0 END
+WHERE source_ref IS NOT NULL AND memory_id IN (
+    SELECT memory_id FROM memory_categories WHERE category='diary'
+);
+CREATE INDEX IF NOT EXISTS idx_audit_diary_created
+ON audit_events(actor_principal, resource_id) WHERE event_type='diary.created';
+DELETE FROM memory_mood_tags WHERE memory_id IN (
+    SELECT memory_id FROM memory_categories WHERE category='diary'
+);
+"""),
 ]
 
 
@@ -1997,6 +2017,8 @@ def _apply(conn, migrations: list[tuple[int, str]]) -> None:
             if version == 46 and migrations is FORMAL_MIGRATIONS:
                 from .plans import service as _plans_svc
                 _plans_svc.normalize_legacy_date_end_in_tx(conn)
+            if version == 50 and migrations is FORMAL_MIGRATIONS:
+                _normalize_legacy_diary_dates(conn)
             conn.execute(
                 "INSERT INTO schema_migrations(version, applied_at) VALUES(?, datetime('now'))",
                 (version,),
@@ -2005,3 +2027,26 @@ def _apply(conn, migrations: list[tuple[int, str]]) -> None:
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+
+def _normalize_legacy_diary_dates(conn) -> None:
+    from .memory.diary import written_date
+    rows = conn.execute(
+        "SELECT m.memory_id,m.created_at,m.memory_date FROM memories m"
+        " JOIN memory_categories c ON c.memory_id=m.memory_id AND c.category='diary'"
+    ).fetchall()
+    for row in rows:
+        try:
+            if len(row["created_at"] or "") < 16:
+                raise ValueError("creation timestamp missing")
+            day = written_date(row["created_at"])
+        except ValueError as error:
+            raise RuntimeError(
+                f"日记创建时间待核实 {row['memory_id']}: created_at={row['created_at']!r},"
+                f" memory_date={row['memory_date']!r}"
+            ) from error
+        conn.execute(
+            "UPDATE memories SET memory_date=?,date_confidence='exact',"
+            " occurred_start=NULL,occurred_end=NULL WHERE memory_id=?",
+            (day, row["memory_id"]),
+        )

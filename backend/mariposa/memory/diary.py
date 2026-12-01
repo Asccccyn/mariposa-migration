@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from .. import audit, config, db
+from .. import audit, db
 from ..errors import AlreadyDecided, Forbidden, NotFound
 from ..retrieval.eligibility import is_diary, remove_indexes
 
@@ -41,7 +41,7 @@ def written_date(created_at: str) -> str:
     stamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=timezone.utc)
-    return stamp.astimezone(ZoneInfo(config.RELATIONSHIP_TIMEZONE)).date().isoformat()
+    return stamp.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
 
 
 def normalize_mood(mood) -> str | None:
@@ -58,32 +58,23 @@ def normalize_mood(mood) -> str | None:
     return cleaned
 
 
-def format_legacy_mood(tags, text) -> str | None:
-    parts = ["、".join(sorted(tags)), (text or "").strip()]
-    return " · ".join(part for part in parts if part) or None
-
-
 def read_mood(conn, memory_id: str) -> str | None:
     row = conn.execute(
         "SELECT mood FROM diary_moods WHERE memory_id=?", (memory_id,)
     ).fetchone()
     if row is not None:
         return row["mood"]
-    # 兼容老日记桶在 memory_moods 中可能已有的历史心情
+    # 历史日记仅延续原有文字字段。
     legacy = conn.execute(
         "SELECT mood_text FROM memory_moods WHERE memory_id=?", (memory_id,)
     ).fetchone()
-    tags = [r["tag"] for r in conn.execute(
-        "SELECT tag FROM memory_mood_tags WHERE memory_id=? ORDER BY tag",
-        (memory_id,))]
-    return format_legacy_mood(tags, legacy["mood_text"] if legacy else None)
+    return legacy["mood_text"] if legacy else None
 
 
 def set_mood(conn, memory_id: str, mood, actor: str, now: str) -> str | None:
     val = normalize_mood(mood)
-    # Once explicitly edited, the diary's current mood supersedes both legacy fields.
+    # Once explicitly edited, the diary's current text supersedes the legacy text.
     conn.execute("DELETE FROM memory_moods WHERE memory_id=?", (memory_id,))
-    conn.execute("DELETE FROM memory_mood_tags WHERE memory_id=?", (memory_id,))
     if val is None:
         conn.execute("DELETE FROM diary_moods WHERE memory_id=?", (memory_id,))
         return None
@@ -176,7 +167,7 @@ def get_in_tx(conn, memory_id: str, *, reader_principal: str | None = None) -> d
     require_diary(conn, memory_id)
     item = decorate(conn, memory.get(conn, memory_id), reader_principal=reader_principal)
     item["our_words"] = [dict(row) for row in conn.execute(
-        "SELECT word_id, ordinal, speaker, text, source_ref, created_by, created_at"
+        "SELECT word_id, ordinal, speaker, text, created_by, created_at"
         " FROM memory_our_words WHERE memory_id=? ORDER BY ordinal, word_id", (memory_id,))]
     item["pin_summary"] = pin_summary(conn)
     return item
@@ -210,17 +201,20 @@ def create(principal, original_title: str, text: str, our_words=None, *,
     from . import service as memory
     mood_val = normalize_mood(mood)
     with db.formal_write(conn) as conn:
+        now = _now()
         out = memory.hold_in_tx(
             conn, principal, text, original_title=original_title,
             categories=["diary"], creation_mode="contemporaneous",
-            entry_source=principal.entry_source, our_words=our_words)
-        now = _now()
+            entry_source=principal.entry_source, now=now, diary_entry=True)
+        if our_words is not None:
+            replace_words(conn, out["memory_id"], our_words, principal.principal_id, now)
+        mark_read(conn, out["memory_id"], principal.principal_id, now)
         if mood_val is not None:
             set_mood(conn, out["memory_id"], mood_val, principal.principal_id, now)
         audit.record(conn, "diary.created", principal.principal_id,
                      resource_id=out["memory_id"], resource_version=out["version"],
                      entry_source=principal.entry_source,
-                     payload=_actor_context(principal, host_principal))
+                     payload={**_actor_context(principal, host_principal), "created_at": now})
         return get_in_tx(conn, out["memory_id"], reader_principal=principal.principal_id)
 
 
@@ -238,11 +232,7 @@ def update(principal, arguments: dict, *, host_principal=None, conn=None) -> dic
 
 
 def replace_words(conn, memory_id: str, words: list[dict], actor: str, now: str) -> None:
-    """日记内的可选话语不强制绑定原文；保留未改引语已有的来源。
-
-    word_id 仅允许属于当前日记，编辑整组与正文 CAS 同事务。改写过的
-    引语清除旧 source_ref，避免把新文字伪装成旧来源的逐字摘录。
-    """
+    """编辑整组日记话语，保留属于本篇的稳定 word_id。"""
     from .our_words import _validate_word
     if not isinstance(words, list):
         raise Forbidden("our_words must be an array", code="INVALID_ARGUMENT")
@@ -256,18 +246,16 @@ def replace_words(conn, memory_id: str, words: list[dict], actor: str, now: str)
         conn.execute("UPDATE memory_our_words SET ordinal=? WHERE word_id=?", (-index, wid))
     keep: set[str] = set()
     for ordinal, spec in enumerate(words, 1):
+        if isinstance(spec, dict) and "source_ref" in spec:
+            raise Forbidden("日记话语不绑定原文", code="DIARY_SOURCE_FORBIDDEN")
         word = _validate_word(spec)
         wid = spec.get("word_id")
         if wid:
             if wid not in previous or wid in keep:
                 raise Forbidden("话语 ID 不属于本篇日记或重复", code="INVALID_ARGUMENT")
-            old = previous[wid]
-            changed = old["speaker"] != word["speaker"] or old["text"] != word["text"]
             conn.execute(
-                "UPDATE memory_our_words SET ordinal=?, speaker=?, text=?, source_ref=?,"
-                " source_binding_version=source_binding_version+? WHERE word_id=?",
-                (ordinal, word["speaker"], word["text"],
-                 None if changed else old["source_ref"], int(changed), wid))
+                "UPDATE memory_our_words SET ordinal=?, speaker=?, text=? WHERE word_id=?",
+                (ordinal, word["speaker"], word["text"], wid))
         else:
             wid = f"ow_{uuid.uuid4().hex[:12]}"
             conn.execute(
@@ -324,7 +312,7 @@ def _verified_author(conn, memory_id: str) -> str:
         " WHERE m.memory_id=?", (memory_id,),
     ).fetchone()
     if row is None or row["authored_by"] not in _READERS:
-        raise Forbidden("这篇日记的作者待核实，无法办理删除",
+        raise Forbidden("这篇日记的作者待核实",
                         code="DIARY_AUTHOR_UNKNOWN", http_status=409, memory_id=memory_id)
     return row["authored_by"]
 
@@ -569,7 +557,7 @@ def calendar(period: str, after: str | None = None, limit: int = 50,
 
     心跳/聊天/网页写的日记全部正常纳入日历显示。
     """
-    tz = ZoneInfo(config.RELATIONSHIP_TIMEZONE)
+    tz = ZoneInfo("Asia/Shanghai")
     try:
         if len(period) == 7:
             dt = datetime.strptime(period, "%Y-%m")

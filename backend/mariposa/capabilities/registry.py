@@ -346,7 +346,7 @@ def _register() -> dict[str, Capability]:
     add("plan.unlinked_buckets", _plan_unlinked_buckets, _owners(), False,
         description="历史带 plan 分类但缺少 plan_memory_links 的桶列表与总数（PLAN_MAPPING_GAP 同源入口）")
     add("memory.diary.list", _diary_list, _owners(), False,
-        description="日记本按写入时间分页，可按作者、未读与 pin 筛选；日记不参加召回")
+        description="日记本按写入时间分页；references_only 只投影首次创建事实，供新动态汇集")
     add("memory.diary.get", _diary_get, _owners(), False,
         description="独立日记本单篇完整读取（含正文、轻量心情与我们的话，默认标记已读）")
     add("memory.diary.calendar", _diary_calendar, {"jiaming"}, False,
@@ -354,7 +354,7 @@ def _register() -> dict[str, Capability]:
     add("memory.diary.create", _diary_create, _owners(), True,
         description="写今天的日记；作者和上海写入日自动确定，可附轻量自由心情与我们的话，写完对自己算已读")
     add("memory.diary.update", _diary_update, _owners(), True, True,
-        description="按 expected_version 原地覆盖日记正文/标题/心情/我们的话，保留原作者与写入日，不留旧版")
+        description="仅原作者可按 expected_version 编辑同一篇日记；保留作者及首次写入日，编辑不提醒")
     add("memory.diary.pin", _diary_pin, _owners(), True, True,
         description="双方均可 pin/取消 pin 任一作者日记；开窗共10篇，其中宿主用户最多5篇，取消pin不删除日记")
     add("memory.diary.delete", _diary_delete, _owners(), True, True,
@@ -449,6 +449,16 @@ def _require_capability(principal: Principal, cap: Capability) -> None:
         # 重放也必须经过宿主身份门，不能只在首次执行 handler 时校验。
         from ..memory.diary import host_actor
         host_actor(principal, cap.name)
+
+
+def diary_operation_receipt(principal: Principal, capability: str, key: str) -> dict:
+    from .transport import DIARY_WRITES, diary_operation_receipt as read_receipt
+    if capability not in DIARY_WRITES:
+        raise NotFound("unknown diary write capability")
+    _require_capability(principal, REGISTRY[capability])
+    if not isinstance(key, str) or not key.strip() or len(key) > 256:
+        raise Forbidden("请提供原操作的 Idempotency-Key", code="IDEMPOTENCY_KEY_REQUIRED")
+    return {"ok": True, "data": read_receipt(principal, capability, key)}
 
 
 def invoke(principal: Principal, capability: str, arguments: dict,

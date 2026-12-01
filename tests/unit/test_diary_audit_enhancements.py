@@ -52,7 +52,7 @@ def test_free_mood_create_update_clear_and_pinned_bootstrap(actors):
     snap1 = boot1["snapshot_id"]
 
     # Edit without mood preserves mood; editing mood invalidates bootstrap snapshot
-    kept = call(actors["jiaming"], "memory.diary.update", {
+    kept = call(actors["qiaosheng"], "memory.diary.update", {
         "memory_id": created["memory_id"], "expected_version": created["version"], "text": "听雨声写日记·修订",
     }, "mood-keep")
     assert kept["mood"] == "微凉但安心"
@@ -94,7 +94,7 @@ def test_symmetric_read_unread_and_owner_read_isolation(actors):
 
     notice = call(actors["jiaming"], "memory.diary.list", {"author": "qiaosheng", "references_only": True})["items"][0]
     assert notice["memory_id"] == qs_diary["memory_id"]
-    assert set(notice) == {"memory_id", "version", "author", "created_at", "updated_at", "action"}
+    assert set(notice) == {"memory_id", "author", "created_at", "action"}
     assert notice["action"] == "create"
     assert len(call(actors["jiaming"], "memory.diary.list", {"unread_only": True})["items"]) == 1
 
@@ -122,14 +122,14 @@ def test_symmetric_read_unread_and_owner_read_isolation(actors):
     call(actors["host"], "memory.diary.owner.get", {"memory_id": jm_diary["memory_id"]})
     assert call(actors["host"], "memory.diary.owner.list", {"unread_only": True})["items"] == []
 
-    notice = call(actors["jiaming"], "memory.diary.list", {"author": "qiaosheng", "references_only": True})["items"][0]
-    assert notice["action"] == "update"
-    call(actors["jiaming"], "memory.diary.update", {"memory_id": qs_diary["memory_id"],
-         "expected_version": notice["version"], "text": "edited through the partner identity"}, "ref-edit")
+    assert call(actors["jiaming"], "memory.diary.list", {"author": "qiaosheng", "references_only": True})["items"] == [notice]
+    # If the feed did not scan until after the first edit, it still sees the creation.
+    call(actors["jiaming"], "memory.diary.update", {"memory_id": jm_diary["memory_id"],
+         "expected_version": jm_diary["version"], "text": "char编辑自己的日记"}, "ref-edit")
     changes = call(actors["host"], "memory.diary.owner.list", {"author": "jiaming", "references_only": True})
-    assert any(item["memory_id"] == qs_diary["memory_id"] and item["action"] == "update" for item in changes["items"])
-    # Refreshing Jiaming's feed must not alert him to his own edit.
-    assert call(actors["jiaming"], "memory.diary.list", {"author": "qiaosheng", "references_only": True})["items"][0] == notice
+    assert changes["items"] == [{
+        "memory_id": jm_diary["memory_id"], "created_at": jm_diary["created_at"], "author": "jiaming", "action": "create",
+    }]
 
 
 def test_symmetric_delete_lifecycle_and_pin_cleanup(actors):

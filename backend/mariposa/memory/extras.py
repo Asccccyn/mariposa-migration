@@ -50,14 +50,13 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
         if m is None:
             raise NotFound("memory not found", memory_id=memory_id)
         from . import diary
-        is_diary = diary.is_diary(conn, memory_id)
         if diary_only:
-            diary.require_diary(conn, memory_id)
-        if is_diary:
-            if memory_date is not _UNSET or date_confidence is not _UNSET:
-                raise Forbidden("日记写入日期不可修改", code="DIARY_DATE_IMMUTABLE")
+            if diary._verified_author(conn, memory_id) != principal_id:
+                raise Forbidden("只有日记原作者可以编辑", code="OWNER_MISMATCH")
             if text is not None and not text.strip():
                 raise Forbidden("日记正文不可清空", code="DIARY_TEXT_REQUIRED")
+        elif diary.is_diary(conn, memory_id):
+            raise Forbidden("请通过日记本编辑日记", code="DIARY_WRITE_REQUIRED")
         if m["current_version_no"] != expected_version:
             raise VersionConflict("memory version moved",
                                   expected=expected_version,
@@ -109,7 +108,7 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
             (new_version, new_text, new_title,
              memory.canonical_hash(payload), new_event, now,
              memory_id, expected_version))
-        if is_diary:
+        if diary_only:
             # 覆盖不保留旧版：顺带清除 10-18 前老数据可能遗留的多版本行
             conn.execute(
                 "DELETE FROM memory_versions WHERE memory_id=? AND version_no<>?",
@@ -125,12 +124,10 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
         word_ids = _apply_word_ops(conn, ow_mod, principal_id, memory_id,
                                    our_words_add, our_words_revise, now)
         if diary_words is not _UNSET:
-            diary.require_diary(conn, memory_id)
             diary.replace_words(conn, memory_id, diary_words, principal_id, now)
         if diary_mood is not _UNSET:
-            diary.require_diary(conn, memory_id)
             diary.set_mood(conn, memory_id, diary_mood, principal_id, now)
-        if is_diary:
+        if diary_only:
             # 修改对自己算已读，且不重置对方既有已读状态
             diary.mark_read(conn, memory_id, principal_id, now)
         from ..retrieval import field_projection as _fp
@@ -156,7 +153,7 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
         )
     # SOL_R31/D3（M06）：提交后增量索引接线（事务外、幂等有界；失败
     # 不回滚写入，缺失向量由 pending 哨兵如实暴露待回填）
-    if not is_diary:
+    if not diary_only:
         try:
             from ..retrieval import semantic as _semantic
             _semantic.after_write()
@@ -276,6 +273,9 @@ def update_mood(principal_id: str, memory_id: str, mood: dict) -> dict:
                              (memory_id,)).fetchone()
             if m is None:
                 raise NotFound("memory not found", memory_id=memory_id)
+            from . import diary
+            if diary.is_diary(conn, memory_id):
+                raise Forbidden("请通过日记本编辑心情", code="DIARY_WRITE_REQUIRED")
             from ..identity import Principal as _Principal
             mood_data = memory._validate_mood(
                 _Principal(principal_id="jiaming" if override
@@ -283,13 +283,6 @@ def update_mood(principal_id: str, memory_id: str, mood: dict) -> dict:
                            display_name=principal_id,
                            kind="ai", entry_source="web", binding_id=""),
                 mood if isinstance(mood, dict) else {}, m["creation_mode"])
-            from . import diary
-            if diary.is_diary(conn, memory_id):
-                # A legacy client can edit the diary mood through the shared revision/CAS path.
-                update_text(principal_id, memory_id, m["current_version_no"], diary_only=True,
-                            diary_mood=diary.format_legacy_mood(mood_data["tags"], mood_data["text"]), conn=conn)
-                conn.execute("COMMIT")
-                return {"memory_id": memory_id, "mood": mood_data}
             now = memory._now()
             exists = conn.execute(
                 "SELECT 1 FROM memory_moods WHERE memory_id=?",

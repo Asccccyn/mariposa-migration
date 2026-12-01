@@ -81,6 +81,31 @@ def _transport_key(key: str) -> str:
     return f"t:{key}"
 
 
+def diary_operation_receipt(principal: Principal, capability: str, key: str) -> dict:
+    """Confirm a completed operation without resending its request body."""
+    with db.formal() as conn:
+        conn.execute("BEGIN")
+        row = conn.execute(
+            "SELECT status, result_ref FROM idempotency_records"
+            " WHERE principal_id=? AND capability=? AND idempotency_key=?",
+            (principal.principal_id, capability, _transport_key(key)),
+        ).fetchone()
+        if row is not None and row["status"] == "failed" and row["result_ref"]:
+            raise _diary_rejection(row["result_ref"])
+        if row is None or row["status"] != "completed":
+            # An original HTTP request can still be waiting for its write transaction.
+            return {"diary_operation_status": "unknown"}
+        reader = "qiaosheng" if capability.startswith("memory.diary.owner.") else principal.principal_id
+        return _diary_replay(conn, capability, json.loads(row["result_ref"]), reader_principal=reader)
+
+
+def _diary_rejection(data: str) -> MariposaError:
+    receipt = json.loads(data)
+    return MariposaError(receipt["message"], **{
+        **receipt["detail"], "code": receipt["code"], "http_status": receipt["http_status"],
+    })
+
+
 def _claim_idempotency(principal_id: str, capability: str, key: str,
                        payload_hash: str, *, conn=None) -> bool:
     """认领语义：新记录插入即占位；对账后 failed 的记录可被原子转移回
@@ -122,14 +147,17 @@ def _idempotency_stale(row) -> bool:
 def _atomic_diary_write(principal, cap, arguments, key, payload_hash):
     """Use the existing transport key and receipt format, including pre-upgrade records."""
     identity = (principal.principal_id, cap.name, key)
+    rejection = None
     with db.formal_write() as conn:
-        if not _claim_idempotency(*identity, payload_hash, conn=conn):
-            row = conn.execute(
-                "SELECT status, result_ref, payload_hash, created_at FROM idempotency_records"
-                " WHERE principal_id=? AND capability=? AND idempotency_key=?", identity
-            ).fetchone()
+        row = conn.execute(
+            "SELECT status, result_ref, payload_hash, created_at FROM idempotency_records"
+            " WHERE principal_id=? AND capability=? AND idempotency_key=?", identity
+        ).fetchone()
+        if row is not None and (row["status"] != "failed" or row["result_ref"]):
             if row["payload_hash"] != payload_hash:
                 raise IdempotencyConflict("same key with different diary payload", capability=cap.name)
+            if row["status"] == "failed":
+                raise _diary_rejection(row["result_ref"])
             if row["status"] == "completed":
                 reader = "qiaosheng" if cap.name.startswith("memory.diary.owner.") else principal.principal_id
                 result = _diary_replay(conn, cap.name, json.loads(row["result_ref"]), reader_principal=reader)
@@ -138,18 +166,30 @@ def _atomic_diary_write(principal, cap, arguments, key, payload_hash):
             if _idempotency_stale(row):
                 raise OutcomeUnknown("旧日记操作需核实，不能重复创建", capability=cap.name, key=key)
             raise Busy()
+        _claim_idempotency(*identity, payload_hash, conn=conn)
+        conn.execute("SAVEPOINT diary_mutation")
         try:
             result = cap.handler(principal, arguments, conn=conn)
         except MariposaError as error:
-            # This key had no completed receipt and its entire mutation rolls back.
+            # Roll back domain work, then close this key atomically. A request
+            # queued behind this rejection can no longer commit the same key.
+            conn.execute("ROLLBACK TO diary_mutation")
             error.detail["diary_operation_status"] = "not_committed"
-            raise
-        receipt = {k: result[k] for k in ("memory_id", "version", "pinned", "status", "deleted", "request_id") if k in result}
+            rejection = error
+            state = "failed"
+            receipt = {"code": error.code, "http_status": error.http_status,
+                       "message": str(error), "detail": error.detail}
+        else:
+            state = "completed"
+            receipt = {k: result[k] for k in ("memory_id", "version", "pinned", "status", "deleted", "request_id") if k in result}
+        conn.execute("RELEASE diary_mutation")
         conn.execute(
-            "UPDATE idempotency_records SET status='completed', result_ref=?"
+            "UPDATE idempotency_records SET status=?, result_ref=?"
             " WHERE principal_id=? AND capability=? AND idempotency_key=?",
-            (json.dumps(receipt), *identity))
-        return {"ok": True, "data": result}
+            (state, json.dumps(receipt), *identity))
+    if rejection is not None:
+        raise rejection
+    return {"ok": True, "data": result}
 
 
 def _idempotent_invoke(principal: Principal, cap: Capability, arguments: dict,

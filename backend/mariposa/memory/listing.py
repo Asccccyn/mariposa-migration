@@ -173,48 +173,57 @@ def diary_list(author: str | None = None, limit: int = 50,
             " WHERE dr.memory_id=m.memory_id AND dr.reader_principal=?)"
         )
         params.append(reader_principal)
-    if not references_only and author in ("jiaming", "qiaosheng"):
+    if references_only and author is None:
+        author = "qiaosheng" if reader_principal == "jiaming" else "jiaming"
+    if author in ("jiaming", "qiaosheng"):
         where.append("v.authored_by=?")
         params.append(author)
     elif author == "unknown":
         where.append("(v.authored_by IS NULL OR v.authored_by NOT IN ('jiaming','qiaosheng'))")
     if cursor_id is None and (cursor_date is not None or cursor_created_at is not None):
         raise Forbidden("日记游标缺少 memory_id", code="INVALID_ARGUMENT")
-    if cursor_id is not None:
-        if cursor_created_at is None:
-            # Legacy cursors carried the event date instead of the sort key.
-            with db.formal() as conn:
-                anchor = conn.execute("SELECT created_at FROM memories WHERE memory_id=?",
-                                      (cursor_id,)).fetchone()
-            if anchor is None:
-                raise Forbidden("旧游标对应的日记已删除，请刷新目录", code="DIARY_CURSOR_STALE", http_status=409)
-            cursor_created_at = anchor["created_at"]
-        where.append("(m.created_at < ? OR (m.created_at = ? AND m.memory_id < ?))")
-        params.extend([cursor_created_at, cursor_created_at, cursor_id])
+    if cursor_id is not None and cursor_created_at is None:
+        # Legacy cursors carried the event date instead of the sort key.
+        with db.formal() as conn:
+            anchor = conn.execute("SELECT created_at FROM memories WHERE memory_id=?",
+                                  (cursor_id,)).fetchone()
+        if anchor is None:
+            raise Forbidden("旧游标对应的日记已删除，请刷新目录", code="DIARY_CURSOR_STALE", http_status=409)
+        cursor_created_at = anchor["created_at"]
+    page_where = "WHERE (created_at, memory_id) < (?, ?)" if cursor_id is not None else ""
+    page_params = [cursor_created_at, cursor_id] if cursor_id is not None else []
     if references_only:
-        # Creation belongs to the original author; revisions belong to the person who
-        # actually made that edit. Both partners can revise an entry. Never project its text.
-        writer = author or ("qiaosheng" if reader_principal == "jiaming" else "jiaming")
-        if writer not in ("qiaosheng", "jiaming"):
-            return {"items": [], "has_more": False, "next_cursor": None}
+        # The creation fact is durable in the same transaction as a dedicated write.
+        # Older diaries still present have their original timestamp and author on the bucket.
+        deleted = ""
+        deleted_params = []
+        if author in ("qiaosheng", "jiaming") and pinned is None and unread_only is not True:
+            deleted = (
+                " UNION ALL SELECT a.resource_id AS memory_id,"
+                " COALESCE(json_extract(a.payload,'$.created_at'),a.occurred_at) AS created_at,"
+                " a.actor_principal AS author FROM audit_events a"
+                " WHERE a.event_type='diary.created' AND a.actor_principal=?"
+                " AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.memory_id=a.resource_id)"
+            )
+            deleted_params.append(author)
         with db.formal() as conn:
             rows = conn.execute(
-                "WITH edits AS (SELECT resource_id, occurred_at, resource_version,"
-                " ROW_NUMBER() OVER (PARTITION BY resource_id ORDER BY rowid DESC) AS n"
-                " FROM audit_events WHERE event_type='memory.updated' AND actor_principal=?)"
-                " SELECT m.memory_id, m.created_at, COALESCE(e.occurred_at,m.created_at) AS updated_at,"
-                " COALESCE(e.resource_version,1) AS version, ? AS author,"
-                " CASE WHEN e.resource_id IS NULL THEN 'create' ELSE 'update' END AS action"
-                " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
-                " LEFT JOIN edits e ON e.resource_id=m.memory_id AND e.n=1"
-                " WHERE (v.authored_by=? OR e.resource_id IS NOT NULL) AND " + " AND ".join(where) +
-                " ORDER BY m.created_at DESC, m.memory_id DESC LIMIT ?",
-                (writer, writer, writer, *params, limit + 1)).fetchall()
+                "WITH creations AS (SELECT m.memory_id,m.created_at,v.authored_by AS author"
+                " FROM memories m JOIN memory_versions v"
+                " ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
+                " WHERE " + " AND ".join(where) + deleted +
+                ") SELECT memory_id,created_at,author,'create' AS action FROM creations " + page_where +
+                " ORDER BY created_at DESC,memory_id DESC LIMIT ?",
+                (*params, *deleted_params, *page_params, limit + 1),
+            ).fetchall()
         items = [dict(row) for row in rows[:limit]]
         cursor = ({key: items[-1][key] for key in ("memory_id", "created_at")}
                   if len(rows) > limit else None)
         return {"items": items, "has_more": cursor is not None, "next_cursor": cursor}
 
+    if cursor_id is not None:
+        where.append("(m.created_at, m.memory_id) < (?, ?)")
+        params.extend(page_params)
     read_select = (
         ", EXISTS (SELECT 1 FROM diary_reads dr"
         " WHERE dr.memory_id=m.memory_id AND dr.reader_principal=?) AS is_read"

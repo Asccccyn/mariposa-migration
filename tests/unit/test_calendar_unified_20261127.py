@@ -45,11 +45,9 @@ def test_t01_memory_calendar_dates_exclusions_and_unlinked_plan_buckets(actors):
     }, None)["data"]
 
     # 2. 日记（diary）必须从日历月计数、缺原文数、日列表一并排除
-    registry.invoke(p_web, "memory.hold", {
+    registry.invoke(p_web, "memory.diary.create", {
         "original_title": "11月20日日记",
         "text": "写给自己的日记",
-        "categories": ["diary"],
-        "creation_mode": "contemporaneous",
     }, None)
 
     # 3. 含 plan 分类的混合桶（daily + plan）以计划归属优先，不按 memory_date 生成普通记忆卡
@@ -445,17 +443,13 @@ def test_t11_diary_author_preserved_across_in_place_updates(actors):
     p_jm = _chat_principal(actors, "jiaming")
     p_qs = _web_principal(actors, "qiaosheng")
 
-    d_jm = registry.invoke(p_jm, "memory.hold", {
+    d_jm = registry.invoke(p_jm, "memory.diary.create", {
         "original_title": "char的日记",
         "text": "第一版正文",
-        "categories": ["diary"],
-        "creation_mode": "contemporaneous",
     }, None)["data"]
-    d_qs = registry.invoke(p_qs, "memory.hold", {
+    d_qs = registry.invoke(p_qs, "memory.diary.create", {
         "original_title": "宿主用户的日记",
         "text": "我的日记正文",
-        "categories": ["diary"],
-        "creation_mode": "contemporaneous",
     }, None)["data"]
 
     with db.formal() as conn:
@@ -463,9 +457,11 @@ def test_t11_diary_author_preserved_across_in_place_updates(actors):
             "SELECT created_at FROM memories WHERE memory_id=?", (d_jm["memory_id"],)
         ).fetchone()["created_at"]
 
-    # 修订两次（原地覆写，version_no=1 已不存在），且由 qiaosheng 协助编辑
-    memory_extras.update_text("qiaosheng", d_jm["memory_id"], 1, text="第二版正文")
-    memory_extras.update_text("qiaosheng", d_jm["memory_id"], 2, text="第三版正文")
+    # 原作者在同一篇日记上连续修订。
+    for version in (1, 2):
+        registry.invoke(p_jm, "memory.diary.update", {
+            "memory_id": d_jm["memory_id"], "expected_version": version, "text": "更新正文",
+        }, None)
     with db.formal() as conn:
         v1 = conn.execute(
             "SELECT * FROM memory_versions WHERE memory_id=? AND version_no=1",

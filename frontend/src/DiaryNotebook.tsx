@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { api, ApiError, diarySaveRejected, errorMessage, operationId, session } from './api'
+import { api, ApiError, errorMessage, session } from './api'
+import { runDiaryOperation, useDiaryAttempt, useDiaryAttempts, type DiaryWord } from './diary-operation'
 
-type DiaryWord = { word_id?: string; speaker: 'qiaosheng' | 'jiaming'; text: string }
 type PinSummary = { total: number; qiaosheng: number; limit: number; qiaosheng_limit: number }
 type Diary = {
   memory_id: string; original_title: string; text: string; excerpt?: string
@@ -24,36 +24,37 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
   diary?: Diary; onSaved: (entry: Diary) => void; onCancel: (deleted?: boolean) => void
 }) {
   const [record, setRecord] = useState(diary)
-  const [title, setTitle] = useState(diary?.original_title || '')
-  const [text, setText] = useState(diary?.text || '')
-  const [mood, setMood] = useState(diary?.mood || '')
-  const [words, setWords] = useState<DiaryWord[]>((diary?.our_words || []).map(word => ({ ...word })))
+  const slot = record ? 'edit:' + record.memory_id : 'create'
+  const attempt = useDiaryAttempt(slot)
+  const [title, setTitle] = useState(attempt?.draft?.title ?? diary?.original_title ?? '')
+  const [text, setText] = useState(attempt?.draft?.text ?? diary?.text ?? '')
+  const [mood, setMood] = useState(attempt?.draft?.mood ?? diary?.mood ?? '')
+  const [words, setWords] = useState<DiaryWord[]>((attempt?.draft?.words ?? diary?.our_words ?? []).map(word => ({ ...word })))
   const [version, setVersion] = useState(diary?.version)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
   const [latest, setLatest] = useState<Diary | null>(null)
-  const [recovery, setRecovery] = useState<'unknown' | 'stale' | 'deleted' | null>(null)
+  const [recovery, setRecovery] = useState<'stale' | 'deleted' | null>(null)
   const [savedId, setSavedId] = useState<string | null>(null)
   const inflight = useRef(false)
-  const attempt = useRef<{ payload: string; key: string; capability: string } | null>(null)
-  const locked = busy || recovery !== null
+  const locked = busy || !!attempt || recovery !== null
   const deleted = recovery === 'deleted'
   const savedDiaryDeleted = () => {
-    setRecovery('deleted'); setConflict(false); setSavedId(null); attempt.current = null
+    setRecovery('deleted'); setConflict(false); setSavedId(null)
     setError('这篇日记已经删除。可以复制当前草稿，然后关闭。')
   }
   const updateWord = (index: number, patch: Partial<DiaryWord>) =>
     setWords(previous => previous.map((word, i) => i === index ? { ...word, ...patch } : word))
   const loadLatest = async () => {
     const target = savedId || record?.memory_id
-    if (!target || inflight.current || recovery === 'unknown') return
+    if (!target || inflight.current || attempt) return
     inflight.current = true; setBusy(true)
     try {
       const fresh = await api<Diary>('memory.diary.get', { memory_id: target })
       if (fresh?.memory_id !== target || !Number.isInteger(fresh.version)) throw new Error('日记读取结果不完整，请重试。')
       setLatest(fresh); setRecord(fresh); setVersion(fresh.version); setConflict(false)
-      setRecovery(null); setSavedId(null); attempt.current = null
+      setRecovery(null); setSavedId(null)
       setError('已读取现有日记。你的草稿仍保留，请对照下方内容后再保存；后续修改会写入这一篇日记。')
     } catch (e) {
       if (e instanceof ApiError && e.code === 'NOT_FOUND') savedDiaryDeleted()
@@ -61,45 +62,36 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
     } finally { inflight.current = false; setBusy(false) }
   }
   const save = async () => {
-    if (inflight.current || conflict || recovery === 'stale' || deleted) return
-    if (recovery !== 'unknown') {
+    if (inflight.current || attempt?.status === 'sending' || conflict || recovery === 'stale' || deleted) return
+    if (!attempt) {
       if (!title.trim() || !text.trim()) { setError('请填写标题和正文。'); return }
       if (words.some(word => !word.text.trim())) { setError('请填写每句话，或移除空白行。'); return }
-      const args = {
-        ...(record ? { memory_id: record.memory_id, expected_version: version } : {}),
-        original_title: title.trim(), text: text.trim(),
-        ...(mood.trim() !== (record?.mood || '').trim() ? { mood: mood.trim() || null } : {}),
-        our_words: words.map(({ word_id, speaker, text: value }) => ({ ...(word_id ? { word_id } : {}), speaker, text: value.trim() })),
-      }
-      const payload = JSON.stringify(args)
-      if (attempt.current?.payload !== payload) attempt.current = {
-        payload, key: operationId('ui-diary'), capability: record ? 'memory.diary.update' : 'memory.diary.create',
-      }
     }
-    const submitted = attempt.current
-    if (!submitted) return
     inflight.current = true; setBusy(true); setError('')
     try {
-      const saved = await api<Diary>(submitted.capability, JSON.parse(submitted.payload), submitted.key)
-      if (!saved || typeof saved.memory_id !== 'string' || !Number.isInteger(saved.version)) throw new Error('日记保存回应不完整。')
-      attempt.current = null; setRecovery(null); onSaved(saved)
+      const saved = await runDiaryOperation<Diary>(slot, {
+        action: record ? 'update' : 'create', target: record,
+        draft: { title, text, mood, words },
+        args: {
+          ...(record ? { memory_id: record.memory_id, expected_version: version } : {}),
+          original_title: title.trim(), text: text.trim(),
+          ...(mood.trim() !== (record?.mood || '').trim() ? { mood: mood.trim() || null } : {}),
+          our_words: words.map(({ word_id, speaker, text: value }) => ({ ...(word_id ? { word_id } : {}), speaker, text: value.trim() })),
+        },
+      })
+      onSaved(saved)
     } catch (e) {
       if (e instanceof ApiError && ((e.code === 'OPERATION_REPLAY_STALE' && e.detail.deleted === true)
-        || (record && e.code === 'NOT_FOUND'))) {
+        || (record && e.code === 'NOT_FOUND' && (!attempt || e.detail.diary_operation_status === 'not_committed')))) {
         savedDiaryDeleted()
       } else if (e instanceof ApiError && e.code === 'OPERATION_REPLAY_STALE') {
         const target = typeof e.detail.memory_id === 'string' ? e.detail.memory_id : record?.memory_id
         setSavedId(target || null); setRecovery('stale')
         setError('这次保存已经完成，日记随后又有修改。请读取现有日记核对；你的草稿仍保留。')
-      } else if (diarySaveRejected(e, recovery === 'unknown')) {
-        attempt.current = null; setRecovery(null)
-        setError(e.code === 'BODY_TOO_LARGE' ? '日记内容超过请求大小上限，请缩短后再保存。' : errorMessage(e))
-        if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') setConflict(true)
+      } else if (e instanceof ApiError && e.code === 'VERSION_CONFLICT') {
+        setConflict(true); setError(errorMessage(e))
       } else {
-        setRecovery('unknown')
-        setError(e instanceof ApiError && e.code === 'RATE_LIMITED'
-          ? '确认请求受到限流，草稿已保留。请稍后点击「重试确认」。'
-          : '暂时无法确认是否保存成功，内容已保留。请点击「重试确认」，确认这次保存后再编辑。')
+        setError(errorMessage(e))
       }
     } finally { inflight.current = false; setBusy(false) }
   }
@@ -111,30 +103,31 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
     }}>
     <h3 className="serif text-lg text-[#1f3a68]">{record ? '编辑日记' : '写今天的日记'}</h3>
     <p className="text-xs text-[#8a7a52]">{record ? `最初写于 ${record.written_date}，作者和写入日保留。` : '保存时记录今天的日期（上海时间）。可以回忆过去，不能补填写入日期。'}</p>
-    <label className="block text-sm text-[#1f3a68]">标题<input aria-label="日记标题" className={`${field} mt-1`} maxLength={30} value={title} onChange={e => setTitle(e.target.value)} disabled={locked && !deleted} readOnly={deleted} required /></label>
+    <label className="block text-sm text-[#1f3a68]">标题<input aria-label="日记标题" className={`${field} mt-1`} maxLength={30} value={title} onChange={e => setTitle(e.target.value)} readOnly={locked} required /></label>
     <label className="block text-sm text-[#1f3a68]">心情（可选）<input aria-label="日记心情" className={field} value={mood} maxLength={200}
-      disabled={locked && !deleted} readOnly={deleted} onChange={e => setMood(e.target.value)} /></label>
-    <label className="block text-sm text-[#1f3a68]">正文<textarea aria-label="日记正文" className={`${field} mt-1 min-h-[180px] resize-y`} value={text} onChange={e => setText(e.target.value)} disabled={locked && !deleted} readOnly={deleted} required /></label>
-    <fieldset disabled={locked && !deleted} className="space-y-2">
+      readOnly={locked} onChange={e => setMood(e.target.value)} /></label>
+    <label className="block text-sm text-[#1f3a68]">正文<textarea aria-label="日记正文" className={`${field} mt-1 min-h-[180px] resize-y`} value={text} onChange={e => setText(e.target.value)} readOnly={locked} required /></label>
+    <fieldset className="space-y-2">
       <legend className="mb-2 text-sm text-[#1f3a68]">我们的话（可选，不需要绑定原文）</legend>
       {words.map((word, i) => <div key={word.word_id || `new-${i}`} className="space-y-1 rounded-lg border border-[#e6dcc3] p-2">
         <div className="flex items-center gap-2">
-          <select disabled={deleted} aria-label={`第 ${i + 1} 句话的说话人`} className={field} value={word.speaker} onChange={e => updateWord(i, { speaker: e.target.value as DiaryWord['speaker'] })}>
+          <select disabled={locked} aria-label={`第 ${i + 1} 句话的说话人`} className={field} value={word.speaker} onChange={e => updateWord(i, { speaker: e.target.value as DiaryWord['speaker'] })}>
             <option value="qiaosheng">宿主用户</option><option value="jiaming">char</option>
           </select>
-          <button type="button" disabled={deleted} className="shrink-0 text-xs text-[#8a7a52] underline" onClick={() => setWords(previous => previous.filter((_, n) => n !== i))}>移除这句话</button>
+          <button type="button" disabled={locked} className="shrink-0 text-xs text-[#8a7a52] underline" onClick={() => setWords(previous => previous.filter((_, n) => n !== i))}>移除这句话</button>
         </div>
-        <textarea readOnly={deleted} aria-label={`第 ${i + 1} 句话`} className={field} rows={2} value={word.text} onChange={e => updateWord(i, { text: e.target.value })} />
+        <textarea readOnly={locked} aria-label={`第 ${i + 1} 句话`} className={field} rows={2} value={word.text} onChange={e => updateWord(i, { text: e.target.value })} />
       </div>)}
-      <button type="button" disabled={deleted} className={button} onClick={() => setWords(previous => [...previous, { speaker: 'qiaosheng', text: '' }])}>添加一句话</button>
+      <button type="button" disabled={locked} className={button} onClick={() => setWords(previous => [...previous, { speaker: 'qiaosheng', text: '' }])}>添加一句话</button>
     </fieldset>
     {error && <p role="alert" className="text-sm text-[#a8622c]">{error}</p>}
+    {attempt?.status === 'unknown' && <p role="status">保存结果待确认，草稿仍可复制。可以暂时退出，回来后确认原操作。</p>}
     {conflict && <button type="button" disabled={busy} className={button} onClick={() => void loadLatest()}>读取新版本，保留草稿</button>}
     {recovery === 'stale' && savedId && <button type="button" disabled={busy} className={button} onClick={() => void loadLatest()}>读取已保存日记，保留草稿</button>}
     {latest && <details className="text-sm text-[#5a6480]" open><summary>对照最新版本：{latest.original_title}</summary><p className="whitespace-pre-wrap">{latest.text}</p>{latest.mood && <p>心情：{latest.mood}</p>}{latest.our_words?.map((word, i) => <p key={word.word_id || i}>{AUTHORS[word.speaker]}：{word.text}</p>)}</details>}
     <div className="flex flex-wrap gap-2">
-      <button type="submit" disabled={busy || conflict || recovery === 'stale' || deleted} className={`${button} bg-[#1f3a68] text-[#fffdf7]`}>{busy ? '保存中…' : recovery === 'unknown' ? '重试确认' : '保存日记'}</button>
-      <button type="button" disabled={locked && !deleted} className={button} onClick={() => onCancel(deleted)}>{deleted ? '关闭草稿' : '取消'}</button>
+      <button type="submit" disabled={busy || attempt?.status === 'sending' || conflict || recovery === 'stale' || deleted} className={`${button} bg-[#1f3a68] text-[#fffdf7]`}>{busy || attempt?.status === 'sending' ? '保存中…' : attempt ? '重试确认' : '保存日记'}</button>
+      <button type="button" className={button} onClick={() => onCancel(deleted)}>{attempt ? '暂时退出' : deleted ? '关闭草稿' : '取消'}</button>
     </div>
   </form>
 }
@@ -145,58 +138,50 @@ type DeleteRequest = {
 }
 type DeleteResult = { status: string; deleted?: boolean; request_id?: string }
 
-/** Keep the first uncertain command available for confirmation, including its reason. */
 function DiaryDeletion({ diary, request, onChanged }: {
   diary?: Diary; request?: DeleteRequest; onChanged: (deleted: boolean) => void
 }) {
-  const [reason, setReason] = useState('')
+  const slot = request ? 'request:' + request.request_id : 'delete:' + diary!.memory_id
+  const pending = useDiaryAttempt(slot)
+  const [reason, setReason] = useState(String(pending?.args.reason || pending?.args.rejection_reason || ''))
   const [message, setMessage] = useState('')
-  const [busy, setBusy] = useState(false)
-  const pending = useRef<{ capability: string; args: Record<string, unknown>; key: string } | null>(null)
-  const writing = useRef(false)
-  const [uncertain, setUncertain] = useState(false)
+  const busy = pending?.status === 'sending'
   const own = diary?.author === session.principal
   const approving = request?.approver_principal === session.principal
   const submit = async (action: 'delete' | 'approve' | 'reject' | 'withdraw') => {
-    if (writing.current) return
-    if (!pending.current) {
+    if (busy) return
+    if (!pending) {
       if ((action === 'reject' || (action === 'delete' && !own)) && !reason.trim()) {
         setMessage('请填写理由。'); return
       }
       if ((action === 'approve' || (action === 'delete' && own)) && !window.confirm('确认彻底删除这篇日记？')) return
-      const suffix = action === 'delete' ? 'delete' : action === 'withdraw' ? 'delete.withdraw' : 'delete.decide'
-      const args = action === 'delete' ? { memory_id: diary!.memory_id, ...(!own ? { reason: reason.trim() } : {}) }
-        : { request_id: request!.request_id, ...(action !== 'withdraw' ? { decision: action } : {}),
-            ...(action === 'reject' ? { rejection_reason: reason.trim() } : {}) }
-      pending.current = { capability: 'memory.diary.' + suffix, args, key: operationId('ui-diary-delete') }
     }
-    const cmd = pending.current
-    writing.current = true; setBusy(true); setMessage('')
+    setMessage('')
     try {
-      const result = await api<DeleteResult>(cmd.capability, cmd.args, cmd.key)
-      if (!result?.status) throw new Error('日记删除回执不完整')
-      pending.current = null; setUncertain(false)
+      const result = await runDiaryOperation<DeleteResult>(slot, pending ?? {
+        action: action === 'delete' ? 'delete' : action === 'withdraw' ? 'delete.withdraw' : 'delete.decide',
+        target: request ?? diary,
+        args: action === 'delete' ? { memory_id: diary!.memory_id, ...(!own ? { reason: reason.trim() } : {}) }
+          : { request_id: request!.request_id, ...(action !== 'withdraw' ? { decision: action } : {}),
+              ...(action === 'reject' ? { rejection_reason: reason.trim() } : {}) },
+      })
       const labels: Record<string, string> = { pending_approval: '申请已提交，等待原作者审批。', withdrawn: '申请已撤回。',
         rejected: '申请已被拒绝。', superseded: '申请已结束。', approved: '申请已获批准。', deleted: '日记已删除。' }
       setMessage(labels[result.status] || result.status); onChanged(result.deleted === true)
     } catch (e) {
-      if (e instanceof ApiError && (e.code === 'DELETION_ALREADY_DECIDED' || e.code === 'NOT_FOUND')) {
-        pending.current = null; setUncertain(false); setMessage(errorMessage(e)); onChanged(e.code === 'NOT_FOUND' && !!diary)
-      } else if (diarySaveRejected(e, uncertain)) {
-        pending.current = null; setUncertain(false); setMessage(errorMessage(e))
-        if (e.code === 'CONFLICT') onChanged(false)
-      } else {
-        setUncertain(true); setMessage('提交结果待确认，请用原操作重试。')
+      setMessage(errorMessage(e))
+      if (e instanceof ApiError && ['DELETION_ALREADY_DECIDED', 'NOT_FOUND', 'CONFLICT', 'OPERATION_REPLAY_STALE'].includes(e.code)) {
+        onChanged((e.code === 'NOT_FOUND' || e.detail.deleted === true) && !!diary)
       }
-    } finally { writing.current = false; setBusy(false) }
+    }
   }
   if (diary && !['qiaosheng', 'jiaming'].includes(diary.author)) return <p>作者待核实，暂不可删除。</p>
   return <div className="my-3 space-y-2 text-sm">
     {request && <p>{request.original_title || request.memory_id} · {AUTHORS[request.requester_principal]}申请删除：{request.reason}</p>}
     {((diary && !own) || (request && approving)) && <label className="block">{request ? '拒绝理由' : '删除申请理由'}
-      <input className={field} maxLength={500} value={reason} disabled={busy || uncertain} onChange={e => setReason(e.target.value)} /></label>}
+      <input className={field} maxLength={500} value={reason} readOnly={!!pending} onChange={e => setReason(e.target.value)} /></label>}
     <div className="flex flex-wrap gap-2">
-      {uncertain ? <button className={button} disabled={busy} onClick={() => void submit('delete')}>重试确认</button>
+      {pending ? <button className={button} disabled={busy} onClick={() => void submit('delete')}>{busy ? '正在提交…' : '重试确认'}</button>
         : diary ? <button className={button} disabled={busy} onClick={() => void submit('delete')}>{own ? '删除日记' : '申请删除'}</button>
         : approving ? <><button className={button} disabled={busy || !request?.author || !['qiaosheng', 'jiaming'].includes(request.author)} onClick={() => void submit('approve')}>同意删除</button>
           <button className={button} disabled={busy} onClick={() => void submit('reject')}>拒绝删除</button></>
@@ -215,30 +200,40 @@ export function DiaryDetail({ memoryId, onChanged, onClose, onRead }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const sequence = useRef(0)
-  const pinAttempt = useRef<{ pinned: boolean; key: string } | null>(null)
-  const inflight = useRef(false)
+  const pinSlot = 'pin:' + memoryId
+  const pinAttempt = useDiaryAttempt(pinSlot)
+  const editAttempt = useDiaryAttempt('edit:' + memoryId)
   const load = async () => {
     const seq = ++sequence.current
     setBusy(true); setError('')
     try {
       const fresh = await api<Diary>('memory.diary.get', { memory_id: memoryId })
+      if (fresh?.memory_id !== memoryId || typeof fresh.pinned !== 'boolean') throw new Error('日记读取结果不完整。')
       if (seq === sequence.current) { setDiary(fresh); onRead?.(memoryId) }
-    } catch (e) { if (seq === sequence.current) setError(errorMessage(e)) }
+    } catch (e) {
+      if (seq !== sequence.current) return
+      setError(errorMessage(e))
+      if (e instanceof ApiError && e.code === 'NOT_FOUND') setGone(true)
+    }
     finally { if (seq === sequence.current) setBusy(false) }
   }
   useEffect(() => { void load(); return () => { sequence.current++ } }, [memoryId])
   const pin = async () => {
-    if (!diary || busy || inflight.current) return
-    const pinned = !diary.pinned
-    if (pinAttempt.current?.pinned !== pinned) pinAttempt.current = { pinned, key: operationId('ui-diary-pin') }
-    inflight.current = true; setBusy(true); setError('')
+    if (!diary || busy || pinAttempt?.status === 'sending') return
+    setError('')
     try {
-      const result = await api<{ pinned: boolean; pin_summary: PinSummary }>('memory.diary.pin', { memory_id: memoryId, pinned }, pinAttempt.current.key)
-      pinAttempt.current = null
+      const result = await runDiaryOperation<{ pinned: boolean; pin_summary: PinSummary }>(pinSlot, {
+        action: 'pin', args: { memory_id: memoryId, pinned: !diary.pinned },
+      })
       setDiary({ ...diary, pinned: result.pinned, pin_summary: result.pin_summary })
       void onChanged()
-    } catch (e) { setError(errorMessage(e)) }
-    finally { inflight.current = false; setBusy(false) }
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'OPERATION_REPLAY_STALE') {
+        setDiary(null)
+        await load()
+        void onChanged()
+      } else setError(errorMessage(e))
+    }
   }
   return <section className="min-h-0 overflow-y-auto p-4 text-[#33405f]">
     {onClose && <button type="button" className={`${button} float-right`} onClick={onClose}>关闭</button>}
@@ -256,8 +251,8 @@ export function DiaryDetail({ memoryId, onChanged, onClose, onRead }: {
       <p className="whitespace-pre-wrap break-words text-[15px] leading-loose">{diary.text}</p>
       {!!diary.our_words?.length && <div className="mt-4 space-y-2 rounded-lg bg-[#fbf6e8] p-3"><h3 className="text-sm text-[#a8862c]">我们的话</h3>{diary.our_words.map((word, i) => <p key={word.word_id || i} className="whitespace-pre-wrap text-sm"><strong>{AUTHORS[word.speaker]}：</strong>{word.text}</p>)}</div>}
       <div className="my-4 flex flex-wrap gap-2">
-        <button className={button} disabled={busy} onClick={() => setEditing(true)}>编辑日记</button>
-        <button className={button} disabled={busy} aria-pressed={diary.pinned} onClick={() => void pin()}>{diary.pinned ? '取消 pin' : 'pin 到开窗包'}</button>
+        {diary.author === session.principal && <button className={button} disabled={busy || editAttempt?.status === 'sending'} onClick={() => setEditing(true)}>{editAttempt ? '恢复待确认编辑' : '编辑日记'}</button>}
+        <button className={button} disabled={busy || pinAttempt?.status === 'sending'} aria-pressed={diary.pinned} onClick={() => void pin()}>{pinAttempt ? '确认 pin 操作' : diary.pinned ? '取消 pin' : 'pin 到开窗包'}</button>
       </div>
       <DiaryDeletion diary={diary} onChanged={removed => {
         if (removed) { setGone(true); setDiary(null); onClose?.() }
@@ -280,6 +275,12 @@ export default function DiaryNotebook({ onChanged }: { onChanged: () => void | P
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [writing, setWriting] = useState(false)
+  const [draftToResume, setDraftToResume] = useState<Diary>()
+  const createAttempt = useDiaryAttempt('create')
+  const pendingEdits = useDiaryAttempts('update')
+  const pendingDeletes = useDiaryAttempts('delete')
+  const pendingDecisions = useDiaryAttempts('delete.decide')
+  const pendingWithdrawals = useDiaryAttempts('delete.withdraw')
   const [openId, setOpenId] = useState<string | null>(null)
   const sequence = useRef(0)
   const load = async (append = false) => {
@@ -297,13 +298,30 @@ export default function DiaryNotebook({ onChanged }: { onChanged: () => void | P
   }
   useEffect(() => { setItems([]); setCursor(null); void load(); return () => { sequence.current++ } }, [author, pinnedOnly, unreadOnly])
   const changed = () => { void load(); void onChanged() }
+  const approvals = new Map(requests.map(request => [request.request_id, request]))
+  for (const pending of [...pendingDecisions, ...pendingWithdrawals]) {
+    const request = pending.target as DeleteRequest | undefined
+    if (request && !approvals.has(request.request_id)) approvals.set(request.request_id, request)
+  }
   return <section className="space-y-4 pb-4">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="serif text-xl font-bold text-[#1f3a68]">我们的日记</h2><button className={button} onClick={() => setWriting(true)}>写今天的日记</button></div>
-    <p className="text-sm text-[#8a7a52]">双方都可以写和修订日记。写入日期不可补档。可删除自己的日记，删除对方的日记须提交理由并由原作者审批。</p>
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="serif text-xl font-bold text-[#1f3a68]">我们的日记</h2><button className={button} disabled={createAttempt?.status === 'sending'} onClick={() => { setDraftToResume(undefined); setWriting(true) }}>{createAttempt ? '恢复待确认日记' : '写今天的日记'}</button></div>
+    <p className="text-sm text-[#8a7a52]">双方都可以写日记，各自编辑自己的日记。删除对方的日记须提交理由并由原作者审批。</p>
     <PinCount summary={summary} />
-    {requests.length > 0 && <section><h3>待处理的删除申请</h3>{requests.map(request =>
+    {approvals.size > 0 && <section><h3>待处理的删除申请</h3>{[...approvals.values()].map(request =>
       <DiaryDeletion key={request.request_id} request={request} onChanged={changed} />)}</section>}
-    {writing && <DiaryEditor onCancel={() => setWriting(false)} onSaved={() => { setWriting(false); changed() }} />}
+    {!writing && pendingEdits.map(pending => {
+      const diary = pending.target as Diary
+      return <button key={diary.memory_id} className={button} disabled={pending.status === 'sending'} onClick={() => {
+        setDraftToResume(diary); setWriting(true)
+      }}>恢复编辑「{diary.original_title}」</button>
+    })}
+    {pendingDeletes.filter(pending => !items.some(item => item.memory_id === pending.args.memory_id)).map(pending =>
+      <section key={String(pending.args.memory_id)}>
+        <p>确认「{(pending.target as Diary).original_title}」的删除操作</p>
+        <DiaryDeletion diary={pending.target as Diary} onChanged={changed} />
+      </section>)}
+    {writing && <DiaryEditor key={draftToResume?.memory_id ?? 'new'} diary={draftToResume}
+      onCancel={() => setWriting(false)} onSaved={() => { setWriting(false); changed() }} />}
     <div className="flex flex-wrap gap-2">
       {[['', '全部日记'], ['qiaosheng', '宿主用户的日记'], ['jiaming', 'char的日记']].map(([value, label]) => <button key={value} className={`${button} ${author === value ? 'bg-[#f3e6c2]' : ''}`} aria-pressed={author === value} onClick={() => setAuthor(value)}>{label}</button>)}
       <button className={`${button} ${pinnedOnly ? 'bg-[#f3e6c2]' : ''}`} aria-pressed={pinnedOnly} onClick={() => setPinnedOnly(value => !value)}>只看已 pin</button>

@@ -19,7 +19,7 @@ from ..memory.service import (MOOD_CATEGORIES as _MOOD_CATEGORIES,
                               MOOD_TAGS_MAX as _MOOD_TAGS_MAX, HOLD_TITLE_MAX, CREATION_MODES, DATE_CONFIDENCES, MOOD_CREATION_MODE, DEFAULT_DATE_CONFIDENCE)
 _MOOD_ENUM = list(_MOOD_CATEGORIES)
 from ..memory.relations import TRACE_DEFAULT_DEPTH, TRACE_PUBLIC_MAX_DEPTH, RELATION_TYPES
-from ..memory.categories import CATEGORIES, EXCLUSIVE, DESCRIPTIONS
+from ..memory.categories import CATEGORIES, DESCRIPTIONS
 from ..recall.models import query_plan_schema
 from ..recall.round2 import _ROUND2_REASONS
 
@@ -1462,15 +1462,17 @@ V2_INPUT_SCHEMAS: dict[str, dict] = {
 _hold = V2_INPUT_SCHEMAS["memory.hold"]
 _hold["allOf"] = [{"if": {"properties": {"creation_mode": {"const": "retrospective"}}, "required": ["creation_mode"]},
                    "then": {"required": ["memory_date"]}}]
+_ordinary_categories = [name for name in CATEGORIES if name != "diary"]
+_hold["properties"]["categories"]["items"]["enum"] = _ordinary_categories
 _hold["properties"]["categories"]["description"] = (
-    "普通分类可并列多选；" + "、".join(sorted(EXCLUSIVE)) + " 各自单分类隔离。" +
-    "；".join(f"{name}={DESCRIPTIONS[name]}" for name in CATEGORIES))
-_hold["properties"]["categories"]["x-exclusive"] = sorted(EXCLUSIVE)
+    "普通分类可并列多选；reloplay 单分类隔离。" +
+    "；".join(f"{name}={DESCRIPTIONS[name]}" for name in _ordinary_categories))
+_hold["properties"]["categories"]["x-exclusive"] = ["reloplay"]
 _hold["properties"]["plan_ids"]["description"] = (
     "关联已有计划时填写真实 plan_id。记录新计划时选 plan 分类并省略此字段，"
     "由服务端在保存记忆的同一事务创建并关联计划，需要 plan.create 权限。")
 _hold["properties"]["date_confidence"]["default"] = DEFAULT_DATE_CONFIDENCE
-_hold["properties"]["creation_mode"]["description"] = "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。日记例外：只能 contemporaneous 且不传日期/发生区间；建议用 memory.diary.create。"
+_hold["properties"]["creation_mode"]["description"] = "contemporaneous=当下记录，省略 memory_date 时由服务端按业务时区取记录当日；retrospective=补记过去，须 memory_date。"
 _hold["properties"]["memory_date"]["description"] = "事件发生日期（ISO 日期），补记必填；不以记录时间代替过去的事件日期。"
 _hold["properties"]["mood"]["x-creation-mode"] = MOOD_CREATION_MODE
 _hold["properties"]["mood"]["description"] = "仅 contemporaneous 可写当下心情；tags 或 text 任一出现都是写心情，两者都省略才是不写。"
@@ -1650,7 +1652,7 @@ V2_INPUT_SCHEMAS["plan.unlinked_buckets"] = {
 V2_INPUT_SCHEMAS["memory.diary.list"] = {
     "type": "object", "additionalProperties": False,
     "properties": {
-        "references_only": {"type": "boolean"},
+        "references_only": {"type": "boolean", "description": "仅返回一次性的日记创建事实，不返回正文或更新活动"},
         "author": {"type": "string", "enum": ["jiaming", "qiaosheng", "unknown"]},
         "pinned": {"type": "boolean"},
         "unread_only": {"type": "boolean"},

@@ -1,8 +1,6 @@
-# 双作者日记与开窗 pin · 2026-11-30
+# 双作者日记与开窗 pin · 2026-12-01
 
-本页记录双作者日记的现行架构。Mari 正式库使用 v49，est 聊天库使用 v96。两仓配套提交见各自 README 的日记验收记录。
-本批是源码与隔离验收交付；实际生产版本、正式库迁移和服务重启需按
-项目 AGENTS 的切生产授权流程另行执行，不能把本页当作已上线证明。
+本页说明 2026-12-01 的待发布合同。Mariposa 正式库升级到 v50，est 聊天库升级到 v98。两仓开发与生产基线见各自 README。
 
 ## 1. 产品规则
 
@@ -11,8 +9,8 @@
 | 作者 | 宿主用户、char均可写；作者由认证身份确定，创建后不可改 |
 | 写入日期 | Mari 取服务端实际写入时刻并按 Asia/Shanghai 派生日期；前端、模型不能传作者或日期 |
 | 回忆昨天 | 可以在今天的正文里写昨天的事；不能设置为昨天写入，也不能从旧普通记忆改类成日记 |
-| 正文、心情与话语 | 标题、正文、可选轻量自由心情 `mood`（≤200 字符）、可选“我们的话”；不要求给日记绑定聊天原文 |
-| 编辑 | 双方沿用既有编辑权限；以 expected_version 防覆盖，原作者和创建时刻保持，修改人/时刻独立审计；`mood` 传空串清空、缺席保留 |
+| 正文、心情与话语 | 标题、正文、可选心情文字 `mood`（≤200 字符）、可选“我们的话”；话语独立于聊天原文 |
+| 编辑 | 仅原作者可编辑自己的同一篇日记；以 expected_version 防覆盖，原作者和创建时刻保持，修改人/时刻独立审计；`mood` 传空串清空、缺席保留 |
 | 历史 | 继续原位覆写，不新建正文历史，且更新时清理可能遗留的历史多版本行（`memory_versions` 只留当前版）；幂等回执只保存日记 ID、版本、pin 与删除结果指针，不藏旧正文 |
 | 已读与未读 | 双向对称按阅读者记录（`diary_reads`）：写完与修改对操作者本人算已读，对另一方初始未读；编辑不把对方的已读翻回未读；用户网页与模型按各自身份隔离统计已读 |
 | 删除 | 对称删除生命周期（专用 `memory.diary.delete*` 能力）：删自己写的日记直接物理删除（同事务清 `diary_pins`/`diary_reads`/`diary_moods`/子表与索引）；删对方写的日记须填 `reason` 发起申请，由原作者 `approve` 物理删除或 `reject`（必填 `rejection_reason`），发起方可 `withdraw`；通用 `memory.deletion.*` 与改类绕过继续拒绝日记 |
@@ -25,14 +23,13 @@
 | 满额 | 明确返回额度错误；由操作者先取消指定条目，不自动顶替，不删除日记 |
 | 生效窗口 | pin 集合在下一次开窗组装时读取；已经建立的窗口沿用原有冻结语义，不在聊天中途偷偷换包 |
 
-历史记录不猜作者、不改写创建时刻。旧 diary 桶上的 memory_date 可能是旧事件日期，
-日记本、首页卡片、日历与开窗统一显示由 created_at 派生的 written_date。通用列表保留历史 memory_date 供原有消费者使用。
+日记本、首页卡片、日历与开窗统一使用由 created_at 派生的 written_date。v50 将旧日记的 memory_date 同步为同一上海自然日，并清理旧事件区间。
 
 ## 2. 正本与边界
 
 - `memories` / `memory_versions` / 独占分类 `diary` 继续保存唯一正文正本。
 - `memory_our_words` 继续保存日记中的话语；专用日记编辑接口支持按 word_id 编辑整组。
-  同一话语未变时保留已有来源；内容或说话人变化时清除旧 source_ref，不能拿旧出处证明新文字。
+  话语沿用稳定 ID、说话人、文字和顺序。旧 source_ref 随迁移解除。
 - 正式库迁移 **47** 新增 `diary_pins(memory_id, pinned_at, pinned_by)`。
   已在 10 月 13 日物理退役的通用 memories.pinned 不复活，没有历史标记自动迁入新 pin 集合。
 - 正式库迁移 **48** 新增三张日记专用表：
@@ -40,8 +37,9 @@
   - `diary_reads(memory_id, reader, read_at)`：双向对称已读表（按 `qiaosheng` / `jiaming` 各自记录）。
   - `diary_deletion_requests(request_id, memory_id, requester, approver, reason, status, created_at, decided_at, rejection_reason)`：删对方日记的审批状态正本。
 - `deletion/service.py` 的 `_SUB_TABLES` 同步覆盖 `diary_pins`、`diary_reads`、`diary_moods`，保证日记物理删除不留孤儿行。
-- 迁移 **49** 为原作者明确的历史日记补作者自读，保留已有阅读时间。仅对旧日记清理事件原文区间、绑定成员、绑定与话语的 `source_ref`。保留话语 ID、说话人、文字、原始聊天消息和普通记忆桶的绑定。est 的自动来源任务也会跳过日记；日后显式添加的来源随该篇合法删除一起清理。
-- 日记历史作者为 `unknown` 时，可阅读和编辑；两个人都无权自删或代原作者批准删除。普通记忆桶沿用 v2 权限，保留五域有效关联检查。
+- 迁移 **49** 为原作者明确的历史日记补作者自读，保留已有阅读时间。仅对旧日记清理事件原文区间、绑定成员、绑定与话语的 `source_ref`。保留话语 ID、说话人、文字、原始聊天消息和普通记忆桶的绑定。est 的自动来源任务也会跳过日记。
+- v50 追加清理可能残存的日记绑定和旧心情标签，保留原心情文字。通用的日记创建、编辑、心情、来源绑定和话语改绑入口已收窄。
+- 作者待核实的日记仍可翻阅。编辑、自删和批准删除需要可核实的原作者。普通记忆桶沿用 v2 权限和五域关联检查。
 - est 负责已登录用户的页面、模型工具、薄映射、独立日记心跳源和既有窗口快照消费；不保存第二份可编辑日记。
 - 对 pin 的操作不改变日记正文 updated_at；bootstrap 指纹直接覆盖 `diary_pins`、`diary_moods`、日记版本和话语状态。
 
@@ -49,7 +47,7 @@
 
 | Mari 能力 | 请求要点 |
 | --- | --- |
-| `memory.diary.list` | `author` / `pinned` / `unread_only` 可选，按写入时刻倒序分页；宿主 HTTP 返回 `pin_summary` 和当前阅读者的 `unread` |
+| `memory.diary.list` | `author` / `pinned` / `unread_only` 可选，按写入时刻倒序分页；references_only 仅投影稳定的创建事实；宿主 HTTP 返回 `pin_summary` 和当前阅读者的 `unread` |
 | `memory.diary.get` | `memory_id`、`mark_read`（可选，默认 `true`）；返回完整正文、自由心情、原作者、写入日、版本、话语、pin 与已读状态 |
 | `memory.diary.calendar` | `period`（YYYY-MM 或 YYYY-MM-DD，上海时区）聚合日记条目，含心跳写入；仅宿主 HTTP 可用，MCP 屏蔽 |
 | `memory.diary.create` | `original_title` / `text`，`mood` / `our_words` 可选；无作者与日期字段；写完自动对作者标已读 |
@@ -82,16 +80,17 @@ MCP 与 est 模型工具都分两步翻阅。默认列表只给未读目录的�
 - `GET /api/v1/calendar/diary`：映射到 `memory.diary.owner.list`，支持 `author`、`pinned`、`unread_only` 与游标分页。
 - `GET /api/v1/calendar/diary/:id`：映射到 `memory.diary.owner.get`（支持 `mark_read=false`）。
 - `POST /api/v1/calendar/diary`：用户写日记（`owner.create`）。
-- `PATCH /api/v1/calendar/diary/:id`：用户修订（`owner.update`）。
+- `PATCH /api/v1/calendar/diary/:id`：用户编辑自己写的日记（`owner.update`）。
 - `POST /api/v1/calendar/diary/:id/pin`：用户选入或取消（`owner.pin`）。
 - `DELETE /api/v1/calendar/diary/:id`（兼容 `POST /api/v1/calendar/diary/:id/delete`）：用户删自己日记直删、删对方日记发起申请（`owner.delete`）。
 - `GET /api/v1/calendar/diary/delete-requests`、`POST /api/v1/calendar/diary/delete-requests/:requestId/{decide,withdraw}`：查询、审批与撤回删除申请（`owner.delete.{list,decide,withdraw}`）。
-- 写请求带稳定 Idempotency-Key；超时保留草稿并以原键、原内容重试，不能换键再建一篇。
+- 写请求带稳定 Idempotency-Key。两端按实际 JSON 信封的 UTF-8 字节数预检，并在页面内保留待确认原稿和原键。
+- 小回执通过 HTTP `?diary_receipt=1` 查询原能力的原键，est 映射到 `POST /api/v1/calendar/diary/operation`。查询复核原权限，只读取原有幂等表。缺失或进行中的回执仍是待确认。已回滚的业务拒绝在原键下落终态。
   两端编辑器在结果未知时保留已提交内容和原键。确认请求被限流时，继续以原键确认。
   首次提交收到 413 时可缩短草稿再保存。确认期间，Mari 对该键的事务回滚证明
   （错误详情的 `diary_operation_status=not_committed`）允许重新编辑。
   已完成但正本后来变化（含后续已物理删除）的回执返回 `OPERATION_REPLAY_STALE`；未删除时按 memory_id 读回现有日记对照，已删除时返回 `deleted: true`。两个编辑器允许复制和关闭该草稿。删除申请、审批与撤回重放返回申请的当前状态和正本是否仍在。
-- 模型工具是 `diary_read` / `diary_write` / `diary_pin` / `diary_delete`，放在现有按需工具目录（Group D）；
+- 模型工具是 `diary_read` / `diary_write` / `diary_pin` / `diary_delete`，沿用 est 的常驻与按需目录；
   同一轮可经 tool_catalog / tool_define 加载，沿用既有工具生命期。`diary_write`（含 `our_words[].text`）与 `diary_delete`（`reason`/`rejection_reason`）受 `PROSE_FIELDS` 字面汉字守卫保护，拦截 `\uXXXX` 转义防形近字。
 - 业务 schema 从 Mari 导出的 `contracts/capabilities.v1.json` 同步，est 不维护另一份日期或作者规则。
 
@@ -126,7 +125,7 @@ pin、自由心情、正文或话语变化会使旧快照失效；同一已冻�
 
 ## 6. 生命周期和并发
 
-- 新日记、自由心情、作者自读、话语和审计同事务写入；创建失败不留下半篇。
+- 新日记、心情文字、作者自读、话语和创建事实同事务写入。est 现有新动态采集器按首次创建登记另一方的提醒。普通编辑保持提醒状态。
 - 编辑的版本校验、自由心情更新、话语增删与排序、正文原位更新（同步清历史多版本行）、操作者自读、审计都在同一事务；不重置对方已读态。
 - pin 以 BEGIN IMMEDIATE 串行计数和写入；按原作者统计 5 篇额度，不按点击 pin 的人统计。
 - 删除：自删与审批通过的 `approve` 在单事务内物理删除主行及 `diary_pins`/`diary_reads`/`diary_moods`/全部子表并记录审计；删对方建申请与撤回/拒绝同样同事务提交。

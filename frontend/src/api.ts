@@ -86,6 +86,8 @@ export function logout() {
 
 export const operationId = (prefix: string) => `${prefix}-${crypto.randomUUID()}`
 
+export const capabilityBody = (args: object) => JSON.stringify({ arguments: args })
+
 export function errorMessage(error: unknown): string {
   if (!(error instanceof ApiError)) return error instanceof Error ? error.message : String(error)
   const detail = error.detail
@@ -94,25 +96,25 @@ export function errorMessage(error: unknown): string {
   return error.message + suffix
 }
 
-export async function api<T = any>(capability: string, args?: object, idem?: string): Promise<T> {
+export async function api<T = any>(capability: string, args?: object, idem?: string, diaryReceipt = false): Promise<T> {
   const generation = session.generation
   const headers: Record<string, string> = {
     Authorization: 'Bearer ' + session.token,
     'Content-Type': 'application/json',
   }
   if (idem) headers['Idempotency-Key'] = idem
-  const res = await fetch('/api/capability/' + capability, {
+  const res = await fetch('/api/capability/' + capability + (diaryReceipt ? '?diary_receipt=1' : ''), {
     method: 'POST',
     headers,
-    body: JSON.stringify({ arguments: args || {} }),
+    body: capabilityBody(args || {}),
   })
   if (generation !== session.generation) throw new ApiError('SESSION_CHANGED', '登录身份已改变，请重试')
   if (res.status === 401) {
     onUnauthorized()
     throw new ApiError('UNAUTHORIZED', '登录已过期，请重新输入密码', {}, 401)
   }
-  const body = await res.json().catch(() => ({}))
   if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
     throw new ApiError(
       String(body.error?.code || res.status),
       String(body.error?.message || body.error?.detail || res.status),
@@ -120,6 +122,7 @@ export async function api<T = any>(capability: string, args?: object, idem?: str
       res.status,
     )
   }
+  const body = await res.json()
   if (generation !== session.generation) throw new ApiError('SESSION_CHANGED', '登录身份已改变，请重试')
   return body.data as T
 }

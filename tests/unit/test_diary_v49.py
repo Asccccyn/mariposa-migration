@@ -1,4 +1,4 @@
-"""Diary remediation at the public capability boundary and on a populated v48 database."""
+"""Diary remediation at the capability boundary and across historical schema upgrades."""
 
 import json
 from dataclasses import replace
@@ -18,12 +18,12 @@ def call(actor, capability, args, key=None):
     return registry.invoke(actor, capability, args, key)["data"]
 
 
-def hold_bound(data, category):
+def hold_bound(data, key):
     msg = data["members"](0)[0]["source_message_id"]
     args = _hold_args(
         data,
-        "hold-" + category,
-        categories=[category],
+        "hold-" + key,
+        categories=["daily"],
         creation_mode="contemporaneous",
         our_words=[{"speaker": "qiaosheng", "text": "第一句", "source_ref": "source_msg:" + msg}],
     )
@@ -51,6 +51,15 @@ def test_v49_detaches_only_diaries_and_backfills_only_known_authors(monkeypatch,
         old.setattr(schema, "FORMAL_MIGRATIONS", [m for m in schema.FORMAL_MIGRATIONS if m[0] <= 48])
         data = request.getfixturevalue("seeded")
         diary, regular = (hold_bound(data, c) for c in ("diary", "daily"))
+        with db.formal_write() as conn:
+            # Reproduce the v48 on-disk shape of a diary with a source binding.
+            conn.execute("UPDATE memory_categories SET category='diary' WHERE memory_id=?", (diary,))
+            conn.execute("UPDATE memories SET memory_date='2000-01-01',occurred_start='2000-01-01T00:00:00Z'"
+                         " WHERE memory_id=?", (diary,))
+            conn.execute("INSERT INTO memory_moods(memory_id,mood_text,author,captured_at,evidence_state)"
+                         " VALUES(?,?,'jiaming','2026-11-30T08:00:00Z','contemporaneous')", (diary, "保留原心情文字"))
+            conn.executemany("INSERT INTO memory_mood_tags(memory_id,tag) VALUES(?,?)",
+                             [(diary, "旧日记标签"), (regular, "普通记忆标签")])
         jm, qs = data["actors"]["jiaming"], data["actors"]["qiaosheng"]
         other = call(qs, "memory.diary.create", {"original_title": "另一本", "text": "合成"})["memory_id"]
         call(qs, "memory.diary.pin", {"memory_id": diary, "pinned": True})
@@ -91,12 +100,17 @@ def test_v49_detaches_only_diaries_and_backfills_only_known_authors(monkeypatch,
             == peer_read
         )
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert tuple(conn.execute("SELECT memory_date,occurred_start FROM memories WHERE memory_id=?",
+                                  (diary,)).fetchone()) == (original["written_date"], None)
+        assert conn.execute("SELECT tag FROM memory_mood_tags WHERE memory_id=?", (diary,)).fetchone() is None
+        assert conn.execute("SELECT tag FROM memory_mood_tags WHERE memory_id=?", (regular,)).fetchone()[0] == "普通记忆标签"
     current = call(jm, "memory.diary.get", {"memory_id": diary, "mark_read": False})
     assert current["unread"] is False and current["pinned"] is True
+    assert current["mood"] == "保留原心情文字"
     for field in ("text", "author", "version", "created_at", "written_date"):
         assert current[field] == original[field]
     word = current["our_words"][0]
-    assert word["source_ref"] is None
+    assert "source_ref" not in word
     assert (word["word_id"], word["speaker"], word["text"]) == tuple(
         original["our_words"][0][k] for k in ("word_id", "speaker", "text")
     )
@@ -104,9 +118,14 @@ def test_v49_detaches_only_diaries_and_backfills_only_known_authors(monkeypatch,
 
 
 @pytest.mark.parametrize("approved", [False, True])
-def test_bound_diary_deletion_and_ordinary_bucket_relation_guard(seeded, approved):
+def test_diary_deletion_and_ordinary_bucket_relation_guard(seeded, approved):
     jm, qs = seeded["actors"]["jiaming"], seeded["actors"]["qiaosheng"]
-    diary, regular = (hold_bound(seeded, c) for c in ("diary", "daily"))
+    diary = call(jm, "memory.diary.create", {"original_title": "待删日记", "text": "合成"})["memory_id"]
+    regular = hold_bound(seeded, "daily")
+    from mariposa.source import binding
+    with pytest.raises(Forbidden) as source:
+        binding.bind(jm.principal_id, diary, "unused", "unused", "unused")
+    assert source.value.code == "DIARY_SOURCE_FORBIDDEN"
     call(qs, "memory.diary.pin", {"memory_id": diary, "pinned": True})
     with pytest.raises(Forbidden) as guard:
         call(
@@ -184,23 +203,23 @@ def test_pagination_survives_deleted_anchor_and_calendar_requires_host(actors):
     assert "days" in call(host, cap, {"period": "2026-11"})
 
 
-def test_legacy_mood_paging_and_new_generic_mood_limit(actors):
+def test_legacy_mood_paging_and_dedicated_mood_edit(actors):
     jm = actors["jiaming"]
     args = {
         "original_title": "心情",
         "text": "日记",
-        "categories": ["diary"],
-        "creation_mode": "contemporaneous",
     }
     with pytest.raises(Forbidden) as long:
-        call(jm, "memory.hold", {**args, "mood": {"text": "晴" * 201, "tags": []}})
-    assert long.value.code == "DIARY_MOOD_TOO_LONG"
-    mid = call(jm, "memory.hold", {**args, "mood": {"text": "晴", "tags": []}})["memory_id"]
-    with pytest.raises(Forbidden):
-        call(jm, "memory.mood.update", {"memory_id": mid, "mood": {"text": "晴" * 201}})
+        call(jm, "memory.diary.create", {**args, "mood": "晴" * 201})
+    assert long.value.code == "SCHEMA_VIOLATION"
+    mid = call(jm, "memory.diary.create", args)["memory_id"]
+    with pytest.raises(Forbidden) as legacy_write:
+        call(jm, "memory.mood.update", {"memory_id": mid, "mood": {"text": "晴"}})
+    assert legacy_write.value.code == "DIARY_WRITE_REQUIRED"
     legacy = "🌦晴" * 5200
     with db.formal() as conn:
-        conn.execute("UPDATE memory_moods SET mood_text=? WHERE memory_id=?", (legacy, mid))
+        conn.execute("INSERT INTO memory_moods(memory_id,mood_text,author,captured_at,evidence_state)"
+                     " VALUES(?,?,'jiaming','2026-11-30T08:00:00Z','contemporaneous')", (mid, legacy))
     call(jm, "memory.diary.pin", {"memory_id": mid, "pinned": True})
     first = bootstrap.get("jiaming", "estomago", "estomago")
     section = first["diaries"]
@@ -219,7 +238,7 @@ def test_legacy_mood_paging_and_new_generic_mood_limit(actors):
     assert text == legacy
 
     before = call(jm, "memory.diary.get", {"memory_id": mid})
-    call(jm, "memory.mood.update", {"memory_id": mid, "mood": {"text": "起风", "tags": []}})
+    call(jm, "memory.diary.update", {"memory_id": mid, "expected_version": before["version"], "mood": "起风"})
     revised = call(jm, "memory.diary.get", {"memory_id": mid})
     assert revised["version"] == before["version"] + 1
     assert revised["mood"] == "起风"

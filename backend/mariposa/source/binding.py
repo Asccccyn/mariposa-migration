@@ -61,6 +61,9 @@ def bind(principal_id: str, memory_id: str, conversation_id: str,
         if not conn.execute("SELECT 1 FROM memories WHERE memory_id=?",
                             (memory_id,)).fetchone():
             raise NotFound("memory not found", memory_id=memory_id)
+        from ..retrieval.eligibility import is_diary
+        if is_diary(conn, memory_id):
+            raise Forbidden("日记不绑定原文", code="DIARY_SOURCE_FORBIDDEN")
         if expected_memory_version is not None or expected_binding_ids is not None:
             verify_binding_snapshot(conn, memory_id, expected_memory_version, expected_binding_ids)
         resolved = None

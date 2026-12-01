@@ -473,8 +473,12 @@ async def invoke(name: str, request: Request):
     # 门禁三件套（2026-10-04）：成功请求按能力分类计档——读能力
     # 扣读档、写能力扣更紧的写档（GATE-01：认证函数不隐式扣读，
     # 三档互不挤占）
+    diary_receipt = request.query_params.get("diary_receipt") == "1"
     try:
-        await run_in_threadpool(_rate_limit_capability, principal, name)
+        if diary_receipt:
+            await run_in_threadpool(_rate_limit_read, principal)
+        else:
+            await run_in_threadpool(_rate_limit_capability, principal, name)
         body = await _json_body(request)
     except MariposaError as e:
         # P1-07 复审：坏 JSON / BODY_TOO_LARGE 走结构化错误，不是 500
@@ -495,8 +499,10 @@ async def invoke(name: str, request: Request):
     idem = request.headers.get("Idempotency-Key") or body.get("idempotency_key")
     # 同步 DB/幂等等待使用 Starlette 有界线程池，不占 ASGI 事件循环。
     try:
-        result = await run_in_threadpool(
-            registry.invoke, principal, name, _args, idem)
+        if diary_receipt:
+            result = await run_in_threadpool(registry.diary_operation_receipt, principal, name, idem)
+        else:
+            result = await run_in_threadpool(registry.invoke, principal, name, _args, idem)
     except MariposaError as e:
         return _gate_error_response(e)
     return result

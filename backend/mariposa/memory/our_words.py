@@ -207,6 +207,9 @@ def correct_source(principal_id: str, word_id: str,
             (word_id,)).fetchone()
         if row is None:
             raise NotFound("word not found", word_id=word_id)
+        from ..retrieval.eligibility import is_diary
+        if is_diary(conn, row["memory_id"]):
+            raise Forbidden("日记话语不绑定原文", code="DIARY_SOURCE_FORBIDDEN")
         cur = row["source_ref"] or None
         cur_version = int(row["source_binding_version"] or 0)
         if ((expected_source_ref or None) != cur

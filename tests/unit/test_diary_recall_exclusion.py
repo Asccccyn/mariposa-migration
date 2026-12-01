@@ -7,7 +7,7 @@ from mariposa import config, db
 from mariposa.capabilities import registry
 from mariposa.errors import Forbidden, NotFound
 from mariposa.identity import service as identity
-from mariposa.memory import detail, listing, service as memory
+from mariposa.memory import detail, diary, listing, service as memory
 from mariposa.recall import revalidation, service as recall
 from mariposa.retrieval import field_projection, projection, semantic, words, words_semantic
 from mariposa.retrieval import rebuild, search
@@ -22,14 +22,13 @@ def corpus(monkeypatch):
     monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "disabled")
     reset_all()
     actor = identity.Principal("jiaming", "char", "agent", "claude_chat", "bj")
-    data = {}
-    for category in ("diary", "sweet"):
-        data[category] = memory.hold(
-            actor, text="海边灯塔共同散步", original_title="海边灯塔",
-            categories=[category], creation_mode="contemporaneous",
-            date_confidence="exact",
-            our_words=[{"speaker": "qiaosheng", "text": "灯塔映着海风"}],
-        )
+    words = [{"speaker": "qiaosheng", "text": "灯塔映着海风"}]
+    data = {
+        "diary": diary.create(actor, "海边灯塔", "海边灯塔共同散步", words),
+        "sweet": memory.hold(actor, text="海边灯塔共同散步", original_title="海边灯塔",
+                             categories=["sweet"], creation_mode="contemporaneous",
+                             date_confidence="exact", our_words=words),
+    }
     return actor, data
 
 

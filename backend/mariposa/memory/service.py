@@ -267,12 +267,11 @@ def hold(
             # SOL_R31/D3（M06）：提交后增量索引接线——事务外尽力补嵌
             # （幂等有界；模型未就绪/失败不回滚写入，缺失向量由
             # __pending_vectors__ 如实暴露，启动回填/手动 warmup 恢复）
-            if "diary" not in (categories or []):
-                try:
-                    from ..retrieval import semantic as _semantic
-                    _semantic.after_write()
-                except Exception:
-                    pass  # 索引失败不影响已提交写入
+            try:
+                from ..retrieval import semantic as _semantic
+                _semantic.after_write()
+            except Exception:
+                pass  # 索引失败不影响已提交写入
             return out
         except Exception:
             conn.execute("ROLLBACK")
@@ -301,6 +300,7 @@ def hold_in_tx(
     create_missing_plan: bool = False,
     plan_due_at=_UNSET,
     origin_trigger: str | None = None,
+    diary_entry: bool = False,
 ) -> dict:
     """hold 的单事务版本（CB-003，2026-10-02 审计 P1）。
 
@@ -318,15 +318,16 @@ def hold_in_tx(
     # 绝不自动补"日常"；后续走 memory.categories.replace 补。
     from ..errors import Forbidden as _F
     cats = categories_mod.validate(categories) if categories else []
+    if "diary" in cats and not diary_entry:
+        raise Forbidden("请通过日记本创建日记", code="DIARY_WRITE_REQUIRED")
     # 空分类放行仅限显式迁移入口（白名单 entry_source）；网页/MCP 的
     # 日常 hold 仍按原裁定拒绝——web 等通用 entry_source 不在白名单
     if not cats and entry_source not in _EMPTY_CATEGORY_ENTRY_SOURCES:
-        raise _F("CATEGORY_REQUIRED：至少一项合法分类（九分类+diary，v1.7）；"
+        raise _F("CATEGORY_REQUIRED：至少一项合法的普通记忆分类；"
                  "空分类仅限迁移入口（她 2026-10-10 批量迁移裁定）",
                  code="CATEGORY_REQUIRED",
                  allowed=sorted(("daily", "milestone", "sad", "sweet", "date",
-                                 "plan", "sex", "anniversary", "reloplay",
-                                 "diary")))
+                                 "plan", "sex", "anniversary", "reloplay")))
     # 2026-10-05 宿主用户裁定：原始标题必填——全量浏览先扫标题，标题即
     # 提要；精简上限 30 字符，超限结构化拒绝
     title = (original_title or "").strip()
@@ -382,13 +383,6 @@ def hold_in_tx(
     if mode is not None and mode not in CREATION_MODES:
         raise Forbidden("creation_mode must be contemporaneous/retrospective",
                         code="INVALID_ARGUMENT")
-    if "diary" in cats:
-        if (mode != "contemporaneous" or memory_date is not None
-                or occurred_start is not None or occurred_end is not None):
-            raise Forbidden(
-                "日记只记录实际写入日：可以今天回忆昨天，不能补档或指定过去日期",
-                code="DIARY_DATE_IMMUTABLE")
-        date_confidence = "exact"
     mood_data = None
     if mood is not None:
         # 根因修复（审计 1005B）：此前 mood 给了而 creation_mode 缺省时
@@ -404,9 +398,6 @@ def hold_in_tx(
                 "绕过 V2-REC-04 窗口裁定；事件本身不带心情可省略）",
                 code="MOOD_WINDOW_REQUIRED")
         mood_data = _validate_mood(principal, mood, mode)
-        if "diary" in cats:
-            from . import diary
-            diary.normalize_mood(diary.format_legacy_mood(mood_data["tags"], mood_data["text"]))
 
     memory_id = memory_id or _next_bucket_id(conn)
     now = now or _now()
@@ -414,7 +405,11 @@ def hold_in_tx(
     # contemporaneous 且未给日期的 hold，memory_date 用同一次 held_at 的
     # 上海业务日（同事务派生；显式日期不被覆盖——手填日期属于补写
     # retrospective；补写/未知不猜日期，保持 NULL 走各自合同）
-    if mode == "contemporaneous" and not memory_date:
+    if diary_entry:
+        from .diary import written_date
+        memory_date = written_date(now)
+        date_confidence = "exact"
+    elif mode == "contemporaneous" and not memory_date:
         memory_date = datetime.fromisoformat(now).astimezone(
             ZoneInfo(config.RELATIONSHIP_TIMEZONE)).date().isoformat()
     from ..identity import service as _identity
@@ -452,9 +447,6 @@ def hold_in_tx(
         conn, memory_id=memory_id, principal_id=principal.principal_id,
         cats=cats, mood_data=mood_data, our_words=our_words,
         entry_source=entry_source, now=now)
-    if "diary" in cats:
-        from . import diary as _diary
-        _diary.mark_read(conn, memory_id, principal.principal_id, now)
     audit.record(
         conn, "memory.created", principal.principal_id,
         resource_id=memory_id, resource_version=1,
