@@ -128,6 +128,10 @@ def _tools_for(principal: Principal) -> list[dict]:
         schema = input_schemas.schema_for(cap.name) or {
             "type": "object", "properties": {}, "additionalProperties": True}
         description = cap.description
+        if cap.name == "memory.diary.list":
+            description += "。默认仅列对方的新未读标题和写入日，unread_only=false 可翻阅历史。"
+        if cap.name == "memory.diary.get":
+            schema = {**schema, "properties": {k: v for k, v in schema["properties"].items() if k != "mark_read"}}
         if cap.name in DIARY_WRITES:
             schema = {**schema,
                       "required": [*schema.get("required", []), "idempotency_key"],
@@ -158,7 +162,7 @@ def _tools_for(principal: Principal) -> list[dict]:
             "name": _transport_name(cap.name),
             "description": description,
             "inputSchema": schema,
-            "annotations": {"readOnlyHint": not cap.write,
+            "annotations": {"readOnlyHint": not cap.write and cap.name != "memory.diary.get",
                             "idempotentHint": cap.name in DIARY_WRITES or cap.idempotent},
         })
     return tools
@@ -399,6 +403,11 @@ async def handle(request: Request, profile: str) -> JSONResponse:
             import asyncio as _asyncio
             if canonical == "memory.detail.read":
                 arguments = {**arguments, "view": "model"}
+            if canonical == "memory.diary.list" and "unread_only" not in arguments:
+                arguments = {**arguments, "unread_only": arguments.get("author") != principal.principal_id
+                             and arguments.get("pinned") is not True}
+            if canonical == "memory.diary.get" and arguments.get("mark_read") is False:
+                raise Forbidden("翻阅日记会标记本人已读", code="INVALID_ARGUMENT")
             key = params.get("_client_idempotency_key")
             if canonical in DIARY_WRITES:
                 # The public tool argument and the legacy transport field
@@ -420,7 +429,7 @@ async def handle(request: Request, profile: str) -> JSONResponse:
             error = {"code": e.code, "message": str(e)}
             if canonical in DIARY_WRITES:
                 error["detail"] = {field: e.detail[field] for field in
-                                   ("memory_id", "current_version", "current", "pin_summary",
+                                   ("memory_id", "deleted", "current_version", "current", "pin_summary",
                                     "diary_operation_status") if field in e.detail}
             return _rpc_result(msg_id, _tool_result(
                 {"ok": False, "error": error}, envelope, is_error=True))

@@ -160,6 +160,15 @@ def recall(v):
 def project(capability, v, arguments):
     if not isinstance(v, dict):
         return v
+    if capability == 'memory.diary.list':
+        out = pick(v, ('has_more', 'next_cursor'))
+        out['items'] = [pick(i, ('memory_id', 'original_title', 'written_date', 'author')) for i in v['items']]
+        return out
+    if capability == 'memory.diary.get':
+        out = pick(v, ('memory_id', 'version', 'text', 'mood'))
+        if v.get('our_words'):
+            out['our_words'] = [pick(word, ('word_id', 'speaker', 'text')) for word in v['our_words']]
+        return out
     if capability in ('memory.list', 'memory.recall'):
         key = 'hits' if 'hits' in v else 'items'
         out = {key: [memory_card(x) for x in v.get(key, [])]}

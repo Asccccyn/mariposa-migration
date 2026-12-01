@@ -1,0 +1,261 @@
+"""Diary remediation at the public capability boundary and on a populated v48 database."""
+
+import json
+from dataclasses import replace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from mariposa import config, db, schema
+from mariposa.bootstrap import service as bootstrap
+from mariposa.capabilities import registry
+from mariposa.errors import Forbidden, StaleOperation
+from tests.conftest import TOKENS
+from tests.unit.test_hold_domain_op import _hold_args, seeded
+
+
+def call(actor, capability, args, key=None):
+    return registry.invoke(actor, capability, args, key)["data"]
+
+
+def hold_bound(data, category):
+    msg = data["members"](0)[0]["source_message_id"]
+    args = _hold_args(
+        data,
+        "hold-" + category,
+        categories=[category],
+        creation_mode="contemporaneous",
+        our_words=[{"speaker": "qiaosheng", "text": "第一句", "source_ref": "source_msg:" + msg}],
+    )
+    args.pop("memory_date")
+    args["event_source_ranges"] = args.pop("source_selections")
+    return call(data["actors"]["jiaming"], "memory.hold", args)["memory_id"]
+
+
+def binding_counts(conn, mid):
+    return tuple(
+        conn.execute(
+            "SELECT COUNT(*) FROM memory_source_bindings b " + join + " WHERE b.memory_id=?", (mid,)
+        ).fetchone()[0]
+        for join in (
+            "",
+            "JOIN memory_source_binding_members x USING(binding_id)",
+            "JOIN memory_source_spans x USING(binding_id)",
+        )
+    )
+
+
+def test_v49_detaches_only_diaries_and_backfills_only_known_authors(monkeypatch, tmp_path, request):
+    monkeypatch.setattr(config, "FORMAL_DB", tmp_path / "prev.sqlite3")
+    with monkeypatch.context() as old:
+        old.setattr(schema, "FORMAL_MIGRATIONS", [m for m in schema.FORMAL_MIGRATIONS if m[0] <= 48])
+        data = request.getfixturevalue("seeded")
+        diary, regular = (hold_bound(data, c) for c in ("diary", "daily"))
+        jm, qs = data["actors"]["jiaming"], data["actors"]["qiaosheng"]
+        other = call(qs, "memory.diary.create", {"original_title": "另一本", "text": "合成"})["memory_id"]
+        call(qs, "memory.diary.pin", {"memory_id": diary, "pinned": True})
+        original = call(jm, "memory.diary.get", {"memory_id": diary, "mark_read": False})
+        call(qs, "memory.diary.get", {"memory_id": diary})
+        with db.formal() as conn:
+            # v46 diaries entered v48 with no author read row. A later real peer read must survive.
+            conn.execute("DELETE FROM diary_reads WHERE memory_id=? AND reader_principal='jiaming'", (diary,))
+            peer_read = conn.execute(
+                "SELECT read_at FROM diary_reads WHERE memory_id=? AND reader_principal='qiaosheng'", (diary,)
+            ).fetchone()[0]
+            old_counts = binding_counts(conn, diary)
+            assert min(old_counts) > 0 and old_counts == binding_counts(conn, regular)
+            messages = [
+                tuple(r) for r in conn.execute("SELECT id,text,content_hash FROM source_messages ORDER BY id")
+            ]
+    schema.migrate()
+    schema.migrate()
+    with db.formal() as conn:
+        assert binding_counts(conn, diary) == (0, 0, 0)
+        assert binding_counts(conn, regular) == old_counts
+        assert messages == [
+            tuple(r) for r in conn.execute("SELECT id,text,content_hash FROM source_messages ORDER BY id")
+        ]
+        assert (
+            conn.execute(
+                "SELECT source_binding_version FROM memory_our_words WHERE memory_id=?", (diary,)
+            ).fetchone()[0]
+            == 1
+        )
+        assert conn.execute(
+            "SELECT source_ref FROM memory_our_words WHERE memory_id=?", (regular,)
+        ).fetchone()[0]
+        assert (
+            conn.execute(
+                "SELECT read_at FROM diary_reads WHERE memory_id=? AND reader_principal='qiaosheng'", (diary,)
+            ).fetchone()[0]
+            == peer_read
+        )
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    current = call(jm, "memory.diary.get", {"memory_id": diary, "mark_read": False})
+    assert current["unread"] is False and current["pinned"] is True
+    for field in ("text", "author", "version", "created_at", "written_date"):
+        assert current[field] == original[field]
+    word = current["our_words"][0]
+    assert word["source_ref"] is None
+    assert (word["word_id"], word["speaker"], word["text"]) == tuple(
+        original["our_words"][0][k] for k in ("word_id", "speaker", "text")
+    )
+    assert call(jm, "memory.diary.get", {"memory_id": other, "mark_read": False})["unread"] is True
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_bound_diary_deletion_and_ordinary_bucket_relation_guard(seeded, approved):
+    jm, qs = seeded["actors"]["jiaming"], seeded["actors"]["qiaosheng"]
+    diary, regular = (hold_bound(seeded, c) for c in ("diary", "daily"))
+    call(qs, "memory.diary.pin", {"memory_id": diary, "pinned": True})
+    with pytest.raises(Forbidden) as guard:
+        call(
+            qs,
+            "memory.deletion.request",
+            {"memory_id": diary, "reason": "合成", "operation_id": "regular-route"},
+        )
+    assert guard.value.code == "DIARY_DELETE_FORBIDDEN"
+    if approved:
+        req = call(qs, "memory.diary.delete", {"memory_id": diary, "reason": "合成"}, "apply")
+        result = call(
+            jm,
+            "memory.diary.delete.decide",
+            {"request_id": req["request_id"], "decision": "approve"},
+            "answer",
+        )
+        replay = call(qs, "memory.diary.delete", {"memory_id": diary, "reason": "合成"}, "apply")
+        assert replay["status"] == replay["request"]["status"] == "approved" and replay["deleted"]
+    else:
+        result = call(jm, "memory.diary.delete", {"memory_id": diary}, "self")
+    assert result["deleted"] and result["pin_summary"]["total"] == 0
+    from mariposa.errors import DeleteBlocked
+
+    with pytest.raises(DeleteBlocked):
+        call(jm, "memory.deletion.direct", {"memory_id": regular})
+    with db.formal() as conn:
+        assert min(binding_counts(conn, regular)) > 0 and binding_counts(conn, diary) == (0, 0, 0)
+        assert conn.execute("SELECT COUNT(*) FROM source_messages").fetchone()[0] == 3
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_unknown_legacy_author_cannot_be_treated_as_owner_or_approved_by_proxy(actors):
+    qs, jm = actors["qiaosheng"], actors["jiaming"]
+    mid = call(qs, "memory.diary.create", {"original_title": "历史", "text": "原稿"})["memory_id"]
+    req = call(jm, "memory.diary.delete", {"memory_id": mid, "reason": "重复"}, "old-pending")
+    # A v48 pending request could have qiaosheng recorded as the approver for an offline import.
+    with db.formal() as conn:
+        conn.execute("UPDATE memory_versions SET authored_by='offline_v17' WHERE memory_id=?", (mid,))
+    for who, cap, args in (
+        (qs, "delete", {"memory_id": mid}),
+        (jm, "delete", {"memory_id": mid, "reason": "合成"}),
+        (qs, "delete.decide", {"request_id": req["request_id"], "decision": "approve"}),
+    ):
+        with pytest.raises(Forbidden) as error:
+            call(who, "memory.diary." + cap, args)
+        assert error.value.code == "DIARY_AUTHOR_UNKNOWN"
+    assert (
+        call(jm, "memory.diary.delete.withdraw", {"request_id": req["request_id"]})["status"] == "withdrawn"
+    )
+    assert call(qs, "memory.diary.get", {"memory_id": mid})["author"] == "unknown"
+
+
+def test_pagination_survives_deleted_anchor_and_calendar_requires_host(actors):
+    qs = actors["qiaosheng"]
+    for title in ("甲", "乙", "丙"):
+        call(qs, "memory.diary.create", {"original_title": title, "text": title})
+    first = call(qs, "memory.diary.list", {"limit": 1})
+    legacy = {k: v for k, v in first["next_cursor"].items() if k != "created_at"}
+    following = call(qs, "memory.diary.list", {"cursor": legacy})
+    call(qs, "memory.diary.delete", {"memory_id": first["items"][0]["memory_id"]})
+    assert call(qs, "memory.diary.list", {"cursor": first["next_cursor"]})["items"] == following["items"]
+    cap = "memory.diary.calendar"
+    for person in (
+        qs,
+        actors["jiaming"],
+        replace(actors["jiaming"], entry_source="estomago_builtin", capabilities_allowlist=None),
+    ):
+        assert cap not in {c["name"] for c in registry.list_capabilities(person)}
+        with pytest.raises(Forbidden):
+            call(person, cap, {"period": "2026-11"})
+    host = replace(
+        actors["jiaming"], entry_source="estomago_builtin", capabilities_allowlist=frozenset({cap})
+    )
+    assert cap in {c["name"] for c in registry.list_capabilities(host)}
+    assert "days" in call(host, cap, {"period": "2026-11"})
+
+
+def test_legacy_mood_paging_and_new_generic_mood_limit(actors):
+    jm = actors["jiaming"]
+    args = {
+        "original_title": "心情",
+        "text": "日记",
+        "categories": ["diary"],
+        "creation_mode": "contemporaneous",
+    }
+    with pytest.raises(Forbidden) as long:
+        call(jm, "memory.hold", {**args, "mood": {"text": "晴" * 201, "tags": []}})
+    assert long.value.code == "DIARY_MOOD_TOO_LONG"
+    mid = call(jm, "memory.hold", {**args, "mood": {"text": "晴", "tags": []}})["memory_id"]
+    with pytest.raises(Forbidden):
+        call(jm, "memory.mood.update", {"memory_id": mid, "mood": {"text": "晴" * 201}})
+    legacy = "🌦晴" * 5200
+    with db.formal() as conn:
+        conn.execute("UPDATE memory_moods SET mood_text=? WHERE memory_id=?", (legacy, mid))
+    call(jm, "memory.diary.pin", {"memory_id": mid, "pinned": True})
+    first = bootstrap.get("jiaming", "estomago", "estomago")
+    section = first["diaries"]
+    if not section["items"]:
+        section = bootstrap.next_page(
+            "jiaming", "estomago", first["snapshot_id"], section["next_cursor"], "diaries"
+        )
+    row = section["items"][0]
+    text = row["mood"]
+    cursor = row["mood_next"]
+    while cursor:
+        assert cursor["offset"] == len(text)
+        page = bootstrap.next_page("jiaming", "estomago", first["snapshot_id"], cursor, "memory_item")
+        text += page["content"]
+        cursor = page["next_cursor"]
+    assert text == legacy
+
+
+def test_mcp_unread_projection_and_deleted_terminal_state(actors):
+    from mariposa.app import app
+
+    peer = call(
+        actors["qiaosheng"],
+        "memory.diary.create",
+        {
+            "original_title": "对方",
+            "text": "选读正文",
+            "mood": "晴",
+            "our_words": [{"speaker": "jiaming", "text": "合成"}],
+        },
+    )
+    with TestClient(app) as client:
+
+        def rpc(action, args):
+            result = client.post(
+                "/mcp",
+                headers={"Authorization": "Bearer " + TOKENS["jiaming"]},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "mariposa_memory_diary_" + action, "arguments": args},
+                },
+            )
+            return json.loads(result.json()["result"]["content"][0]["text"])
+
+        args = {"original_title": "自己的", "text": "合成", "idempotency_key": "mcp-save"}
+        own = rpc("create", args)["data"]
+        listed = rpc("list", {})["data"]
+        assert [r["memory_id"] for r in listed["items"]] == [peer["memory_id"]]
+        assert set(listed["items"][0]) == {"memory_id", "original_title", "written_date", "author"}
+        opened = rpc("get", {"memory_id": peer["memory_id"]})["data"]
+        assert set(opened) == {"memory_id", "version", "text", "mood", "our_words"}
+        assert set(opened["our_words"][0]) == {"word_id", "speaker", "text"}
+        assert rpc("list", {})["data"]["items"] == []
+        assert len(rpc("list", {"unread_only": False})["data"]["items"]) == 2
+        rpc("delete", {"memory_id": own["memory_id"], "idempotency_key": "mcp-delete"})
+        assert rpc("create", args)["error"]["detail"]["deleted"] is True

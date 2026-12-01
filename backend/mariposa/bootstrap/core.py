@@ -44,7 +44,7 @@ _ENTRY_ALLOWED = {
 }
 
 
-BOOT_RULES_VERSION = "boot_rules_v2.5_diaries"
+BOOT_RULES_VERSION = "boot_rules_v2.6_diary_mood"
 
 #: RRA-006：memory_days 段单页字节预算（UTF-8；给 plans/i 等
 #: 其余段与信封骨架留约 12KB——整包 ≤24576）

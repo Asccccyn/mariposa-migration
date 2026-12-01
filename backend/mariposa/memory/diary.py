@@ -58,6 +58,11 @@ def normalize_mood(mood) -> str | None:
     return cleaned
 
 
+def format_legacy_mood(tags, text) -> str | None:
+    parts = ["、".join(sorted(tags)), (text or "").strip()]
+    return " · ".join(part for part in parts if part) or None
+
+
 def read_mood(conn, memory_id: str) -> str | None:
     row = conn.execute(
         "SELECT mood FROM diary_moods WHERE memory_id=?", (memory_id,)
@@ -71,20 +76,16 @@ def read_mood(conn, memory_id: str) -> str | None:
     tags = [r["tag"] for r in conn.execute(
         "SELECT tag FROM memory_mood_tags WHERE memory_id=? ORDER BY tag",
         (memory_id,))]
-    parts: list[str] = []
-    if tags:
-        parts.append("、".join(tags))
-    if legacy is not None and (legacy["mood_text"] or "").strip():
-        parts.append(legacy["mood_text"].strip())
-    return " · ".join(parts) if parts else None
+    return format_legacy_mood(tags, legacy["mood_text"] if legacy else None)
 
 
 def set_mood(conn, memory_id: str, mood, actor: str, now: str) -> str | None:
     val = normalize_mood(mood)
+    # Once explicitly edited, the diary's current mood supersedes both legacy fields.
+    conn.execute("DELETE FROM memory_moods WHERE memory_id=?", (memory_id,))
+    conn.execute("DELETE FROM memory_mood_tags WHERE memory_id=?", (memory_id,))
     if val is None:
         conn.execute("DELETE FROM diary_moods WHERE memory_id=?", (memory_id,))
-        conn.execute("DELETE FROM memory_moods WHERE memory_id=?", (memory_id,))
-        conn.execute("DELETE FROM memory_mood_tags WHERE memory_id=?", (memory_id,))
         return None
     conn.execute(
         "INSERT INTO diary_moods(memory_id, mood, updated_by, updated_at)"
@@ -181,15 +182,19 @@ def get_in_tx(conn, memory_id: str, *, reader_principal: str | None = None) -> d
     return item
 
 
+def host_authorized(principal, capability: str) -> bool:
+    return (principal.entry_source == "estomago_builtin"
+            and bool(principal.capabilities_allowlist)
+            and capability in principal.capabilities_allowlist)
+
+
 def host_actor(principal, capability: str):
     """仅显式授权的 est 宿主 HTTP 能力可代表已登录用户读写。
 
     业务参数中没有 actor。普通模型能力始终使用自己的认证身份；
     此能力同时在 MCP 发现和执行面禁用。
     """
-    if (principal.entry_source != "estomago_builtin"
-            or not principal.capabilities_allowlist
-            or capability not in principal.capabilities_allowlist):
+    if not host_authorized(principal, capability):
         raise Forbidden("该操作仅允许获授权的 est 用户页面", code="DIARY_OWNER_HOST_REQUIRED")
     return replace(principal, principal_id="qiaosheng", display_name="宿主用户",
                    kind="human", origin_trigger="direct")
@@ -212,8 +217,6 @@ def create(principal, original_title: str, text: str, our_words=None, *,
         now = _now()
         if mood_val is not None:
             set_mood(conn, out["memory_id"], mood_val, principal.principal_id, now)
-        # 写完对自己算已读，对对方保持未读
-        mark_read(conn, out["memory_id"], principal.principal_id, now)
         audit.record(conn, "diary.created", principal.principal_id,
                      resource_id=out["memory_id"], resource_version=out["version"],
                      entry_source=principal.entry_source,
@@ -313,36 +316,27 @@ def pin(principal, memory_id: str, pinned: bool, *, host_principal=None, conn=No
 
 # ---------------------------------------------------------------- 对称删除生命周期
 
-_DIARY_CLEANUP_TABLES = (
-    "diary_pins",
-    "diary_reads",
-    "diary_moods",
-    "memory_categories",
-    "memory_moods",
-    "memory_mood_tags",
-    "memory_our_words",
-    "memory_recollections",
-    "memory_view_receipts",
-    "memory_keeps",
-    "memory_relations_from",
-    "memory_relations_to",
-    "i_revision_memory_relations",
-    "plan_memory_links",
-    "memory_versions",
-)
+def _verified_author(conn, memory_id: str) -> str:
+    require_diary(conn, memory_id)
+    row = conn.execute(
+        "SELECT v.authored_by FROM memories m JOIN memory_versions v"
+        " ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
+        " WHERE m.memory_id=?", (memory_id,),
+    ).fetchone()
+    if row is None or row["authored_by"] not in _READERS:
+        raise Forbidden("这篇日记的作者待核实，无法办理删除",
+                        code="DIARY_AUTHOR_UNKNOWN", http_status=409, memory_id=memory_id)
+    return row["authored_by"]
 
 
 def _physical_delete_diary(conn, memory_id: str, actor: str, *,
                            host_principal=None, path: str = "self_delete") -> None:
     """同事务物理删除日记正本及全部附属/派生记录。"""
     remove_indexes(conn, memory_id)
-    # 清理可能残留的旧来源区间绑定（日记不要求绑定原文，但老数据可能存在）
-    binding_ids = [r["binding_id"] for r in conn.execute(
-        "SELECT binding_id FROM memory_source_bindings WHERE memory_id=?", (memory_id,))]
-    for bid in binding_ids:
-        conn.execute("DELETE FROM memory_source_spans WHERE binding_id=?", (bid,))
-    if binding_ids:
-        conn.execute("DELETE FROM memory_source_bindings WHERE memory_id=?", (memory_id,))
+    conn.execute("DELETE FROM memory_source_binding_members WHERE binding_id IN"
+                 " (SELECT binding_id FROM memory_source_bindings WHERE memory_id=?)", (memory_id,))
+    # Event spans cascade with their binding. Source messages remain independent.
+    conn.execute("DELETE FROM memory_source_bindings WHERE memory_id=?", (memory_id,))
     conn.execute("DELETE FROM memory_relations WHERE from_memory=? OR to_memory=?",
                  (memory_id, memory_id))
     for table in ("diary_pins", "diary_reads", "diary_moods",
@@ -390,19 +384,8 @@ def delete(principal, memory_id: str, reason: str | None = None, *,
            host_principal=None, conn=None) -> dict:
     """对称日记删除：自己写的直接物理删除；删对方写的创建审批申请。"""
     with db.formal_write(conn) as conn:
-        require_diary(conn, memory_id)
-        row = conn.execute(
-            "SELECT v.authored_by FROM memories m JOIN memory_versions v"
-            " ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
-            " WHERE m.memory_id=?",
-            (memory_id,),
-        ).fetchone()
-        raw_author = row["authored_by"] if row else None
-        is_self = (
-            raw_author == principal.principal_id
-            or (raw_author not in _READERS and principal.principal_id == "qiaosheng")
-        )
-        if is_self:
+        author = _verified_author(conn, memory_id)
+        if author == principal.principal_id:
             _physical_delete_diary(conn, memory_id, principal.principal_id,
                                    host_principal=host_principal, path="self_delete")
             return {
@@ -424,7 +407,7 @@ def delete(principal, memory_id: str, reason: str | None = None, *,
             raise Forbidden("这篇日记已有待审批的删除申请",
                             code="CONFLICT", http_status=409,
                             request_id=pending["request_id"])
-        approver = raw_author if raw_author in _READERS else "qiaosheng"
+        approver = author
         rid = f"ddr_{uuid.uuid4().hex[:14]}"
         now = _now()
         conn.execute(
@@ -520,9 +503,10 @@ def delete_decide(principal, request_id: str, decision: str,
                 " WHERE request_id=?",
                 (now, request_id),
             )
-            if is_diary(conn, row["memory_id"]):
-                _physical_delete_diary(conn, row["memory_id"], principal.principal_id,
-                                       host_principal=host_principal, path="approved_delete")
+            if _verified_author(conn, row["memory_id"]) != principal.principal_id:
+                raise Forbidden("原作者需重新核实", code="OWNER_MISMATCH")
+            _physical_delete_diary(conn, row["memory_id"], principal.principal_id,
+                                   host_principal=host_principal, path="approved_delete")
             audit.record(conn, "diary.deletion_approved", principal.principal_id,
                          resource_id=row["memory_id"], entry_source=principal.entry_source,
                          payload={"request_id": request_id,

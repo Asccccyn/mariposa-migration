@@ -152,7 +152,8 @@ def diary_list(author: str | None = None, limit: int = 50,
                cursor_id: str | None = None,
                pinned: bool | None = None,
                unread_only: bool | None = None,
-               reader_principal: str | None = None) -> dict:
+               reader_principal: str | None = None,
+               cursor_created_at: str | None = None) -> dict:
     """日记按实际写入时间倒序；编辑不换日、不改作者、不打乱分页。"""
     from . import diary
     if author is not None and author not in ("jiaming", "qiaosheng", "unknown"):
@@ -177,17 +178,19 @@ def diary_list(author: str | None = None, limit: int = 50,
         params.append(author)
     elif author == "unknown":
         where.append("(v.authored_by IS NULL OR v.authored_by NOT IN ('jiaming','qiaosheng'))")
-    if cursor_date is not None and cursor_id is None:
-        raise Forbidden("游标不完整：有 memory_date 无 memory_id", code="INVALID_ARGUMENT")
+    if cursor_id is None and (cursor_date is not None or cursor_created_at is not None):
+        raise Forbidden("日记游标缺少 memory_id", code="INVALID_ARGUMENT")
     if cursor_id is not None:
-        # 保持既有游标外形；以日记 ID 解析真实创建时间。
-        with db.formal() as conn:
-            anchor = conn.execute("SELECT created_at FROM memories WHERE memory_id=?",
-                                  (cursor_id,)).fetchone()
-        if anchor is None:
-            raise Forbidden("日记分页游标不存在", code="INVALID_ARGUMENT")
+        if cursor_created_at is None:
+            # Legacy cursors carried the event date instead of the sort key.
+            with db.formal() as conn:
+                anchor = conn.execute("SELECT created_at FROM memories WHERE memory_id=?",
+                                      (cursor_id,)).fetchone()
+            if anchor is None:
+                raise Forbidden("旧游标对应的日记已删除，请刷新目录", code="DIARY_CURSOR_STALE", http_status=409)
+            cursor_created_at = anchor["created_at"]
         where.append("(m.created_at < ? OR (m.created_at = ? AND m.memory_id < ?))")
-        params.extend([anchor["created_at"], anchor["created_at"], cursor_id])
+        params.extend([cursor_created_at, cursor_created_at, cursor_id])
     read_select = (
         ", EXISTS (SELECT 1 FROM diary_reads dr"
         " WHERE dr.memory_id=m.memory_id AND dr.reader_principal=?) AS is_read"
@@ -235,7 +238,8 @@ def diary_list(author: str | None = None, limit: int = 50,
     next_cursor = None
     if has_more and items:
         last = items[-1]
-        next_cursor = {"memory_date": last["memory_date"], "memory_id": last["memory_id"]}
+        next_cursor = {"memory_id": last["memory_id"], "created_at": last["created_at"],
+                       "memory_date": last["memory_date"]}
     return {"author": author, "items": items, "count": len(items),
             "has_more": has_more, "next_cursor": next_cursor, "pin_summary": pins}
 

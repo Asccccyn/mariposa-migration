@@ -271,7 +271,7 @@ def update_mood(principal_id: str, memory_id: str, mood: dict) -> dict:
     with db.formal() as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
-            m = conn.execute("SELECT creation_mode FROM memories"
+            m = conn.execute("SELECT creation_mode,current_version_no FROM memories"
                              " WHERE memory_id=?",
                              (memory_id,)).fetchone()
             if m is None:
@@ -283,6 +283,13 @@ def update_mood(principal_id: str, memory_id: str, mood: dict) -> dict:
                            display_name=principal_id,
                            kind="ai", entry_source="web", binding_id=""),
                 mood if isinstance(mood, dict) else {}, m["creation_mode"])
+            from . import diary
+            if diary.is_diary(conn, memory_id):
+                # A legacy client can edit the diary mood through the shared revision/CAS path.
+                update_text(principal_id, memory_id, m["current_version_no"], diary_only=True,
+                            diary_mood=diary.format_legacy_mood(mood_data["tags"], mood_data["text"]), conn=conn)
+                conn.execute("COMMIT")
+                return {"memory_id": memory_id, "mood": mood_data}
             now = memory._now()
             exists = conn.execute(
                 "SELECT 1 FROM memory_moods WHERE memory_id=?",

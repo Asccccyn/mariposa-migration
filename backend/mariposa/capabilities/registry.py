@@ -349,7 +349,7 @@ def _register() -> dict[str, Capability]:
         description="日记本按写入时间分页，可按作者、未读与 pin 筛选；日记不参加召回")
     add("memory.diary.get", _diary_get, _owners(), False,
         description="独立日记本单篇完整读取（含正文、轻量心情与我们的话，默认标记已读）")
-    add("memory.diary.calendar", _diary_calendar, _owners(), False,
+    add("memory.diary.calendar", _diary_calendar, {"jiaming"}, False,
         description="按上海时区写入日（written_date）读取日记月计数与日分页")
     add("memory.diary.create", _diary_create, _owners(), True,
         description="写今天的日记；作者和上海写入日自动确定，可附轻量自由心情与我们的话，写完对自己算已读")
@@ -432,6 +432,10 @@ def _register() -> dict[str, Capability]:
     return caps
 
 
+def _diary_host_only(name: str) -> bool:
+    return name.startswith("memory.diary.owner.") or name == "memory.diary.calendar"
+
+
 def _require_capability(principal: Principal, cap: Capability) -> None:
     identity.require_any(principal, cap.allowed_principals)
     # 受限服务凭据（迁移 30）：binding 级白名单在分发前强制——HTTP 与
@@ -441,7 +445,7 @@ def _require_capability(principal: Principal, cap: Capability) -> None:
         raise Forbidden(
             "binding 未获此能力授权（受限服务凭据）", code="FORBIDDEN",
             capability=cap.name)
-    if cap.name.startswith("memory.diary.owner."):
+    if _diary_host_only(cap.name):
         # 重放也必须经过宿主身份门，不能只在首次执行 handler 时校验。
         from ..memory.diary import host_actor
         host_actor(principal, cap.name)
@@ -1538,6 +1542,7 @@ def _diary_list_for(reader_principal: str, a: dict) -> dict:
         limit=_int_arg(a, "limit", 50, 1, 200),
         cursor_date=cursor_date,
         cursor_id=cursor_id,
+        cursor_created_at=cur.get("created_at") if isinstance(cur, dict) else None,
         pinned=a.get("pinned"),
         unread_only=a.get("unread_only"),
         reader_principal=reader_principal,
@@ -1558,12 +1563,11 @@ def _diary_get(principal: Principal, a: dict) -> dict:
 
 def _diary_calendar(principal: Principal, a: dict) -> dict:
     from ..memory import diary
-    reader = "qiaosheng" if principal.entry_source == "estomago_builtin" else principal.principal_id
     return diary.calendar(
         period=str(a.get("period", "")),
         after=a.get("after"),
         limit=_int_arg(a, "limit", 50, 1, 200),
-        reader_principal=reader,
+        reader_principal="qiaosheng",
     )
 
 
@@ -1900,11 +1904,13 @@ _v1_compat.register_v1_compat()
 
 
 def list_capabilities(principal: Principal) -> list[dict]:
+    from ..memory.diary import host_authorized
     return [
         {"name": c.name, "write": c.write, "status": c.status,
          "description": c.description}
         for c in REGISTRY.values()
         if principal.principal_id in c.allowed_principals
+        and (not _diary_host_only(c.name) or host_authorized(principal, c.name))
         and (principal.capabilities_allowlist is None
              or c.name in principal.capabilities_allowlist)
     ]

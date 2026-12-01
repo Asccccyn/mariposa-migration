@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from ..errors import Forbidden
 from ..memory import diary
-from .core import _memory_slim, _pack_memory_rows
+from .core import _memory_slim, _pack_memory_rows, _section_body
 
 
 def _item(conn, memory_id: str) -> dict:
@@ -16,10 +16,16 @@ def _item(conn, memory_id: str) -> dict:
     author = row["authored_by"]
     written_date = diary.written_date(row["created_at"])
     item.pop("late_entry", None)
+    for field in ("mood_tags", "mood_text", "mood_text_total_chars", "mood_text_next", "mood_text_truncated"):
+        item.pop(field, None)
+    mood = diary.read_mood(conn, memory_id)
+    item["mood"] = None
+    if mood:
+        _section_body(item, memory_id, "mood", mood)
     return {**item, "author": author if author in ("qiaosheng", "jiaming") else "unknown",
             "authored_by": author, "created_at": row["created_at"],
             "memory_date": written_date, "written_date": written_date,
-            "mood": diary.read_mood(conn, memory_id), "pinned": True}
+            "pinned": True}
 
 
 def section(conn, offset: int = 0) -> dict:

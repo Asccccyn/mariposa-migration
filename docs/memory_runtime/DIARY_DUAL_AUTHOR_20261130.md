@@ -1,6 +1,6 @@
 # 双作者日记与开窗 pin · 2026-11-30
 
-本页由 `CURRENT.md` 引用，记录宿主用户 2026-11-30 授权及审计整改裁定后的日记规则及跨仓落点（当前整改基线：Mari `d90acb3` / schema v48，配套 est `583542d1` / 库 v96）。
+本页记录双作者日记的现行架构。Mari 正式库使用 v49，est 聊天库使用 v96。两仓配套提交见各自 README 的日记验收记录。
 本批是源码与隔离验收交付；实际生产版本、正式库迁移和服务重启需按
 项目 AGENTS 的切生产授权流程另行执行，不能把本页当作已上线证明。
 
@@ -40,6 +40,8 @@
   - `diary_reads(memory_id, reader, read_at)`：双向对称已读表（按 `qiaosheng` / `jiaming` 各自记录）。
   - `diary_deletion_requests(request_id, memory_id, requester, approver, reason, status, created_at, decided_at, rejection_reason)`：删对方日记的审批状态正本。
 - `deletion/service.py` 的 `_SUB_TABLES` 同步覆盖 `diary_pins`、`diary_reads`、`diary_moods`，保证日记物理删除不留孤儿行。
+- 迁移 **49** 为原作者明确的历史日记补作者自读，保留已有阅读时间。仅对旧日记清理事件原文区间、绑定成员、绑定与话语的 `source_ref`。保留话语 ID、说话人、文字、原始聊天消息和普通记忆桶的绑定。est 的自动来源任务也会跳过日记；日后显式添加的来源随该篇合法删除一起清理。
+- 日记历史作者为 `unknown` 时，可阅读和编辑；两个人都无权自删或代原作者批准删除。普通记忆桶沿用 v2 权限，保留五域有效关联检查。
 - est 负责已登录用户的页面、模型工具、薄映射、独立日记心跳源和既有窗口快照消费；不保存第二份可编辑日记。
 - 对 pin 的操作不改变日记正文 updated_at；bootstrap 指纹直接覆盖 `diary_pins`、`diary_moods`、日记版本和话语状态。
 
@@ -47,9 +49,9 @@
 
 | Mari 能力 | 请求要点 |
 | --- | --- |
-| `memory.diary.list` | `author` / `pinned` / `unread_only` 可选，按写入时刻倒序分页；返回 `pin_summary` 与当前阅读者 `is_read` |
+| `memory.diary.list` | `author` / `pinned` / `unread_only` 可选，按写入时刻倒序分页；宿主 HTTP 返回 `pin_summary` 和当前阅读者的 `unread` |
 | `memory.diary.get` | `memory_id`、`mark_read`（可选，默认 `true`）；返回完整正文、自由心情、原作者、写入日、版本、话语、pin 与已读状态 |
-| `memory.diary.calendar` | `month` / `date`（上海自然日）聚合日记条目，含心跳写入；仅宿主 HTTP 可用，MCP 屏蔽 |
+| `memory.diary.calendar` | `period`（YYYY-MM 或 YYYY-MM-DD，上海时区）聚合日记条目，含心跳写入；仅宿主 HTTP 可用，MCP 屏蔽 |
 | `memory.diary.create` | `original_title` / `text`，`mood` / `our_words` 可选；无作者与日期字段；写完自动对作者标已读 |
 | `memory.diary.update` | `memory_id` / `expected_version`；标题、正文、`mood`、`our_words` 按需修改，缺席保留；修改对操作者标已读且不重置对方已读 |
 | `memory.diary.pin` | `memory_id` / `pinned`；`true` 选入、`false` 取消 |
@@ -73,6 +75,8 @@ MCP 的日记写工具（`create`/`update`/`pin`/`delete`/`delete.decide`/`delet
 模型只调用普通日记能力，身份保持 jiaming。服务绑定不能通过 MCP 调用 owner 能力或 `memory.diary.calendar`。
 导出能力合同 `contracts/capabilities.v1.json` 共 **132 项**能力（与 est 逐字节一致）；正式发布时沿用 `scripts/update_estomago_builtin_allowlist.py` 同步白名单，`issue_estomago_hold_token.py` 已从该脚本导入同一份白名单，不新增凭据正本。
 
+MCP 与 est 模型工具都分两步翻阅。默认列表只给未读目录的标识、标题、作者、上海写入日及分页游标。查char自己写的或已 pin 的日记默认给完整目录。MCP 可传 `unread_only=false` 查历史。详情返回版本、正文、可选心情及话语并记char已读。宿主可以用 `mark_read=false` 做交付前校验。新版列表游标携带 `created_at` 和 `memory_id`，翻页期间上一页末篇被删也能继续。
+
 ## 4. est 映射
 
 - `GET /api/v1/calendar/diary`：映射到 `memory.diary.owner.list`，支持 `author`、`pinned`、`unread_only` 与游标分页。
@@ -86,7 +90,7 @@ MCP 的日记写工具（`create`/`update`/`pin`/`delete`/`delete.decide`/`delet
   两端编辑器在结果未知时保留已提交内容和原键。确认请求被限流时，继续以原键确认。
   首次提交收到 413 时可缩短草稿再保存。确认期间，Mari 对该键的事务回滚证明
   （错误详情的 `diary_operation_status=not_committed`）允许重新编辑。
-  已完成但正本后来变化（含后续已物理删除）的回执返回 `OPERATION_REPLAY_STALE`；未删除时按 memory_id 读回现有日记对照，已删除时显式提示 `deleted: true`。
+  已完成但正本后来变化（含后续已物理删除）的回执返回 `OPERATION_REPLAY_STALE`；未删除时按 memory_id 读回现有日记对照，已删除时返回 `deleted: true`。两个编辑器允许复制和关闭该草稿。删除申请、审批与撤回重放返回申请的当前状态和正本是否仍在。
 - 模型工具是 `diary_read` / `diary_write` / `diary_pin` / `diary_delete`，放在现有按需工具目录（Group D）；
   同一轮可经 tool_catalog / tool_define 加载，沿用既有工具生命期。`diary_write`（含 `our_words[].text`）与 `diary_delete`（`reason`/`rejection_reason`）受 `PROSE_FIELDS` 字面汉字守卫保护，拦截 `\uXXXX` 转义防形近字。
 - 业务 schema 从 Mari 导出的 `contracts/capabilities.v1.json` 同步，est 不维护另一份日期或作者规则。
@@ -95,7 +99,7 @@ MCP 的日记写工具（`create`/`update`/`pin`/`delete`/`delete.decide`/`delet
 
 召回资格统一在候选池评分及 Top-K 前排除 diary；写入、更新及重建不为日记生成文本/向量索引。
 旧索引存在也不会使日记复活。旧召回回执及 detail_ref 在读取时复核，直接日记阅读保持可用。
-est 的普通 `memory` 心跳候选与已抽条目复核继续排除日记，不能借普通记忆抽卡自动取回日记；日记心跳由独立的 `diary` 心跳源（`mariposa:diary:<id>`，64 KB 上限，与 `memory` 心跳隔离）单独提供。
+est 的普通 `memory` 心跳候选与已抽条目复核继续排除日记，不能借普通记忆抽卡自动取回日记；心跳按实际提供方交付凭据标读，预算不足、渲染和发送前复核均保留未读。已交付而 Mari 暂不可用时，est 通过持久待办恢复标读。日记心跳由独立的 `diary` 心跳源（`mariposa:diary:<id>`，64 KB 上限，与 `memory` 心跳隔离）单独提供。
 
 所有 profile 的近三日 memory_days 首包、计数和续页排除 diary。
 只有 estomago profile 增加 `diaries` 段，读取 active 且已选入 diary_pins 的日记，每项携带完整标题、写入日、自由心情 `mood`、正文与 `our_words`：
@@ -113,7 +117,7 @@ est 的普通 `memory` 心跳候选与已抽条目复核继续排除日记，不
 }
 ```
 
-日记列表续页使用 section=diaries 和 diaries_offset；正文与话语复用 section=memory_item。
+日记列表续页使用 `section=diaries` 和 `diaries_offset`。正文、话语及超长的旧版心情共用 `section=memory_item`。新写入的心情上限为 200 个 Unicode 字符。
 首包和所有续页共用快照与 24 KiB 信封限制。单篇长日记按实际字节分页，不新增长度截断规则。
 话语续页按原话条目索引与条内 Unicode 码点偏移拼接，同一说话人的分组数不能代替条目数。
 est 在现有开窗期限内续取并最终复核快照；取得不全会显式标缺口，不把半篇冒充完整。
@@ -129,11 +133,11 @@ pin、自由心情、正文或话语变化会使旧快照失效；同一已冻�
 - 带键的日记写入在同一个正式库事务中完成查重、正文/pin/删除变更、审计与身份指针回执。
   事务中断时全部回滚。已提交的操作可按原键读回，版本、pin 变化或目标日记后续已物理删除时返回 `OPERATION_REPLAY_STALE`（删除态附 `deleted: true`）。
   旧版已有的 completed 回执继续生效，缺少结果证据的旧 running 记录保留待核实。
-- 不增加后台补写、异步重试队列或新的模型调用。失败沿用既有有界请求与错误反馈。
+- 正文写入沿用有界请求和原键确认。仅对已有提供方交付凭据的心跳日记，est 复用现有 outbox 与维护周期向 Mari 补记已读。
 
 ## 7. 验收入口
 
-Mari 专项：`test_diary_audit_enhancements.py`、`test_diary_authoring.py`、`test_diary_recall_exclusion.py`、`test_diary_bootstrap.py`、`test_schema_single_source.py`、`test_calendar_unified_20261127.py`；
+Mari 的迁移、删除和模型合同回归见 `tests/unit/test_diary_v49.py`。其他专项包括 `test_diary_audit_enhancements.py`、`test_diary_authoring.py`、`test_diary_recall_exclusion.py`、`test_diary_bootstrap.py`、`test_schema_single_source.py`、`test_calendar_unified_20261127.py`；
 回归包含原有 bootstrap、words recall、memory detail、日历作者、分类及删除链。
 est 使用真实日记前端 DOM 回归（`calendar-audit-remediation.test.ts`）、字面汉字守卫（`tool-literal-han.test.ts`）、心跳隔离（`heartbeat-diary-exclusion.test.ts`）、日历注册（`exec-v1-wp6-calendar.test.ts`）、工具目录与分页测试，以及
 `tests/integration/calendar-cross-repo.test.ts` 的独立 E/M/S HTTP 联调。

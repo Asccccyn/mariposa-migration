@@ -1658,6 +1658,7 @@ V2_INPUT_SCHEMAS["memory.diary.list"] = {
         "cursor": {"type": "object", "additionalProperties": False,
                    "properties": {
                        "memory_date": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                       "created_at": {"type": "string", "minLength": 1},
                        "memory_id": {"type": "string", "minLength": 1}}},
     },
 }

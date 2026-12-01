@@ -1344,6 +1344,29 @@ CREATE TABLE diary_deletion_requests(
 CREATE INDEX idx_diary_del_req_memory ON diary_deletion_requests(memory_id, status);
 CREATE INDEX idx_diary_del_req_approver ON diary_deletion_requests(approver_principal, status);
 """),
+    (49, """
+-- 已知作者曾写下本篇。保留双方已有的阅读时间，不推断另一方是否阅读。
+INSERT INTO diary_reads(memory_id, reader_principal, read_at)
+SELECT m.memory_id, v.authored_by, m.created_at
+FROM memory_categories c JOIN memories m ON m.memory_id=c.memory_id
+JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no
+WHERE c.category='diary' AND v.authored_by IN ('qiaosheng', 'jiaming')
+ON CONFLICT(memory_id, reader_principal) DO NOTHING;
+
+-- 历史日记解除原文绑定。删除成员后删除绑定，事件区间随其外键级联。
+DELETE FROM memory_source_binding_members WHERE binding_id IN (
+    SELECT b.binding_id FROM memory_source_bindings b JOIN memory_categories c
+    ON c.memory_id=b.memory_id WHERE c.category='diary'
+);
+DELETE FROM memory_source_bindings WHERE memory_id IN (
+    SELECT memory_id FROM memory_categories WHERE category='diary'
+);
+UPDATE memory_our_words SET source_ref=NULL,
+    source_binding_version=source_binding_version + CASE WHEN source_ref<>'' THEN 1 ELSE 0 END
+WHERE source_ref IS NOT NULL AND memory_id IN (
+    SELECT memory_id FROM memory_categories WHERE category='diary'
+);
+"""),
 ]
 
 

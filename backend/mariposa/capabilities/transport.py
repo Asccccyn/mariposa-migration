@@ -54,6 +54,8 @@ def _diary_replay(conn, capability: str, receipt: dict, reader_principal: str | 
             ).fetchone()
             if row is not None:
                 out["request"] = diary._decorate_delete_request(conn, row)
+                out["status"] = "pending_approval" if row["status"] == "pending" else row["status"]
+                out["deleted"] = not diary.is_diary(conn, row["memory_id"])
         return out
     try:
         current = diary.get_in_tx(conn, receipt["memory_id"], reader_principal=reader_principal)

@@ -180,7 +180,8 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
             # 与 plan_content 同构（码点分节、钉当前内容、无截断冒充）
             if section == "memory_item":
                 mid = _cur_str("memory_id")
-                if is_diary(conn, mid):
+                diary_item = is_diary(conn, mid)
+                if diary_item:
                     selected = conn.execute(
                         "SELECT m.visibility FROM memories m JOIN diary_pins p ON p.memory_id=m.memory_id"
                         " WHERE m.memory_id=?", (mid,)).fetchone()
@@ -188,7 +189,9 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                             or selected["visibility"] != "active"):
                         raise Forbidden("只有已 pin 日记可从 estomago 开窗续读", code="DIARY_NOT_PINNED")
                 fld = _cur_str("field")
-                if fld not in ("event_text", "our_words", "mood_text"):
+                if fld == "mood" and not diary_item:
+                    raise Forbidden("该字段仅用于已选日记", code="INVALID_ARGUMENT")
+                if fld not in ("event_text", "our_words", "mood_text", "mood"):
                     raise Forbidden(
                         f"memory_item.field 必须是 event_text/our_words/mood_text",
                         code="INVALID_ARGUMENT", field=fld)
@@ -202,8 +205,11 @@ def next_page(principal_id: str, entry_source: str, snapshot_id: str,
                     raise Forbidden("memory 不存在或无表示版本",
                                     code="INVALID_ARGUMENT",
                                     memory_id=mid)
-                if fld in ("event_text", "mood_text"):
-                    if fld == "mood_text":
+                if fld in ("event_text", "mood_text", "mood"):
+                    if fld == "mood":
+                        from ..memory import diary
+                        content = diary.read_mood(conn, mid) or ""
+                    elif fld == "mood_text":
                         mood = conn.execute("SELECT mood_text FROM memory_moods"
                                             " WHERE memory_id=?", (mid,)).fetchone()
                         content = (mood["mood_text"] if mood else "") or ""

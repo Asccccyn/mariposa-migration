@@ -404,6 +404,9 @@ def hold_in_tx(
                 "绕过 V2-REC-04 窗口裁定；事件本身不带心情可省略）",
                 code="MOOD_WINDOW_REQUIRED")
         mood_data = _validate_mood(principal, mood, mode)
+        if "diary" in cats:
+            from . import diary
+            diary.normalize_mood(diary.format_legacy_mood(mood_data["tags"], mood_data["text"]))
 
     memory_id = memory_id or _next_bucket_id(conn)
     now = now or _now()
