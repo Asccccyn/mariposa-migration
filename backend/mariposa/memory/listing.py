@@ -173,7 +173,7 @@ def diary_list(author: str | None = None, limit: int = 50,
             " WHERE dr.memory_id=m.memory_id AND dr.reader_principal=?)"
         )
         params.append(reader_principal)
-    if author in ("jiaming", "qiaosheng"):
+    if not references_only and author in ("jiaming", "qiaosheng"):
         where.append("v.authored_by=?")
         params.append(author)
     elif author == "unknown":
@@ -192,14 +192,24 @@ def diary_list(author: str | None = None, limit: int = 50,
         where.append("(m.created_at < ? OR (m.created_at = ? AND m.memory_id < ?))")
         params.extend([cursor_created_at, cursor_created_at, cursor_id])
     if references_only:
-        # Activity polling uses the same visibility, author and cursor filters as the diary.
-        # Never prefetch prose or change diary_reads while preparing a hint.
+        # Creation belongs to the original author; revisions belong to the person who
+        # actually made that edit. Both partners can revise an entry. Never project its text.
+        writer = author or ("qiaosheng" if reader_principal == "jiaming" else "jiaming")
+        if writer not in ("qiaosheng", "jiaming"):
+            return {"items": [], "has_more": False, "next_cursor": None}
         with db.formal() as conn:
             rows = conn.execute(
-                "SELECT m.memory_id, m.created_at, m.updated_at, m.current_version_no AS version, v.authored_by AS author "
-                "FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no "
-                "WHERE " + " AND ".join(where) + " ORDER BY m.created_at DESC, m.memory_id DESC LIMIT ?",
-                (*params, limit + 1)).fetchall()
+                "WITH edits AS (SELECT resource_id, occurred_at, resource_version,"
+                " ROW_NUMBER() OVER (PARTITION BY resource_id ORDER BY rowid DESC) AS n"
+                " FROM audit_events WHERE event_type='memory.updated' AND actor_principal=?)"
+                " SELECT m.memory_id, m.created_at, COALESCE(e.occurred_at,m.created_at) AS updated_at,"
+                " COALESCE(e.resource_version,1) AS version, ? AS author,"
+                " CASE WHEN e.resource_id IS NULL THEN 'create' ELSE 'update' END AS action"
+                " FROM memories m JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
+                " LEFT JOIN edits e ON e.resource_id=m.memory_id AND e.n=1"
+                " WHERE (v.authored_by=? OR e.resource_id IS NOT NULL) AND " + " AND ".join(where) +
+                " ORDER BY m.created_at DESC, m.memory_id DESC LIMIT ?",
+                (writer, writer, writer, *params, limit + 1)).fetchall()
         items = [dict(row) for row in rows[:limit]]
         cursor = ({key: items[-1][key] for key in ("memory_id", "created_at")}
                   if len(rows) > limit else None)

@@ -16,7 +16,7 @@ sources = ["backend/mariposa/capabilities/registry.py", "backend/mariposa/capabi
            "backend/mariposa/plans/service.py", "backend/mariposa/canonical.py",
            "backend/mariposa/recall/models.py", "backend/mariposa/retrieval/query_plan.py",
            "backend/mariposa/recall/round2.py", "backend/mariposa/config.py",
-           "backend/mariposa/memory/diary.py", "scripts/export_contracts.py"]
+           "backend/mariposa/memory/diary.py", "backend/mariposa/memory/listing.py", "scripts/export_contracts.py"]
 source_commit = subprocess.check_output(["git", "log", "-1", "--format=%H", "--", *sources], cwd=root, text=True).strip()
 out = {
     "contract_version": "1.1",

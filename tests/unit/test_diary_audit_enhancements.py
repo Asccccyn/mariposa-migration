@@ -94,7 +94,8 @@ def test_symmetric_read_unread_and_owner_read_isolation(actors):
 
     notice = call(actors["jiaming"], "memory.diary.list", {"author": "qiaosheng", "references_only": True})["items"][0]
     assert notice["memory_id"] == qs_diary["memory_id"]
-    assert set(notice) == {"memory_id", "version", "author", "created_at", "updated_at"}
+    assert set(notice) == {"memory_id", "version", "author", "created_at", "updated_at", "action"}
+    assert notice["action"] == "create"
     assert len(call(actors["jiaming"], "memory.diary.list", {"unread_only": True})["items"]) == 1
 
     # Reading with mark_read=False (heartbeat bind) does NOT clear unread
@@ -120,6 +121,15 @@ def test_symmetric_read_unread_and_owner_read_isolation(actors):
     # Qiaosheng reading Jiaming's diary via owner.get clears Qiaosheng's unread
     call(actors["host"], "memory.diary.owner.get", {"memory_id": jm_diary["memory_id"]})
     assert call(actors["host"], "memory.diary.owner.list", {"unread_only": True})["items"] == []
+
+    notice = call(actors["jiaming"], "memory.diary.list", {"author": "qiaosheng", "references_only": True})["items"][0]
+    assert notice["action"] == "update"
+    call(actors["jiaming"], "memory.diary.update", {"memory_id": qs_diary["memory_id"],
+         "expected_version": notice["version"], "text": "edited through the partner identity"}, "ref-edit")
+    changes = call(actors["host"], "memory.diary.owner.list", {"author": "jiaming", "references_only": True})
+    assert any(item["memory_id"] == qs_diary["memory_id"] and item["action"] == "update" for item in changes["items"])
+    # Refreshing Jiaming's feed must not alert him to his own edit.
+    assert call(actors["jiaming"], "memory.diary.list", {"author": "qiaosheng", "references_only": True})["items"][0] == notice
 
 
 def test_symmetric_delete_lifecycle_and_pin_cleanup(actors):
