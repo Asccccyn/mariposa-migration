@@ -733,24 +733,30 @@ def test_audit_p1_4_and_p1_5_ddl_validation_tz_and_date_end_migration(actors, mo
     assert len(u2["items"]) == 1 and u2["has_more"] is False
 
 
-def test_month_separates_jiaming_first_write_from_event_date(actors, monkeypatch):
+def test_calendar_scene_uses_event_date_and_keeps_origin_groups(actors, monkeypatch):
     owner, model = _web_principal(actors), _chat_principal(actors)
     payload = {"original_title": "补记", "text": "旧事", "categories": ["daily"],
-               "creation_mode": "retrospective", "memory_date": "2026-09-11"}
-    def hold(who, when, **changes):
-        monkeypatch.setattr(memory, "_now", lambda: when)
-        return registry.invoke(who, "memory.hold", {**payload, **changes}, None)["data"]
-
-    hold(model, "2026-10-31T15:59:59.999999+00:00")
-    first = hold(model, "2026-10-31T16:00:00+00:00")
-    hold(model, "2026-11-01T14:00:00+00:00")
-    hold(_hb_principal(actors), "2026-11-01T14:00:00+00:00")
-    hold(model, "2026-11-01T14:00:00+00:00", categories=["plan"], plan_due_at="2026-11-20")
-    memory_extras.update_text("qiaosheng", first["memory_id"], 1, text="之后编辑")
+               "creation_mode": "retrospective", "memory_date": "2026-04-11"}
+    monkeypatch.setattr(memory, "_now", lambda: "2026-11-01T13:00:00+00:00")
+    def hold(who, **changes):
+        args = {k: v for k, v in {**payload, **changes}.items() if v is not None}
+        return registry.invoke(who, "memory.hold", args, None)["data"]
     def month(period):
         return registry.invoke(owner, "memory.calendar", {"period": period}, None)["data"]
-    assert month("2026-09")["jiaming_writes"] == []
-    assert month("2026-10")["jiaming_writes"] == [{"date": "2026-10-31", "writes": 1}]
-    november = month("2026-11")
-    assert november["days"] == []
-    assert november["jiaming_writes"] == [{"date": "2026-11-01", "writes": 2}]
+
+    edited = hold(model)
+    historical = hold(actors["jiaming"])
+    hold(owner)
+    hold(_hb_principal(actors))
+    hold(_auto_principal(actors))
+    hold(model, categories=["plan"], plan_due_at="2026-11-20")
+    undated = hold(model)
+    memory_extras.update_text("jiaming", undated["memory_id"], 1, memory_date=None)
+    memory_extras.update_text("qiaosheng", edited["memory_id"], 1, text="之后编辑")
+    april = month("2026-04")
+    assert april["jiaming_events"] == [{"date": "2026-04-11", "confirmed": 1, "unverified": 1}]
+    assert april["days"][0]["total"] == 2 and april["days"][0]["unverified_total"] == 1
+    assert month("2026-11")["jiaming_events"] == []
+    memory_extras.update_text("jiaming", historical["memory_id"], 1, memory_date="2026-05-02")
+    assert month("2026-04")["jiaming_events"][0]["unverified"] == 0
+    assert month("2026-05")["jiaming_events"] == [{"date": "2026-05-02", "confirmed": 0, "unverified": 1}]
