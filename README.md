@@ -1,8 +1,10 @@
 # mariposa
 
-**四季日历生产基线 · 2026-12-01 04:30 PST**　`calendar-20261201-b25b974`（生产代码 `f7d3b0d`，开发对应 `f39a55e`）从原线上 v49 增加上海写入日统计。配套 estómago Host `calendar-20261201-81c7eb8d`。正式库保持 v49；前端 dist、召回资源和原事件日日历沿用上次生产基线。源站健康和首页均为 200，十一月、十二月的 `jiaming_writes` 与正式库逐日相符。切换回执及热备见 `~/Backups/calendar-cutover-20261201-0418`。
+**当前日历生产基线 · 2026-12-01 05:05 PST**　`event-calendar-20261201-42aeb5d`、配套 estómago `event-calendar-20261201-ac0696f4`。开发代码 `e5bcb94`。月接口 `memory.calendar.jiaming_events` 按正本 `memory_date` 投影char的有效普通记忆，每日分别返回 `confirmed` 和 `unverified`；心跳、自动唤醒、日记、计划及无事件日记录不进入主素材。回溯补记与历史导入适用相同规则，修正事件日期后随正本移动。线上核对 656 条，正式库仍为 v49。
 
-四季日历开发基线 `f39a55e` 在月度 `memory.calendar` 响应里提供 `jiaming_writes`。普通记忆沿用现有可见性和来源过滤，按已核实的首次写入时刻归入上海日期。补记旧事的主素材落在写入日，原事件日和日详情继续按原合同返回。
+**上一版日历生产基线 · 2026-12-01 04:30 PST**　`calendar-20261201-b25b974`（生产代码 `f7d3b0d`，开发对应 `f39a55e`）从原线上 v49 增加上海写入日统计。配套 estómago Host `calendar-20261201-81c7eb8d`。正式库保持 v49；前端 dist、召回资源和原事件日日历沿用上次生产基线。源站健康和首页均为 200，十一月、十二月的 `jiaming_writes` 与正式库逐日相符。切换回执及热备见 `~/Backups/calendar-cutover-20261201-0418`。
+
+旧版写入日开发基线 `f39a55e` 在月度 `memory.calendar` 响应里提供 `jiaming_writes`。普通记忆沿用现有可见性和来源过滤，按已核实的首次写入时刻归入上海日期。补记旧事的主素材落在写入日，原事件日和日详情继续按原合同返回。
 
 ## 双作者日记
 
