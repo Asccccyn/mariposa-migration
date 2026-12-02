@@ -23,8 +23,11 @@ def no_embedding_provider(monkeypatch):
     monkeypatch.setattr(config, "SEMANTIC_PROVIDER", "disabled")
 
 
+from uuid import uuid4
+
+
 def call(actor, capability, arguments, key=None):
-    return registry.invoke(actor, capability, arguments, key)["data"]
+    return registry.invoke(actor, capability, arguments, key or uuid4().hex)["data"]
 
 
 def create(actor, title="今天的日记", text="今天回忆过去", words=None, key=None):

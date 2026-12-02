@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 import calendar as pycal
+import re
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .. import audit, db
-from ..errors import AlreadyDecided, Forbidden, NotFound
+from ..errors import AlreadyDecided, DiaryDispatchPending, Forbidden, NotFound, VersionConflict
 from ..retrieval.eligibility import is_diary, remove_indexes
 
 PIN_LIMIT = 10
@@ -29,6 +30,47 @@ def _now() -> str:
 def require_diary(conn, memory_id: str) -> None:
     if not is_diary(conn, memory_id):
         raise NotFound("diary not found", memory_id=memory_id)
+
+
+def dispatch_permission(principal, arguments: dict) -> dict:
+    """Serialize mutation with permission to give this exact version to the model transport."""
+    if not host_authorized(principal, "memory.diary.get"):
+        raise Forbidden("只有获授权的聊天宿主可确认日记派发")
+    operation_id = arguments.get("operation_id")
+    memory_id = arguments.get("memory_id")
+    action = arguments.get("action")
+    version = arguments.get("version")
+    if (not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9_:-]{1,128}", operation_id)
+            or not isinstance(memory_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", memory_id)
+            or action not in ("acquire", "release") or (action == "acquire" and (type(version) is not int or version < 1))):
+        raise Forbidden("派发许可参数无效", code="INVALID_ARGUMENT")
+    with db.formal_write() as conn:
+        prior = conn.execute("SELECT binding_id,memory_id,version,phase FROM diary_dispatch_permissions WHERE operation_id=?",
+                             (operation_id,)).fetchone()
+        if prior and (prior["binding_id"] != principal.binding_id or prior["memory_id"] != memory_id):
+            raise Forbidden("派发许可不属于此调用方")
+        if action == "release":
+            # Retain the closed identity even when the release reached Mari before an earlier timed-out acquire.
+            conn.execute("INSERT INTO diary_dispatch_permissions VALUES(?,?,?,NULL,'released')"
+                         " ON CONFLICT(operation_id) DO UPDATE SET phase='released'",
+                         (operation_id, principal.binding_id, memory_id))
+            return {"operation_id": operation_id, "phase": "released"}
+        if prior and (prior["phase"] != "active" or prior["version"] != version):
+            raise VersionConflict("日记派发许可已终止", code="DIARY_DISPATCH_CLOSED")
+        require_diary(conn, memory_id)
+        current = conn.execute("SELECT current_version_no FROM memories WHERE memory_id=? AND visibility='active'", (memory_id,)).fetchone()
+        if not current or current["current_version_no"] != version:
+            raise VersionConflict("日记已经变化", code="DIARY_DISPATCH_STALE")
+        if not prior:
+            conn.execute("INSERT INTO diary_dispatch_permissions VALUES(?,?,?,?,'active')",
+                         (operation_id, principal.binding_id, memory_id, version))
+        return {"operation_id": operation_id, "phase": "active"}
+
+
+def require_no_active_dispatch(conn, memory_id: str) -> None:
+    if conn.execute("SELECT 1 FROM diary_dispatch_permissions WHERE memory_id=? AND phase='active' LIMIT 1",
+                    (memory_id,)).fetchone():
+        raise DiaryDispatchPending("日记的模型请求正在收口，请用原操作键重试。", memory_id=memory_id, retryable=True)
 
 
 def deny_delete(conn, memory_id: str) -> None:
@@ -151,9 +193,10 @@ def get(memory_id: str, *, reader_principal: str | None = None,
         mark_read_flag: bool = True) -> dict:
     if mark_read_flag and reader_principal in _READERS:
         with db.formal_write() as conn:
-            require_diary(conn, memory_id)
+            item = get_in_tx(conn, memory_id, reader_principal=reader_principal)
             mark_read(conn, memory_id, reader_principal)
-            return get_in_tx(conn, memory_id, reader_principal=reader_principal)
+            item["unread"] = False
+            return item
     with db.formal() as conn:
         conn.execute("BEGIN")
         try:
@@ -164,7 +207,23 @@ def get(memory_id: str, *, reader_principal: str | None = None,
 
 def get_in_tx(conn, memory_id: str, *, reader_principal: str | None = None) -> dict:
     from . import service as memory
-    require_diary(conn, memory_id)
+    try:
+        require_diary(conn, memory_id)
+    except NotFound:
+        if reader_principal in _READERS:
+            deletion = conn.execute(
+                "SELECT d.actor_principal,d.occurred_at,"
+                " COALESCE(json_extract(d.payload,'$.author'),c.actor_principal) AS author,"
+                " COALESCE(json_extract(d.payload,'$.created_at'),json_extract(c.payload,'$.created_at'),c.occurred_at) AS created_at"
+                " FROM audit_events d LEFT JOIN audit_events c ON c.resource_id=d.resource_id AND c.event_type='diary.created'"
+                " WHERE d.resource_id=? AND d.event_type='diary.deleted'"
+                " ORDER BY d.occurred_at DESC, d.rowid DESC LIMIT 1", (memory_id,),
+            ).fetchone()
+            if deletion and deletion["actor_principal"] in _READERS:
+                raise NotFound("diary deleted", code="DIARY_DELETED", http_status=410, memory_id=memory_id,
+                               deleted_by=deletion["actor_principal"], deleted_at=deletion["occurred_at"],
+                               created_at=deletion["created_at"], author=deletion["author"]) from None
+        raise
     item = decorate(conn, memory.get_representation(conn, memory_id), reader_principal=reader_principal)
     item["our_words"] = [dict(row) for row in conn.execute(
         "SELECT word_id, ordinal, speaker, text, created_by, created_at"
@@ -221,14 +280,19 @@ def create(principal, original_title: str, text: str, our_words=None, *,
 def update(principal, arguments: dict, *, host_principal=None, conn=None) -> dict:
     from . import extras
     mid = arguments["memory_id"]
-    return extras.update_text(
-        principal.principal_id, mid, arguments["expected_version"],
-        text=arguments.get("text"),
-        original_title=arguments.get("original_title", extras._UNSET),
-        diary_only=True,
-        diary_words=arguments.get("our_words", extras._UNSET),
-        diary_mood=arguments.get("mood", extras._UNSET),
-        audit_context=_actor_context(principal, host_principal), conn=conn)
+    with db.formal_write(conn) as conn:
+        result = extras.update_text(
+            principal.principal_id, mid, arguments["expected_version"],
+            text=arguments.get("text"),
+            original_title=arguments.get("original_title", extras._UNSET),
+            diary_only=True,
+            diary_words=arguments.get("our_words", extras._UNSET),
+            diary_mood=arguments.get("mood", extras._UNSET),
+            audit_context=_actor_context(principal, host_principal), conn=conn)
+        if arguments.get("notify_again") is True:
+            audit.record(conn, "diary.remind_again", principal.principal_id, resource_id=mid,
+                         resource_version=result["version"], entry_source=principal.entry_source)
+        return result
 
 
 def replace_words(conn, memory_id: str, words: list[dict], actor: str, now: str) -> None:
@@ -320,6 +384,11 @@ def _verified_author(conn, memory_id: str) -> str:
 def _physical_delete_diary(conn, memory_id: str, actor: str, *,
                            host_principal=None, path: str = "self_delete") -> None:
     """同事务物理删除日记正本及全部附属/派生记录。"""
+    require_no_active_dispatch(conn, memory_id)
+    origin = conn.execute(
+        "SELECT m.created_at,v.authored_by FROM memories m JOIN memory_versions v"
+        " ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no WHERE m.memory_id=?", (memory_id,),
+    ).fetchone()
     remove_indexes(conn, memory_id)
     conn.execute("DELETE FROM memory_source_binding_members WHERE binding_id IN"
                  " (SELECT binding_id FROM memory_source_bindings WHERE memory_id=?)", (memory_id,))
@@ -349,6 +418,8 @@ def _physical_delete_diary(conn, memory_id: str, actor: str, *,
     audit.record(conn, "diary.deleted", actor,
                  resource_id=memory_id, resource_version=0,
                  payload={"path": path,
+                          "author": origin["authored_by"] if origin else None,
+                          "created_at": origin["created_at"] if origin else None,
                           "host_principal": host_principal.principal_id if host_principal else None})
 
 

@@ -14,8 +14,11 @@ from tests.conftest import TOKENS
 from tests.unit.test_hold_domain_op import _hold_args, seeded
 
 
+from uuid import uuid4
+
+
 def call(actor, capability, args, key=None):
-    return registry.invoke(actor, capability, args, key)["data"]
+    return registry.invoke(actor, capability, args, key or uuid4().hex)["data"]
 
 
 def hold_bound(data, key):
@@ -121,7 +124,7 @@ def test_v49_detaches_only_diaries_and_backfills_only_known_authors(monkeypatch,
     fact = next(r for r in call(qs, "memory.diary.list", ref_args)["items"] if r["memory_id"] == diary)
     call(jm, "memory.diary.delete", {"memory_id": diary})
     after = [r for r in call(qs, "memory.diary.list", ref_args)["items"] if r["memory_id"] == diary]
-    assert after == [fact] and fact["created_at"] == original["created_at"]
+    assert after == [{**fact, "deleted_by": "jiaming"}] and fact["created_at"] == original["created_at"]
 
 
 

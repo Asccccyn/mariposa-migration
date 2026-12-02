@@ -235,21 +235,25 @@ def diary_list(author: str | None = None, limit: int = 50,
         if anchor is None:
             raise Forbidden("旧游标对应的日记已删除，请刷新目录", code="DIARY_CURSOR_STALE", http_status=409)
         cursor_created_at = anchor["created_at"]
-    page_where = "WHERE (created_at, memory_id) < (?, ?)" if cursor_id is not None else ""
+    page_where = "WHERE (created_at, event_key) < (?, ?)" if cursor_id is not None else ""
     page_params = [cursor_created_at, cursor_id] if cursor_id is not None else []
     if references_only:
         if author == "unknown":
             # Unattributed legacy buckets can be browsed; they cannot target a peer.
-            source_sql = ("SELECT m.memory_id,m.created_at,'unknown' AS author FROM memories m"
+            source_sql = ("SELECT m.memory_id,m.created_at,'unknown' AS author,"
+                          " 'create' AS action,m.memory_id AS event_key FROM memories m"
                           " JOIN memory_versions v ON v.memory_id=m.memory_id AND v.version_no=m.current_version_no"
                           " WHERE " + " AND ".join(where))
             source_params = params
         else:
             source_sql = ("SELECT a.resource_id AS memory_id,"
                           " COALESCE(json_extract(a.payload,'$.created_at'),a.occurred_at) AS created_at,"
-                          " a.actor_principal AS author FROM audit_events a"
+                          " a.actor_principal AS author,"
+                          " CASE a.event_type WHEN 'diary.created' THEN 'create' ELSE 'remind_again' END AS action,"
+                          " CASE a.event_type WHEN 'diary.created' THEN a.resource_id ELSE a.event_id END AS event_key"
+                          " FROM audit_events a"
                           " LEFT JOIN memories m ON m.memory_id=a.resource_id"
-                          " WHERE a.event_type='diary.created' AND a.actor_principal=?"
+                          " WHERE a.event_type IN ('diary.created','diary.remind_again') AND a.actor_principal=?"
                           " AND (m.visibility='active' OR m.memory_id IS NULL)")
             source_params = [author]
             if pinned is not None or unread_only is True:
@@ -262,12 +266,16 @@ def diary_list(author: str | None = None, limit: int = 50,
                 source_params.append(reader_principal)
         with db.formal() as conn:
             rows = conn.execute(
-                "WITH creations AS (" + source_sql + ") SELECT memory_id,created_at,author,'create' AS action"
-                " FROM creations " + page_where + " ORDER BY created_at DESC,memory_id DESC LIMIT ?",
+                "WITH creations AS (" + source_sql + ") SELECT memory_id,created_at,author,action,event_key"
+                ", (SELECT d.actor_principal FROM audit_events d WHERE d.resource_id=creations.memory_id"
+                " AND d.event_type='diary.deleted' ORDER BY d.occurred_at DESC,d.rowid DESC LIMIT 1) AS deleted_by"
+                " FROM creations " + page_where + " ORDER BY created_at DESC,event_key DESC LIMIT ?",
                 (*source_params, *page_params, limit + 1),
             ).fetchall()
-        items = [dict(row) for row in rows[:limit]]
-        cursor = ({key: items[-1][key] for key in ("memory_id", "created_at")}
+        items = [{"memory_id": row["memory_id"], "created_at": row["created_at"], "author": row["author"], "action": row["action"],
+                  **({"action_id": row["event_key"]} if row["action"] == "remind_again" else {}),
+                  **({"deleted_by": row["deleted_by"]} if row["deleted_by"] else {})} for row in rows[:limit]]
+        cursor = ({"memory_id": rows[limit - 1]["event_key"], "created_at": rows[limit - 1]["created_at"]}
                   if len(rows) > limit else None)
         return {"items": items, "has_more": cursor is not None, "next_cursor": cursor}
 
@@ -325,6 +333,33 @@ def diary_list(author: str | None = None, limit: int = 50,
                        "memory_date": last["memory_date"]}
     return {"author": author, "items": items, "count": len(items),
             "has_more": has_more, "next_cursor": next_cursor, "pin_summary": pins}
+
+
+def partner_memory_creations(arguments: dict) -> dict:
+    """A counterpart reminder only needs the creation and deletion facts."""
+    memory_id = arguments.get("memory_id")
+    cursor = arguments.get("cursor")
+    after_time = cursor.get("created_at") if isinstance(cursor, dict) else None
+    after_id = cursor.get("memory_id") if isinstance(cursor, dict) else None
+    with db.formal() as conn:
+        rows = conn.execute(
+            """SELECT a.resource_id AS memory_id,a.occurred_at AS created_at,
+                (SELECT d.actor_principal FROM audit_events d WHERE d.event_type='memory.deleted'
+                 AND d.resource_id=a.resource_id ORDER BY d.occurred_at DESC,d.rowid DESC LIMIT 1) AS deleted_by
+                FROM audit_events a
+                WHERE a.event_type='memory.created' AND a.actor_principal='jiaming'
+                  AND (? IS NULL OR a.resource_id=?)
+                  AND (? IS NULL OR (a.occurred_at,a.resource_id) < (?,?))
+                  AND NOT EXISTS(SELECT 1 FROM audit_events diary WHERE diary.event_type='diary.created' AND diary.resource_id=a.resource_id)
+                  AND NOT EXISTS(SELECT 1 FROM memory_categories c WHERE c.memory_id=a.resource_id AND c.category='diary')
+                  AND (EXISTS(SELECT 1 FROM memories m WHERE m.memory_id=a.resource_id AND m.visibility='active')
+                    OR EXISTS(SELECT 1 FROM audit_events d WHERE d.event_type='memory.deleted' AND d.resource_id=a.resource_id))
+                ORDER BY a.occurred_at DESC,a.resource_id DESC LIMIT 201""",
+            (memory_id,memory_id,after_time,after_time,after_id),
+        ).fetchall()
+    page = [dict(row) for row in rows[:200]]
+    return {"items": page, "next_cursor": ({key: page[-1][key] for key in ("memory_id", "created_at")}
+                                           if len(rows) > 200 else None)}
 
 
 def diary_get(memory_id: str, *, reader_principal: str | None = None,

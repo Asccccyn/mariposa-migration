@@ -35,8 +35,11 @@ def actors():
     }
 
 
+from uuid import uuid4
+
+
 def call(actor, cap, args, key=None):
-    return registry.invoke(actor, cap, args, key)["data"]
+    return registry.invoke(actor, cap, args, key or uuid4().hex)["data"]
 
 
 def test_free_mood_create_update_clear_and_pinned_bootstrap(actors):

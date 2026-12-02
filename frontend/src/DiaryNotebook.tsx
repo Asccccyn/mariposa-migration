@@ -31,6 +31,7 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
   const [title, setTitle] = useState(initial.title)
   const [text, setText] = useState(initial.text)
   const [mood, setMood] = useState(initial.mood)
+  const [notifyAgain, setNotifyAgain] = useState(false)
   const originalWords = record ? storedDiaryWords(record.our_words) : []
   const [words, setWords] = useState<DiaryWord[]>(() => attempt?.draft?.words ?? originalWords ?? [])
   const [version, setVersion] = useState(diary?.version)
@@ -68,7 +69,7 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
       setRecovery(null); setSavedId(null)
       setError('已读取现有日记。你的草稿仍保留，请对照下方内容后再保存；后续修改会写入这一篇日记。')
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'NOT_FOUND') savedDiaryDeleted()
+      if (e instanceof ApiError && e.code === 'DIARY_DELETED') savedDiaryDeleted()
       else setError(errorMessage(e))
     } finally { inflight.current = false; setBusy(false) }
   }
@@ -79,7 +80,8 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
       if (!title.trim() || !text.trim()) { setError('请填写标题和正文。'); return }
       if (wordPatch.our_words?.some(word => !word.text.trim())) { setError('请填写每句话，或移除空白行。'); return }
     }
-    const changes = { ...diaryFieldPatch(record, { title, text, mood }), ...wordPatch }
+    const changes = { ...diaryFieldPatch(record, { title, text, mood }), ...wordPatch,
+      ...(record && notifyAgain ? { notify_again: true } : {}) }
     if (record && !attempt && !Object.keys(changes).length) { onSaved(record); return }
     inflight.current = true; setBusy(true); setError('')
     try {
@@ -132,6 +134,11 @@ function DiaryEditor({ diary, onSaved, onCancel }: {
       </div>)}
       <button type="button" disabled={locked} className={button} onClick={() => setWords(previous => [...previous, { speaker: 'qiaosheng', text: '' }])}>添加一句话</button>
     </fieldset>
+    {record && <label className="flex items-center gap-2 text-sm text-[#1f3a68]">
+      <input type="checkbox" checked={attempt ? attempt.args?.notify_again === true : notifyAgain}
+        disabled={locked} onChange={e => setNotifyAgain(e.target.checked)}/>
+      保存后再提醒对方
+    </label>}
     {!originalWords && <p role="status" className="text-sm">“我们的话”尚未完整载入。
       {!conflict && !recovery && <button type="button" className={button} disabled={locked} onClick={() => void loadLatest()}>重新读取我们的话</button>}
     </p>}
@@ -235,7 +242,7 @@ export function DiaryDetail({ memoryId, onChanged, onClose, onRead }: {
     } catch (e) {
       if (seq !== sequence.current) return
       setError(errorMessage(e))
-      if (e instanceof ApiError && e.code === 'NOT_FOUND') setGone(true)
+      if (e instanceof ApiError && e.code === 'DIARY_DELETED') setGone(true)
     }
     finally { if (seq === sequence.current) setBusy(false) }
   }

@@ -1704,6 +1704,7 @@ V2_INPUT_SCHEMAS["memory.diary.update"] = {
     "properties": {
         "memory_id": {"type": "string", "minLength": 1},
         "expected_version": {"type": "integer", "minimum": 1},
+        "notify_again": {"type": "boolean", "description": "明确选择保存后再提醒对方，默认不提醒。"},
         "original_title": {"type": "string", "minLength": 1, "maxLength": 30},
         "text": {"type": "string", "minLength": 1},
         "mood": _DIARY_MOOD,

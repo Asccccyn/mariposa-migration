@@ -501,6 +501,15 @@ async def invoke(name: str, request: Request):
     try:
         if diary_receipt:
             result = await run_in_threadpool(registry.diary_operation_receipt, principal, name, idem)
+        elif name == "memory.diary.get" and request.query_params.get("diary_dispatch") == "1":
+            from .memory.diary import dispatch_permission
+            result = {"ok": True, "data": await run_in_threadpool(dispatch_permission, principal, _args)}
+        elif name == "memory.list" and request.query_params.get("partner_created") == "1":
+            from .memory.diary import host_authorized
+            from .memory.listing import partner_memory_creations
+            if not host_authorized(principal, name):
+                raise Forbidden("只有获授权的宿主可读取记忆创建提醒")
+            result = {"ok": True, "data": await run_in_threadpool(partner_memory_creations, _args)}
         else:
             result = await run_in_threadpool(registry.invoke, principal, name, _args, idem)
     except MariposaError as e:

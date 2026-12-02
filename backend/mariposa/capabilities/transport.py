@@ -13,7 +13,7 @@ import json
 import time as _time
 
 from .. import db
-from ..errors import (Busy, Forbidden, IdempotencyConflict,
+from ..errors import (Busy, DiaryDispatchPending, Forbidden, IdempotencyConflict,
                       MariposaError, NotFound, OutcomeUnknown,
                       StaleOperation)
 
@@ -158,6 +158,9 @@ def _atomic_diary_write(principal, cap, arguments, key, payload_hash):
         conn.execute("SAVEPOINT diary_mutation")
         try:
             result = cap.handler(principal, arguments, conn=conn)
+        except DiaryDispatchPending:
+            # A dispatch still owns the source. This key may be retried after the handoff settles.
+            raise
         except MariposaError as error:
             # Roll back domain work, then close this key atomically. A request
             # queued behind this rejection can no longer commit the same key.

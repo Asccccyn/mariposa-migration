@@ -468,6 +468,11 @@ def invoke(principal: Principal, capability: str, arguments: dict,
     if cap is None:
         raise NotFound("unknown capability", capability=capability)
     _require_capability(principal, cap)
+    from .transport import DIARY_WRITES
+    if capability in DIARY_WRITES and (
+        not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 256
+    ):
+        raise Forbidden("日记写操作需要有效的 idempotency_key", code="IDEMPOTENCY_KEY_REQUIRED", http_status=400)
     # compact_v1 出站 profile（JSON 瘦身 2026-10-04 五）：传输层参数，
     # 业务执行前剥离——不进 schema 校验/payload 哈希/request_ref 载荷，
     # 同 operation 切换 profile 不重做业务；支持性先验后验（fail fast）

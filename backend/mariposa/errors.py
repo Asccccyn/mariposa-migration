@@ -65,6 +65,11 @@ class Busy(MariposaError):
         super().__init__("idempotent execution still in progress; retry")
 
 
+class DiaryDispatchPending(MariposaError):
+    code = "DIARY_DISPATCH_PENDING"
+    http_status = 409
+
+
 class SnapshotStale(MariposaError):
     code = "SNAPSHOT_STALE"
     http_status = 409

@@ -1405,6 +1405,20 @@ WHERE v.authored_by IN ('jiaming','qiaosheng') AND NOT EXISTS (
     (52, """
 CREATE INDEX idx_diary_request_page ON diary_deletion_requests(created_at DESC, request_id DESC);
 """),
+    (53, """
+CREATE TABLE diary_dispatch_permissions(
+  operation_id TEXT PRIMARY KEY,
+  binding_id TEXT NOT NULL,
+  memory_id TEXT NOT NULL,
+  version INTEGER,
+  phase TEXT NOT NULL CHECK(phase IN ('active','released'))
+);
+CREATE INDEX idx_diary_dispatch_active ON diary_dispatch_permissions(memory_id) WHERE phase='active';
+CREATE INDEX idx_audit_memory_creation_feed ON audit_events(actor_principal,occurred_at,resource_id)
+  WHERE event_type='memory.created';
+CREATE INDEX idx_audit_activity_deletions ON audit_events(event_type,resource_id,occurred_at)
+  WHERE event_type IN ('memory.deleted','diary.deleted');
+"""),
 ]
 
 
