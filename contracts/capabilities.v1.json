@@ -1,12 +1,12 @@
 {
   "contract_version": "1.1",
   "generated_from": "backend/mariposa/capabilities/registry.py",
-  "source_commit": "a114b9851b414f0d93c59442af12441b7c4001df",
+  "source_commit": "b0c85a2f73972af9e41012add658f460905fd795",
   "source_files": {
-    "backend/mariposa/capabilities/registry.py": "fc137667c60bb3f5ce01e0ca9293cee16b557ecd6ce9b5dd973973755251a4f4",
-    "backend/mariposa/capabilities/input_schemas.py": "f11f3112e80c14b7e42849f19f0ba34bd745e8f074f0a62bc1985b7c928e7ccb",
-    "backend/mariposa/capabilities/transport.py": "9ef5e9af9e8fc85e9ee158f42badd488bafcba3205cb1d8ea03b21b730948fa2",
-    "backend/mariposa/memory/extras.py": "0d48af501c6ddd72890f9c4d46ede1dc69a7fc3cb5e6e502e89132f86d6cbe1f",
+    "backend/mariposa/capabilities/registry.py": "0a4a9ca8a4763455b74bda7cba3908f2266672f884b496173ea614a7b2aa094d",
+    "backend/mariposa/capabilities/input_schemas.py": "2107c7521fd55f0c32d2188c9b5b9f787b4d9fb73b072326b640f170643559de",
+    "backend/mariposa/capabilities/transport.py": "766581cdb70b36d0f81863241936278babb6a5083a12b8838722c1218a20437e",
+    "backend/mariposa/memory/extras.py": "b7fff8d8eed06353d08d866f855c8694a2f10d00f2f238c9e6ec3659b3773bb0",
     "backend/mariposa/memory/categories.py": "58350606625d9bbe2462c79db6d73cd05a6cd436eb17808791dfe1cb79d779af",
     "backend/mariposa/memory/service.py": "3d629795251ef062e4a94204b3ea5c02e1a6e7f500cbc19e3554a073b3087b12",
     "backend/mariposa/memory/relations.py": "437a58ae6603f572e2519db6db6c828aa42eda7746bb6a7cfe5e39aebdfdd527",
@@ -16,8 +16,8 @@
     "backend/mariposa/retrieval/query_plan.py": "aeeb426055278665f23dcf74a02f38f8ba7f3d86ec1038c9045d8e7fd8d0d8e8",
     "backend/mariposa/recall/round2.py": "01f1f89ce4d2474573facec4bbec97d83888e427d5d9399e0da05086d0a7d85b",
     "backend/mariposa/config.py": "b79e208555ed24d5a1cb7667f73b710b1baffb92cffe9308b33d0bedeac94d02",
-    "backend/mariposa/memory/diary.py": "c87b78753371062127cbd59234f30f48a203dc393433fda713e6b22a1d19719b",
-    "backend/mariposa/memory/listing.py": "b69d5a9f9720f91fae819b51a251b8a88b78dd6a72c9b6b82f6cc4dc7f2e6ba9",
+    "backend/mariposa/memory/diary.py": "d8b5a0f6793ec5b750a844d8eda495cf7960e7677df28bed5fc91e8297320f05",
+    "backend/mariposa/memory/listing.py": "befea6f808fed60ef495a2402b993e620d3b359533538c6e7a2d4904d89e1944",
     "scripts/export_contracts.py": "9a85cf4a5e67ce03d2d321d5442d2141b9b3bd8b5715a2f1ac173069d7cd71cb",
     "contracts/diary-receipts.json": "b9fc07ffc8d13733d18f9f989b62f1c7771b370b114131e12fb4a1b6ace91b70",
     "contracts/diary-receipts.mjs": "64bedeb8c7a9fd08f76822ff04b66c2b88f361c004b120566357554a06a4063d",
@@ -2499,6 +2499,10 @@
             "type": "integer",
             "minimum": 1
           },
+          "notify_again": {
+            "type": "boolean",
+            "description": "明确选择保存后再提醒对方，默认不提醒。"
+          },
           "original_title": {
             "type": "string",
             "minLength": 1,
@@ -2611,6 +2615,10 @@
           "expected_version": {
             "type": "integer",
             "minimum": 1
+          },
+          "notify_again": {
+            "type": "boolean",
+            "description": "明确选择保存后再提醒对方，默认不提醒。"
           },
           "original_title": {
             "type": "string",
