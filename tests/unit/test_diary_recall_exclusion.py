@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from mariposa import config, db
+from mariposa import config, db, schema
 from mariposa.capabilities import registry
 from mariposa.errors import Forbidden, NotFound
 from mariposa.identity import service as identity
@@ -69,6 +69,22 @@ def test_projection_rebuild_keeps_diary_and_quotes_out_of_indexes(corpus):
         assert not conn.execute("SELECT 1 FROM retrieval_documents WHERE memory_id=?", (journal,)).fetchone()
         assert conn.execute("SELECT count(*) FROM memory_our_words WHERE memory_id=?", (journal,)).fetchone()[0] == 1
 
+
+def test_upgrade_removes_legacy_diary_projections_only(corpus):
+    _, data = corpus
+    journal, normal = data["diary"]["memory_id"], data["sweet"]["memory_id"]
+    with db.formal_write() as conn:
+        row = dict(conn.execute("SELECT * FROM retrieval_documents WHERE memory_id=?", (normal,)).fetchone())
+        row["memory_id"] = journal
+        columns = ",".join(row)
+        fields = ",".join("?" for _ in row)
+        conn.execute(f"INSERT INTO retrieval_documents({columns}) VALUES({fields})", tuple(row.values()))
+        conn.execute("DELETE FROM schema_migrations WHERE version=54")
+    schema.migrate()
+    schema.migrate()
+    with db.formal() as conn:
+        assert [r[0] for r in conn.execute("SELECT memory_id FROM retrieval_documents")] == [normal]
+        assert conn.execute("SELECT count(*) FROM memory_our_words WHERE memory_id=?", (journal,)).fetchone()[0] == 1
 
 def test_legacy_diary_vectors_are_excluded_before_scoring_and_warmup(corpus, monkeypatch):
     import numpy as np

@@ -1419,6 +1419,7 @@ CREATE INDEX idx_audit_memory_creation_feed ON audit_events(actor_principal,occu
 CREATE INDEX idx_audit_activity_deletions ON audit_events(event_type,resource_id,occurred_at)
   WHERE event_type IN ('memory.deleted','diary.deleted');
 """),
+    (54, "-- Retire legacy diary recall projections after the read paths exclude them.\n"),
 ]
 
 
@@ -2051,6 +2052,10 @@ def _apply(conn, migrations: list[tuple[int, str]]) -> None:
                 _plans_svc.normalize_legacy_date_end_in_tx(conn)
             if version == 50 and migrations is FORMAL_MIGRATIONS:
                 _normalize_legacy_diary_dates(conn)
+            if version == 54 and migrations is FORMAL_MIGRATIONS:
+                from .retrieval.eligibility import remove_indexes
+                for row in conn.execute("SELECT memory_id FROM memory_categories WHERE category='diary'").fetchall():
+                    remove_indexes(conn, row["memory_id"])
             conn.execute(
                 "INSERT INTO schema_migrations(version, applied_at) VALUES(?, datetime('now'))",
                 (version,),
