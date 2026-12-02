@@ -61,8 +61,7 @@ def update_text(principal_id: str, memory_id: str, expected_version: int,
             raise VersionConflict("memory version moved",
                                   expected=expected_version,
                                   current=m["current_version_no"])
-        if diary_only:
-            diary.require_no_active_dispatch(conn, memory_id)
+        diary.require_no_active_dispatch(conn, memory_id, diary_source=diary_only)
         v = conn.execute(
             "SELECT * FROM memory_versions WHERE memory_id=? AND version_no=?",
             (memory_id, expected_version)).fetchone()

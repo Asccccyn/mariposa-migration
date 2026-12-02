@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from .. import audit, db
-from ..errors import AlreadyDecided, DiaryDispatchPending, Forbidden, NotFound, VersionConflict
+from ..errors import AlreadyDecided, DiaryDispatchPending, Forbidden, MemoryDispatchPending, NotFound, VersionConflict
 from ..retrieval.eligibility import is_diary, remove_indexes
 
 PIN_LIMIT = 10
@@ -32,10 +32,12 @@ def require_diary(conn, memory_id: str) -> None:
         raise NotFound("diary not found", memory_id=memory_id)
 
 
-def dispatch_permission(principal, arguments: dict) -> dict:
+def dispatch_permission(principal, arguments: dict, capability: str) -> dict:
     """Serialize mutation with permission to give this exact version to the model transport."""
-    if not host_authorized(principal, "memory.diary.get"):
-        raise Forbidden("只有获授权的聊天宿主可确认日记派发")
+    if not host_authorized(principal, capability):
+        raise Forbidden("只有获授权的聊天宿主可确认记忆派发")
+    diary_source = capability == "memory.diary.get"
+    code_prefix = "DIARY" if diary_source else "MEMORY"
     operation_id = arguments.get("operation_id")
     memory_id = arguments.get("memory_id")
     action = arguments.get("action")
@@ -56,21 +58,24 @@ def dispatch_permission(principal, arguments: dict) -> dict:
                          (operation_id, principal.binding_id, memory_id))
             return {"operation_id": operation_id, "phase": "released"}
         if prior and (prior["phase"] != "active" or prior["version"] != version):
-            raise VersionConflict("日记派发许可已终止", code="DIARY_DISPATCH_CLOSED")
-        require_diary(conn, memory_id)
+            raise VersionConflict("派发许可已终止", code=f"{code_prefix}_DISPATCH_CLOSED")
+        if diary_source:
+            require_diary(conn, memory_id)
         current = conn.execute("SELECT current_version_no FROM memories WHERE memory_id=? AND visibility='active'", (memory_id,)).fetchone()
-        if not current or current["current_version_no"] != version:
-            raise VersionConflict("日记已经变化", code="DIARY_DISPATCH_STALE")
+        if not current or current["current_version_no"] != version or is_diary(conn, memory_id) != diary_source:
+            raise VersionConflict("来源已经变化", code=f"{code_prefix}_DISPATCH_STALE")
         if not prior:
             conn.execute("INSERT INTO diary_dispatch_permissions VALUES(?,?,?,?,'active')",
                          (operation_id, principal.binding_id, memory_id, version))
         return {"operation_id": operation_id, "phase": "active"}
 
 
-def require_no_active_dispatch(conn, memory_id: str) -> None:
+def require_no_active_dispatch(conn, memory_id: str, *, diary_source: bool = True) -> None:
     if conn.execute("SELECT 1 FROM diary_dispatch_permissions WHERE memory_id=? AND phase='active' LIMIT 1",
                     (memory_id,)).fetchone():
-        raise DiaryDispatchPending("日记的模型请求正在收口，请用原操作键重试。", memory_id=memory_id, retryable=True)
+        error = DiaryDispatchPending if diary_source else MemoryDispatchPending
+        label = "日记" if diary_source else "记忆"
+        raise error(f"{label}的模型请求正在收口，请用原操作键重试。", memory_id=memory_id, retryable=True)
 
 
 def deny_delete(conn, memory_id: str) -> None:

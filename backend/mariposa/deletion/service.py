@@ -106,6 +106,8 @@ def _execute_delete(conn, memory_id: str, actor: str) -> None:
     Plan、I 修订正文、Source 母本与消息。
     """
     _gate_or_raise(conn, memory_id)
+    from ..memory.diary import require_no_active_dispatch
+    require_no_active_dispatch(conn, memory_id, diary_source=False)
     projection.remove(conn, memory_id)
     # F09：向量派生表由检索侧惰性建表——未启用过 dense 的库上删除
     # 也要能跑，先幂等确保 schema 存在再清理

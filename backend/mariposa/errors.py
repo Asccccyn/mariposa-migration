@@ -70,6 +70,10 @@ class DiaryDispatchPending(MariposaError):
     http_status = 409
 
 
+class MemoryDispatchPending(DiaryDispatchPending):
+    code = "MEMORY_DISPATCH_PENDING"
+
+
 class SnapshotStale(MariposaError):
     code = "SNAPSHOT_STALE"
     http_status = 409
