@@ -324,6 +324,31 @@ class TestEmptyGrantsFailClosed:
             "必须结构化标注空许可原因"
         assert r2.get("coverage", {}).get("judge") == "unavailable"
 
+    def test_judged_next_page_obeys_current_grants_without_new_judge(self, actors, monkeypatch):
+        for i in range(3):
+            hold(actors, "南瓜灯候选" + "完整摘要" * 200 + str(i))
+        set_policy(True, provider="test_deterministic")
+        monkeypatch.setattr(paging, "PAGE_ENVELOPE_MAX_BYTES", 2000)
+        first = start(actors, ["南瓜灯"], "op-judged-page")
+        assert first["judge_mode"] == "on" and first["pagination"]["has_more"]
+        before = {r["resource_ref"] for r in recall_store.list_receipts(first["recall_session_id"])}
+
+        class EmptyGrantsJudge(RecordingJudge):
+            name = "test_deterministic"
+            def outbound_grants(self):
+                return frozenset()
+        empty = EmptyGrantsJudge()
+        judge_factory.register_for_tests("test_deterministic", empty)
+        page = paging.serve_page(actors["jiaming"], {
+            "result_set_id": first["pagination"]["result_set_id"],
+            "session_id": first["recall_session_id"],
+            "cursor": first["pagination"]["next_cursor"]})
+        assert page["candidates"] == []
+        assert page["invalidated"] and not page["pagination"]["has_more"]
+        assert all(row["reason"] == "allowed_data_empty" for row in page["invalidated"])
+        assert empty.calls == []
+        assert {r["resource_ref"] for r in recall_store.list_receipts(first["recall_session_id"])} == before
+
 
 # ------------------------------------------------------- CX-01 多载体
 

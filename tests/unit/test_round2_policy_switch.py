@@ -155,7 +155,9 @@ class TestR01OffModeRound2:
         sid = r1["recall_session_id"]
         with pytest.raises(Forbidden) as ei:
             _round2(actors, sid, reason="JUST_CURIOUS")
-        assert ei.value.code == "ROUND2_GATE_DENIED"
+        # The canonical tool contract rejects an unknown enum before the
+        # inner evidence gate. A valid-but-unsupported reason still hits that gate.
+        assert ei.value.code == "SCHEMA_VIOLATION"
         with pytest.raises(Forbidden):
             _round2(actors, sid, reason="NO_DELIVERABLE_CANDIDATE",
                     op="op-r2b2")  # 全集非空，该理由无事实支持
