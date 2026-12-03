@@ -25,7 +25,7 @@ from .models import validate_query_plan
 from ..memory import service as _mem_svc
 _F = Forbidden  # 原 service 内别名，随块迁移
 _canonical_hash = _mem_svc.canonical_hash
-from .shared import (_enforce_output_budget, _finalize_cards,
+from .shared import (_prepare_judged_summaries, _finalize_cards,
                       _now_iso, _op_id, _query_fp,
                       _require_enabled, _revalidate_session_in_tx,
                       _with_round_preview, require_owned_session)
@@ -599,7 +599,7 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
             "instruction_authority": "none",
             "content_role": "retrieved_memory",
             "coverage": coverage,
-            "candidates": shorten_page(cards, covered_ranges),
+            "candidates": cards,
             "missing": sel["missing"],
             "conflicts": sel["conflicts"],
             "degraded_reasons": sorted(set(degraded)),
@@ -617,7 +617,9 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
             "judged_count": 0,
             "retrieval_coverage": dict(coverage),
         }
-        packet = _enforce_output_budget(packet)
+        packet = _prepare_judged_summaries(packet)
+        from .paging import page_judged_result
+        packet, frozen_cards = page_judged_result(packet, covered_ranges)
     op_key = op_ctx["operation_key"] if op_ctx else None
     # §3.2：结果交付前复核当前政策纪元（WP-01 A03：mode+revision）——
     # 计算期间被人类切换（含同 mode 换 provider/allowed_data）则拒绝
@@ -682,7 +684,7 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
                     expect_token=cont_token):
                 raise _F("continuation 已被并发翻页消费",
                          code="CONTINUATION_INVALID")
-            # 关闭模式（§4.4/R05）：本批结果集冻结落库+首页续页游标
+            # 本批结果集冻结落库+首页续页游标
             # ——先于 operation 行（保存结果包含最终 result_set_id 与
             # next_cursor，同 op 重放回同一首页）
             if frozen_cards is not None:
@@ -693,8 +695,6 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
                                   "policy": policy},
                      "coverage": {**coverage, "_raw_continuation": packet.get("continuation")}},
                     session, plan)
-            if packet.get("judge_mode") != "off":
-                packet = _enforce_output_budget(packet)
             if op_ctx:
                 store.record_operation_row(
                     conn, op_ctx["principal_id"], op_ctx["operation_key"],
@@ -741,11 +741,5 @@ def _round2_body(principal, a: dict, op_ctx: dict | None = None,
         except Exception:
             conn.execute("ROLLBACK")
             raise
-    # P3（2026-10-05 审计）：continuation 在预算执行后注入——补一次
-    # 终检，S16 的 24KB 上限对最终出站包（含游标）同样成立。
-    # 关闭模式例外（§4.3/§4.4）：分页装配器自管字节预算，不经旧
-    # 裁剪器（不得 pop 本批候选）
-    if packet.get("judge_mode") == "off":
-        return packet
     return packet
 

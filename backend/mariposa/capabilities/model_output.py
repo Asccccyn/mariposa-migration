@@ -228,7 +228,7 @@ def project(capability, v, arguments):
 def source_message(v):
     # Native message/conversation IDs address source.message.get/source.range.open.
     out = pick(v, ('message_id', 'conversation_id', 'provider', 'speaker', 'occurred_date', 'text',
-                   'partial_item', 'item_index', 'text_range', 'attachments', 'thinking_text', 'thinking_summaries', 'memories_referencing', 'char_offset_start', 'char_offset_end'))
+                   'text_range', 'attachments', 'thinking_text', 'thinking_summaries', 'memories_referencing', 'char_offset_start', 'char_offset_end'))
     if v.get('created_at'):
         out['occurred_at'] = v['created_at']; out.pop('occurred_date', None)
     if not v.get('speaker'):

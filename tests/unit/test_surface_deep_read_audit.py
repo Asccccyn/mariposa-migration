@@ -24,7 +24,7 @@ def pages(actor, section):
     pytest.fail("layered read did not terminate")
 
 
-def test_source_layer_preserves_all_pinned_messages_and_long_fragments(seeded, monkeypatch):
+def test_source_layer_preserves_all_pinned_messages_as_whole_entries(seeded, monkeypatch):
     actor = seeded["actors"]["jiaming"]
     args = event_args(seeded)
     long = "全文🙂\n保留消息边界。" * 200
@@ -37,14 +37,8 @@ def test_source_layer_preserves_all_pinned_messages_and_long_fragments(seeded, m
     _receipt_with_detail(held["memory_id"], args["text"])
     monkeypatch.setattr(config, "SURFACE_DETAIL_PAGE_BYTES", 2048)
     result = pages(actor, "source")
-    restored = []
-    for page in result:
-        for message in page.get("source", []):
-            if restored and restored[-1]["message_id"] == message["message_id"]:
-                assert message["partial_item"] is True
-                restored[-1]["text"] += message["text"]
-            else:
-                restored.append(dict(message))
+    restored = [message for page in result for message in page.get("source", [])]
+    assert all("partial_item" not in message for message in restored)
     assert len(result) > 2
     assert [m["text"] for m in restored] == ["第一句", long, "第三句"]
     assert [m["speaker"] for m in restored] == ["qiaosheng", "jiaming", "qiaosheng"]

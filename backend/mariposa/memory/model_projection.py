@@ -36,33 +36,27 @@ def hold_view(receipt):
     return {'saved': True, 'memory_id': receipt['memory_id'], **pick(receipt, ('plan_ids',))}
 
 
-def fragment(value, out):
-    if value.get('partial_item'):
-        out.update(pick(value, ('partial_item', 'item_index', 'text_range')))
-    return out
-
-
 def section_view(name, value, historical_ids=()):
     if value is None: return None
     if name == 'categories': return deepcopy(value)
     if name == 'mood':
         if isinstance(value, list):
-            return [fragment(v, mood_view(v) or {}) for v in value if v.get('text') or v.get('tags')]
+            return [mood_view(v) or {} for v in value if v.get('text') or v.get('tags')]
         return mood_view(value)
     if name == 'our_words':
-        return [fragment(v, pick(v, ('word_id', 'speaker', 'text', 'source_ref', 'source_binding_version', 'source_gap', 'coverage_ranges'))) for v in value
+        return [pick(v, ('word_id', 'speaker', 'text', 'source_ref', 'source_binding_version', 'source_gap', 'coverage_ranges')) for v in value
                 if isinstance(v.get('text'), str) and v['text'].strip()]
     if name == 'source':
         # Explicit third-layer results are flat messages, not internal binding rows.
-        return [fragment(v, pick(v, ('range_index', 'conversation_id', 'conversation_title',
+        return [pick(v, ('range_index', 'conversation_id', 'conversation_title',
             'message_id', 'speaker', 'normalized_sender', 'occurred_date', 'occurred_at', 'text', 'attachments',
-            'char_offset_start', 'char_offset_end', 'changed', 'unavailable', 'reason', 'coverage_ranges')))
+            'char_offset_start', 'char_offset_end', 'changed', 'unavailable', 'reason', 'coverage_ranges'))
             for v in value if 'message_id' in v or v.get('unavailable')]
     if name == 'recollections':
         result = []
         for v in value:
             if not isinstance(v.get('text'), str) or not v['text'].strip(): continue
-            item = fragment(v, pick(v, ('recollection_id', 'author', 'text')))
+            item = pick(v, ('recollection_id', 'author', 'text'))
             if v.get('recollection_id') in historical_ids: item['historical'] = True
             result.append(item)
         return result
@@ -95,7 +89,7 @@ def section_view(name, value, historical_ids=()):
                         break
                 if other.get('date'): target['date'] = other['date']
                 if target: item['target'] = target
-            if item: result.append(fragment(v, item))
+            if item: result.append(item)
         return result
     return None
 

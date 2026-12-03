@@ -134,17 +134,31 @@ def test_only_delivered_page_refs_readable_and_detail_pages_go_stale(actors, mon
     assert stale.value.code == "DETAIL_SNAPSHOT_STALE"
 
 
-def test_budget_receipts_follow_actual_packet_and_failure_is_not_zero_match(actors, monkeypatch):
-    from mariposa.recall import shared
-    for i in range(3): hold(actors['jiaming'], '预算锚点' + ('合成正文' * 150) + str(i))
-    monkeypatch.setattr(shared, 'OUTPUT_MAX_JSON_BYTES', 2400)
-    result = start(actors['jiaming'], '预算锚点')
+def test_judged_budget_pages_hold_only_actually_delivered_receipts(actors, monkeypatch):
+    actor = actors['jiaming']
+    for i in range(3): hold(actor, '预算锚点' + ('合成正文' * 150) + str(i))
+    monkeypatch.setattr(paging, 'PAGE_ENVELOPE_MAX_BYTES', 2400)
+    result = start(actor, '预算锚点')
+    assert result['judge_mode'] == 'on'
+    assert result['pagination']['has_more'] is True
+    assert result.get('budget_truncated') is not True
     refs = {c['resource_ref'] for c in result['candidates']}
     receipts = {r['resource_ref'] for r in store.list_receipts(result['recall_session_id']) if r['resource_ref'].startswith('memory:')}
     assert receipts == refs
-    assert result.get('budget_truncated') is True
-    assert result['search_status'] == 'DEGRADED'
     assert result['continuation'].get('action') != 'round2_raw'
+    frozen = paging.load_set(result['pagination']['result_set_id'])
+    assert frozen['judge_mode'] == 'on'
+    cursor = result['pagination']['next_cursor']
+    while cursor:
+        page = invoke(actor, 'memory.recall.page', {
+            'result_set_id': frozen['result_set_id'], 'cursor': cursor, 'conversation_scope':'room'})
+        assert page['judge_mode'] == 'on'
+        for c in page['candidates']:
+            assert c['resource_ref'] not in refs and 'fragment' not in c
+            refs.add(c['resource_ref'])
+        cursor = page['pagination'].get('next_cursor')
+    assert refs == {c['resource_ref'] for c in frozen['candidates']}
+    assert refs == {r['resource_ref'] for r in store.list_receipts(result['recall_session_id']) if r['resource_ref'].startswith('memory:')}
 
 
 def test_actual_round2_advice_and_raw_continuation_survive_frozen_pages(actors, tmp_path):

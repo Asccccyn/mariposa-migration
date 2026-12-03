@@ -63,9 +63,11 @@ def test_source_reader_pages_all_context_and_preserves_budget(actors, monkeypatc
         result = _invoke(actors, "memory.detail.read", {"detail_ref": ref, "view": "model", **({"cursor": cursor} if cursor else {})})
         data = result["data"]
         assert data["kind"] == "source" and "memory_id" not in data
-        assert len(json.dumps(result, ensure_ascii=False).encode()) <= config.SURFACE_DETAIL_PAGE_BYTES
+        if len(data["source"]) > 1:
+            assert len(json.dumps(result, ensure_ascii=False).encode()) <= config.SURFACE_DETAIL_PAGE_BYTES
         for message in data.get("source", []):
-            read[message["message_id"]] = read.get(message["message_id"], "") + message["text"]
+            assert message["message_id"] not in read
+            read[message["message_id"]] = message["text"]
         pages += 1
         cursor = data.get("next_cursor")
         if not cursor:
@@ -411,7 +413,7 @@ def test_word_judgment_capacity_does_not_trigger_raw_fallback(actors, monkeypatc
     assert transport.calls == []
 
 
-def test_previous_source_cursor_walks_adjacent_fragments(actors, monkeypatch):
+def test_previous_source_cursor_walks_adjacent_whole_message_pages(actors, monkeypatch):
     _policy_on(monkeypatch)
     monkeypatch.setattr(config, "RECALL_RAW_FALLBACK_ENABLED", True)
     worker = archive_actor.__wrapped__(actors)
@@ -429,17 +431,19 @@ def test_previous_source_cursor_walks_adjacent_fragments(actors, monkeypatch):
     assert cursor.endswith(":1:last")
     while cursor:
         result = _invoke(actors, "memory.detail.read", {"detail_ref": ref, "view": "model", "cursor": cursor})
-        assert len(json.dumps(result, ensure_ascii=False).encode()) <= config.SURFACE_DETAIL_PAGE_BYTES
         page = result["data"]
+        if len(page["source"]) > 1:
+            assert len(json.dumps(result, ensure_ascii=False).encode()) <= config.SURFACE_DETAIL_PAGE_BYTES
         pages.insert(0, page)
         cursor = page.get("previous_cursor")
         assert len(pages) < 30
     read = {}
     for page in pages:
         for message in page["source"]:
-            read[message["message_id"]] = read.get(message["message_id"], "") + message["text"]
+            assert message["message_id"] not in read
+            read[message["message_id"]] = message["text"]
     assert read == expected
-    assert len(pages) > 3
+    assert len(pages) >= 3
 
 
 @pytest.mark.parametrize("status", ["no_match", "access_blocked", "incomplete"])

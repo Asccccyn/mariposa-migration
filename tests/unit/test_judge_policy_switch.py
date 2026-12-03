@@ -348,7 +348,7 @@ class TestP01FullCandidateSet:
         # 最后一页 has_more=False 且收尾干净
         assert packet["pagination"]["returned_count"] <= 10
 
-    def test_p03_long_text_fragment_reassembly(self, actors):
+    def test_p03_long_text_whole_candidate(self, actors):
         """P03（WP-06 6A，D-2 选 A）：单候选正文超旧 600 字限与单页
         字节限 → 码点分片、游标前进、拼回逐字等于当前 revision 的
         version_body 正本（memory_versions——她 2026-10-09 裁定关闭
@@ -365,21 +365,9 @@ class TestP01FullCandidateSet:
         set_policy(False)
         packet = start(actors, terms=["搬家"], op="op-p03")
         entries, pages = walk_all_pages(actors["jiaming"], packet)
-        frags = [e for e in entries if e.get("fragment")]
-        assert frags, "长文必须产生显式分片"
-        # 拼回逐字一致（按 evidence snippet 载体）
-        text = "".join(f["fragment"]["text"] for f in frags)
-        assert text == expected
-        # 进度严格前进：start/end 单调且不重叠
-        pos = [(f["fragment"]["start_char"], f["fragment"]["end_char"])
-               for f in frags]
-        assert pos == sorted(pos)
-        assert all(e < n for (e, _), (_, n) in zip(pos, pos[1:]))
-        assert frags[0]["fragment"]["total_chars"] == len(expected)
-        # 旧 600 字截断不再出现（正文载体完整交付）
-        assert len(expected) > 600 and len(text) == len(expected)
-        # 每页体积真实受控（含信封）
-        assert pages > 1
+        assert len(entries) == 1 and "fragment" not in entries[0]
+        assert expected in [ev.get("snippet") for ev in entries[0]["evidence"]]
+        assert pages == 1
 
     def test_p04_byte_budget_defers_not_pops(self, actors):
         """P04：多候选逼近 24576 字节预算 → 超出条目顺延下页，

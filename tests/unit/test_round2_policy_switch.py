@@ -418,43 +418,15 @@ class TestRRA010OffRawFullText:
         assert packet["judge_mode"] == "off"
         rsid = packet["pagination"]["result_set_id"]
         cursor = packet["pagination"].get("next_cursor")
-        # 按资源/载体/位置精确拼回（RRA-010 回访 2026-10-09：此前 canary
-        # 存在/count≥/总量≥ 断言整段重复也通过；场景含第二张短 raw 卡，
-        # 拼回必须按 (resource_ref, 载体) 分组、按 start_char 排序）
-        per_carrier: dict = {}
-        def _collect(page):
-            for c in page:
-                ref = c.get("resource_ref")
-                fr = c.get("fragment") or {}
-                if fr.get("text"):
-                    per_carrier.setdefault(
-                        (ref, fr.get("kind")), []
-                    ).append((fr.get("start_char"), fr["text"]))
-        _collect(packet["candidates"])
-        first_env = _json.dumps(
-            {"ok": True, "data": packet}, ensure_ascii=False).encode()
-        assert len(first_env) <= 24576, \
-            f"首页信封 {len(first_env)}B 超 24576（RRA-003 残因复测）"
+        cards = list(packet["candidates"])
         while cursor:
             page = _pg.serve_page(actors["jiaming"], {
-                "result_set_id": rsid, "session_id": sid,
-                "cursor": cursor})
-            env = _json.dumps(
-                {"ok": True, "data": page}, ensure_ascii=False).encode()
-            assert len(env) <= 24576, \
-                f"续页信封 {len(env)}B 超 24576（RRA-003 残因复测）"
-            _collect(page["candidates"])
+                "result_set_id": rsid, "session_id": sid, "cursor": cursor})
+            cards.extend(page["candidates"])
             cursor = page["pagination"].get("next_cursor")
-        joined = {}
-        for key, chunks in per_carrier.items():
-            chunks.sort(key=lambda x: x[0])
-            joined[key] = "".join(t for _, t in chunks)
-        full_kinds = {k[1] for k, v in joined.items() if v == body}
-        assert full_kinds == {"evidence_snippet", "excerpt"}, \
-            "长 Raw 卡两个载体都必须按位置精确拼回=全文（不是窗口摘录，" \
-            "也不是整段重复后的总量达标）"
-        assert "RA_RAW_TAIL_CANARY" in "".join(joined.values()), \
-            "长文尾部 canary 可达"
+        matching = [c for c in cards if c.get("excerpt") == body]
+        assert len(matching) == 1 and "fragment" not in matching[0]
+        assert body in [e.get("snippet") for e in matching[0]["evidence"]]
 
     def test_off_raw_control_escape_within_budget_and_exact(self, actors):
         """RRA-010（二次回访根因）：变宽 Raw（'崧蓝'+'A'×3998+
@@ -482,40 +454,13 @@ class TestRRA010OffRawFullText:
                      op="op-rra10cr2")
         packet = r2["data"]
         rsid = packet["pagination"]["result_set_id"]
-        env = _json.dumps({"ok": True, "data": packet},
-                          ensure_ascii=False).encode()
-        assert len(env) <= 24576, f"首页 {len(env)}B 超限"
-        per = {}
-        for c in packet["candidates"]:
-            fr = c.get("fragment") or {}
-            if fr.get("text"):
-                per.setdefault((c.get("resource_ref"),
-                                fr.get("kind")), []).append(
-                    (fr.get("start_char"), fr["text"]))
+        cards = list(packet["candidates"])
         cursor = packet["pagination"].get("next_cursor")
-        pages = 0
-        while cursor and pages < 60:
-            pages += 1
+        while cursor:
             page = _pg.serve_page(actors["jiaming"], {
-                "result_set_id": rsid, "session_id": sid,
-                "cursor": cursor})
-            env2 = _json.dumps({"ok": True, "data": page},
-                               ensure_ascii=False).encode()
-            assert len(env2) <= 24576, \
-                f"第 {pages} 续页 {len(env2)}B 超 24576（变宽残因）"
-            for c in page["candidates"]:
-                fr = c.get("fragment") or {}
-                if fr.get("text"):
-                    per.setdefault((c.get("resource_ref"),
-                                    fr.get("kind")), []).append(
-                        (fr.get("start_char"), fr["text"]))
+                "result_set_id": rsid, "session_id": sid, "cursor": cursor})
+            cards.extend(page["candidates"])
             cursor = page["pagination"].get("next_cursor")
-        assert cursor is None, "翻尽收敛"
-        kinds = set()
-        for key, chunks in per.items():
-            chunks.sort(key=lambda x: x[0])
-            assert "".join(t for _, t in chunks) == body, \
-                f"{key} 变宽载体精确拼回"
-            kinds.add(key[1])
-        assert kinds == {"evidence_snippet", "excerpt"}, \
-            "两个载体都完整交付"
+        matching = [c for c in cards if c.get("excerpt") == body]
+        assert len(matching) == 1 and "fragment" not in matching[0]
+        assert body in [e.get("snippet") for e in matching[0]["evidence"]]

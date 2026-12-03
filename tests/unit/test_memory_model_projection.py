@@ -43,10 +43,10 @@ def test_projection_does_not_mutate_records_or_hide_missing_content():
     src={'memory_id':'m','text':'原文','date_confidence':'unknown','memory_date':'2026-07-09','content_gap':{'code':'LEGACY_CONTENT_GAP'},'mood':{'text':'心情','tags':['爱'],'author':'jiaming','evidence_state':'synthetic'}}
     before=copy.deepcopy(src);view=memory_view(src)
     assert view['date']=='2026-07-09' and view['content_gap']==src['content_gap'] and src==before
-    page={'memory_id':'m','complete':False,'next_cursor':'p1','section_status':{'our_words':'partial'},'sections':{'our_words':[{'word_id':'w','speaker':'jiaming','text':'长话语分片','partial_item':True,'item_index':0,'text_range':[0,5],'created_at':'internal'}]}}
+    page={'memory_id':'m','complete':False,'next_cursor':'p1','section_status':{'our_words':'partial'},'sections':{'our_words':[{'word_id':'w','speaker':'jiaming','text':'完整长话语','created_at':'internal'}]}}
     projected=detail_view(page)
     assert projected['next_cursor']=='p1';word=projected['our_words'][0]
-    assert word['text_range']==[0,5] and word['partial_item'] is True and 'created_at' not in word
+    assert word['text']=='完整长话语' and 'partial_item' not in word and 'created_at' not in word
 
 
 def test_normal_read_omits_envelope_empty_fields_and_duplicate_source_relations():

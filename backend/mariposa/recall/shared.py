@@ -18,10 +18,8 @@ from ..retrieval import evidence as evidence_mod
 from . import state_machine
 
 
-OUTPUT_MAX_JSON_BYTES = 24576
 OUTPUT_MAX_BODY_CHARS = 4000
 OUTPUT_MAX_PER_CANDIDATE_CHARS = 600
-OUTPUT_MAX_CANDIDATES = 3
 
 
 def _require_enabled() -> None:
@@ -86,13 +84,14 @@ def _with_round_preview(session: dict) -> dict:
     return preview
 
 
-def _enforce_output_budget(packet: dict) -> dict:
-    """S16：输出预算实际计算——完整 packet 的 UTF-8 序列化 ≤24576
-    字节、候选正文合计 ≤4000 字符、卡数 ≤3、单候选文本 ≤600——
-    超限时按序裁剪证据片段并显式标 truncated/budget_truncated，
-    不是只依赖 config 常量。"""
-    import json as _json
+def _prepare_judged_summaries(packet: dict) -> dict:
+    """Judged recall's existing per-candidate summary contract.
+
+    It no longer crops or drops cards to satisfy a page budget; the shared
+    frozen pagination owner handles delivery when several summaries exceed it.
+    """
     from ..retrieval.coverage import slice_metadata
+    from .paging import PAGE_ENVELOPE_MAX_BYTES
 
     def crop(holder: dict, key: str, text: str) -> None:
         metadata = slice_metadata(holder, 0, len(text))
@@ -117,12 +116,6 @@ def _enforce_output_budget(packet: dict) -> dict:
                     slots.append((m, k))
         return slots
 
-    def total_body(p):
-        n = 0
-        for c in p.get("candidates") or []:
-            for holder, key in _carriers(c):
-                n += len(holder.get(key) or "")
-        return n
 
     # 单候选窗（全部载体共享单卡额度——RA-016：600 是单卡上限，
     # 不是每载体各自 600）
@@ -145,59 +138,10 @@ def _enforce_output_budget(packet: dict) -> dict:
             room_c -= len(holder.get(key) or "")
         if over:
             c.setdefault("budget_flags", []).append("candidate_600")
-    # 正文总量（全部载体）
-    if total_body(packet) > OUTPUT_MAX_BODY_CHARS:
-        room = OUTPUT_MAX_BODY_CHARS
-        exhausted = False
-        for c in packet.get("candidates") or []:
-            for holder, key in _carriers(c):
-                val = holder.get(key)
-                if not isinstance(val, str) or not val:
-                    continue
-                if exhausted:
-                    crop(holder, key, "")  # RA-016：额度耗尽清空剩余载体
-                    c.setdefault("budget_flags", []).append("body_4000")
-                    continue
-                if len(val) > room:
-                    crop(holder, key, val[:max(0, room)])
-                    c.setdefault("budget_flags", []).append("body_4000")
-                room -= len(holder.get(key) or "")
-                if room <= 0:
-                    exhausted = True
-    # 完整 JSON 字节
-    for _ in range(4):
-        blob = _json.dumps(packet, ensure_ascii=False).encode("utf-8")
-        if len(blob) <= OUTPUT_MAX_JSON_BYTES:
-            break
-        cands = packet.get("candidates") or []
-        trimmed = False
-        for c in reversed(cands):
-            for ev in reversed(c.get("evidence") or []):
-                snip = ev.get("snippet")
-                if isinstance(snip, str) and len(snip) > 60:
-                    crop(ev, "snippet", snip[:max(60, len(snip) // 2)])
-                    ev["truncated"] = True
-                    c.setdefault("budget_flags", []).append("json_24576")
-                    trimmed = True
-                    break
-            if trimmed:
-                break
-        if not trimmed:
-            packet["budget_truncated"] = True
-            packet["candidates"] = []
-            break
-    # CB-042：终检——固定四次裁剪后仍超限时按序丢卡直至达标（或空
-    # 集），不再放行超限 JSON（metadata 全量计入后的最终序列化检查）
-    while packet.get("candidates"):
-        blob = _json.dumps(packet, ensure_ascii=False).encode("utf-8")
-        if len(blob) <= OUTPUT_MAX_JSON_BYTES:
-            break
-        packet["candidates"].pop()
-        packet["budget_truncated"] = True
         packet.setdefault("budget_flags", []).append("dropped_candidate")
     packet.setdefault("budget", {}).setdefault(
         "output_limits", {
-            "json_bytes": OUTPUT_MAX_JSON_BYTES,
+            "json_bytes": PAGE_ENVELOPE_MAX_BYTES,
             "body_chars": OUTPUT_MAX_BODY_CHARS,
             "candidates": config.RECALL_DELIVERY_LIMIT,
             "per_candidate_chars": OUTPUT_MAX_PER_CANDIDATE_CHARS})

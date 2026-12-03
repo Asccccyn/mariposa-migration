@@ -166,65 +166,24 @@ def _structured_cost(name: str, payload) -> int:
     return _json_bytes({name: payload}) + len(name) + 8
 
 
-def _longest_text_field(value) -> str | None:
-    if not isinstance(value, dict):
-        return None
-    best_key, best_len = None, 0
-    for k, v in value.items():
-        if isinstance(v, str) and len(v) > best_len:
-            best_key, best_len = k, len(v)
-    return best_key if best_len > 0 else None
-
-
 def _put_structured(name, payload, st, budget, put):
-    limit = budget - 192  # 与 memory 正文分片同额的信封余量
+    limit = budget - 192
     if not (isinstance(payload, list) and payload):
-        if _structured_cost(name, payload) <= limit:
-            put(name, payload, st)
-            return
-        _put_fragmented(name, payload, st, None, limit, put)
+        put(name, payload, st)
         return
     batch: list = []
-    for index, value in enumerate(payload):
-        if _structured_cost(name, [value]) > limit:
-            if batch:
-                put(name, batch, "partial")
-                batch = []
-            _put_fragmented(name, value, st, index, limit, put)
-            continue
+    for value in payload:
         if batch and _structured_cost(name, batch + [value]) > limit:
             put(name, batch, "partial")
             batch = []
+        # A single oversized entry stays whole, even beyond the soft limit.
         batch.append(value)
     if batch:
         put(name, batch, st)
 
 
-def _put_fragmented(name, value, st, index, limit, put):
-    field = _longest_text_field(value)
-    if field is None:
-        raise SurfaceBlocked(
-            "DETAIL_PARTIAL_UNAVAILABLE",
-            detail="structured_item_exceeds_page_budget", section=name)
-    text = value[field]
-    base = {k: v for k, v in value.items() if k != field}
-    chunks = _chunk_text(text, limit - _structured_cost(
-        name, [{**base, field: "", "partial_item": True,
-                "item_index": index, "text_range": [0, 0]}]))
-    if not chunks:
-        raise SurfaceBlocked("DETAIL_PARTIAL_UNAVAILABLE", section=name)
-    for i, ch in enumerate(chunks):
-        frag = {**base, field: ch["text"], "partial_item": True,
-                "item_index": index,
-                "text_range": [ch["start_cp"], ch["end_cp"]]}
-        if field == "text":
-            frag.pop("coverage_ranges", None)
-            frag.update(slice_metadata(value, ch["start_cp"], ch["end_cp"]))
-        put(name, [frag], st if i == len(chunks) - 1 else "partial")
-
-
 def _paginate(sections: dict, status: dict, page_bytes: int) -> list[dict]:
-    """字节有界页：长文本码点分片；每页 sections 只含本页承载的段。
+    """完整结构条目分页；单桶正文显式阅读仍按原文本范围合同。
 
     section_status 语义：本页内该段 partial=仍有后续分片；末页由
     read_page 换成全快照状态。返回序固定 = SECTION_ORDER。
@@ -279,11 +238,6 @@ def _paginate(sections: dict, status: dict, page_bytes: int) -> list[dict]:
                                **slice_metadata(provisional, ch["start_cp"], ch["end_cp"])},
                         "partial" if i < len(chunks) - 1 else st)
         else:
-            # R08（她 1021 指令收口：审计执行包移植）——超大单条结构项给
-            # 稳定续页片段合同：最长字符串字段按码点分片（partial_item/
-            # item_index/text_range，同 index 按序拼接精确还原），不再
-            # 无上界整段交付；真正不可分割（无文本字段）明确拒绝，绝不
-            # 静默截断或超门输出。普通条目路径零变化。
             _put_structured(name, payload, st, budget, put)
     flush()
     if not pages:
@@ -414,6 +368,11 @@ def read_page(principal, a: dict) -> dict:
 
 def _page_view(snap: dict, index: int):
     pages = snap.get("pages") or [{}]
+    # Persisted cursors into the former fragment representation must reopen.
+    if any(isinstance(item, dict) and item.get("partial_item")
+           for page in pages for values in (page.get("sections") or {}).values()
+           for item in (values if isinstance(values, list) else [])):
+        raise SurfaceBlocked("DETAIL_SNAPSHOT_STALE")
     page = pages[index]
     last = index == len(pages) - 1
     sections = page.get("sections") or {}
@@ -751,6 +710,7 @@ def read_bucket_direct(memory_id: str, *, cursor: str | None = None,
     budget = int(page_bytes) if page_bytes is not None else int(config.SURFACE_DETAIL_PAGE_BYTES)
     pages = _paginate(sections, status, budget)
     sig_payload = {
+        "structured_page_rule": "whole_entry_v1",
         "vector": vector,
         "budget": budget,
         "source_count": int(source_count or 0),

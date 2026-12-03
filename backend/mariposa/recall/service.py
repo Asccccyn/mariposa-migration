@@ -20,7 +20,7 @@ from ..memory import service as _mem_svc
 canonical_hash = _mem_svc.canonical_hash
 from ..retrieval import evidence as evidence_mod
 from ..retrieval.eligibility import RECALLABLE_SQL
-from .paging import _persist_page_set_in_tx as _paging_persist
+from .paging import _persist_page_set_in_tx as _paging_persist, page_judged_result
 from ..retrieval import query_plan as qp
 from ..retrieval import semantic, selection, words as words_mod
 from ..retrieval import fusion
@@ -30,7 +30,7 @@ from ..retrieval.judges import factory as judge_factory
 from . import budget, state_machine, store
 # 依赖边界批：共享原语自 shared 单向引入（重绑定本名——测试对
 # svc.<name> 打补丁仍作用于 service 内调用路径）
-from .shared import (_enforce_output_budget, _finalize_cards, _now_iso,
+from .shared import (_prepare_judged_summaries, _finalize_cards, _now_iso,
                      _op_id, _query_fp, _require_enabled,
                      _revalidate_session_in_tx, _with_round_preview,
                      require_owned_session)
@@ -215,7 +215,7 @@ def _run_round_compute(session: dict, plan: dict,
         if "words" in channels:
             coverage["raw"] = "round2_only"
 
-    from ..retrieval.coverage import covered_card, shorten_page
+    from ..retrieval.coverage import covered_card
     raw_pre = raw_result["hits"] if raw_result else []
     # Covered matches retain their explicit receipt but need no second ranking
     # call. Open-window coverage never changes the off-mode frozen result set.
@@ -357,7 +357,7 @@ def _run_round_compute(session: dict, plan: dict,
     if policy["mode"] == "off":
         # 装页器产出的页**就是**最终 packet（extra 含全部终态字段，
         # candidates/pagination 由装配器管理）——关闭模式分页合同
-        # （§4.2/§4.3）：不经 _enforce_output_budget（分页装配器自管
+        # （§4.2/§4.3）：不经 _prepare_judged_summaries（分页装配器自管
         # 24576 字节预算，且不得 pop 候选）
         packet = first_page
     else:
@@ -374,7 +374,7 @@ def _run_round_compute(session: dict, plan: dict,
             "instruction_authority": "none",
             "content_role": "retrieved_memory",
             "coverage": coverage,
-            "candidates": shorten_page(_finalize_cards(sel["delivered"]), covered_ranges),
+            "candidates": _finalize_cards(sel["delivered"]),
             "missing": sel["missing"],
             "conflicts": sel["conflicts"],
             "degraded_reasons": sorted(set(degraded)),
@@ -397,7 +397,7 @@ def _run_round_compute(session: dict, plan: dict,
                 "next_cursor": None,
             },
         }
-        packet = _enforce_output_budget(packet)
+        packet = _prepare_judged_summaries(packet)
     # S13：judge 统计（Round1 回执依据——attempts 的 completed 不算）
     # CB-012（2026-10-02 审计 P1）：judged 必须是"有效判断"——
     # evaluated、ref 属于送判集、candidate_version 与卡实际版本一致
@@ -704,12 +704,12 @@ def start(principal, a: dict, op_ctx: dict | None = None) -> dict:
     packet["continuation"] = {**_prev_cont,
                               "continue_request_ref": _cref,
                               "for_revision": 1}
-    # P3（2026-10-05 审计）：continuation 在预算执行后注入——补一次
-    # 终检，存储的 operation 回执与首次响应同一份受控包。
-    # 关闭模式例外（§4.3）：分页装配器自管字节预算，不经旧裁剪器
-    #（旧 600/4000/pop 路径会把全集候选直接丢掉）
+    # After all public fields are present, page the selected summaries instead
+    # of dropping candidates at the byte boundary (same frozen owner as off).
     if packet.get("judge_mode") != "off":
-        packet = _enforce_output_budget(packet)
+        packet, cards = page_judged_result(packet, covered_ranges)
+        if cards is not None:
+            effects["page_set"] = {"cards": cards, "policy": effects["judge_policy"]}
     _final_delivery_effects(packet, effects, plan)
     with db.recall_runtime() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -796,7 +796,9 @@ def refine(principal, a: dict, op_ctx: dict | None = None) -> dict:
                                   "continue_request_ref": _cref,
                                   "for_revision": expected_revision + 1}
         if packet.get("judge_mode") != "off":
-            packet = _enforce_output_budget(packet)
+            packet, cards = page_judged_result(packet, covered_ranges)
+            if cards is not None:
+                effects["page_set"] = {"cards": cards, "policy": effects["judge_policy"]}
         _final_delivery_effects(packet, effects, plan)
         with db.recall_runtime() as conn:
             conn.execute("BEGIN IMMEDIATE")

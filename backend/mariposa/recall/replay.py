@@ -14,6 +14,20 @@ from .shared import _query_fp, _require_enabled
 from .revalidation import revalidate_card
 
 
+def current_judge_delivery_grants(policy: dict) -> tuple[bool, set[str], str]:
+    """A frozen judged page and an operation replay use the same current gate."""
+    from ..retrieval.judges import base as jb, factory as jf
+    from . import judge_policy
+    provider = jb.apply_policy_overrides(
+        jf.get_provider_by_name(policy.get("provider") if policy["mode"] == "on" else None),
+        model_id=policy.get("model_id"),
+        allowed_data=(policy.get("allowed_data") or None))
+    if isinstance(provider, jb.DisabledJudge) or not judge_policy.provider_readiness(policy.get("provider")).get("ready"):
+        return True, set(), "judge_disabled_replay_body_suppressed"
+    grants = set(provider.outbound_grants())
+    return not grants, grants, "allowed_data_empty" if not grants else ""
+
+
 def revalidate_replayed(fn_name: str, saved: dict,
                         request_args: dict | None = None) -> dict:
     """runtime operation 重放的当前状态重校验（审计 F07 + 复审 N03/N04）。
@@ -38,6 +52,10 @@ def revalidate_replayed(fn_name: str, saved: dict,
     from .models import ACTIVE_STATUSES
     if not isinstance(saved, dict):
         raise StaleOperation("保存的 operation 响应结构不可识别，拒绝重放",
+                             operation=fn_name)
+    if any(isinstance(card, dict) and card.get("fragment")
+           for card in saved.get("candidates") or []):
+        raise StaleOperation("旧结果含单条正文分片，请重新打开完整条目列表",
                              operation=fn_name)
     # CB-010（2026-10-02 审计 P1）：Raw 通道的旧响应同样受当前开关
     # 约束——撤回 Raw 访问后，已保存的 round2 包不得继续出站
@@ -103,29 +121,7 @@ def revalidate_replayed(fn_name: str, saved: dict,
     # provider**（不再走 env 兼容入口——政策为正本）；关闭模式已在上方
     # RECALL_POLICY_CHANGED/A7 早退，到这里的必为 on/unconfigured。许可核对
     # 用 provider 无关接口 outbound_grants（Jev/Codex 同一入口）。
-    from ..retrieval.judges import base as _jb
-    from ..retrieval.judges import factory as _jf
-    _pol = _cur_pol
-    _provider = _jb.apply_policy_overrides(
-        _jf.get_provider_by_name(
-            _pol.get("provider") if _pol["mode"] == "on" else None),
-        model_id=_pol.get("model_id"),
-        allowed_data=(_pol.get("allowed_data") or None))
-    _judge_down = isinstance(_provider, _jb.DisabledJudge)
-    # WP-01 A02（2026-10-09）：outbound_grants 空集=零许可（base.py
-    # 契约 fail-closed）——不再把空集当"未声明不过滤"（那会让未来
-    # provider 接入即 fail-open）。ready 探针照常先行。
-    _down_reason = "judge_disabled_replay_body_suppressed"
-    if not _judge_down:
-        from . import judge_policy as _jp
-        _rd = _jp.provider_readiness(_pol.get("provider"))
-        if not _rd.get("ready"):
-            _judge_down = True
-        else:
-            _grants = _provider.outbound_grants()
-            if not _grants:
-                _judge_down = True
-                _down_reason = "allowed_data_empty"
+    _judge_down, _profile, _down_reason = current_judge_delivery_grants(_cur_pol)
     if _judge_down and isinstance(saved.get("candidates"), list) \
             and saved["candidates"]:
         # CR-NAV-01（2026-10-05 四轮复审）：judge 不可用时抑制的是
@@ -146,7 +142,6 @@ def revalidate_replayed(fn_name: str, saved: dict,
         saved = degraded
     elif (not _judge_down
             and isinstance(saved.get("candidates"), list)):
-        _profile = _provider.outbound_grants()
         # 原文许可缩权（CR-01-R1/R2/R3）：必要证据角色按**通道**单一
         # 真源判定（required_excerpt_roles，与 fresh 的实测交付矩阵
         # 一致：event 卡——含 our_words 命中/双命中——恒 event_excerpt；

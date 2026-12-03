@@ -353,41 +353,15 @@ class TestMultiCarrier:
         extra = {"result_set_id": "rps_fixture_cx01",
                  "recall_session_id": "rs_fixture", "revision": 1,
                  "judge_mode": "off"}
-        pos = (0, 0, 0)
-        frags = []
-        pages = 0
-        while True:
-            page = paging.assemble_page([card], pos, extra)
-            pages += 1
-            blob = json.dumps({"ok": True, "data": page},
-                              ensure_ascii=False).encode("utf-8")
-            assert len(blob) <= 24576, \
-                f"第 {pages} 页信封 {len(blob)}B 超 24576（RRA-003 回访）"
-            frags.extend(page["candidates"])
-            np_ = page["pagination"]["next_position"]
-            if not np_:
-                assert page["pagination"]["has_more"] is False
-                break
-            pos = tuple(np_)
-            assert pages < 500, "载体续取不收敛"
-        got_a = "".join(
-            f["fragment"]["text"] for f in frags
-            if f.get("fragment", {}).get("evidence_index") == 0)
-        got_b = "".join(
-            f["fragment"]["text"] for f in frags
-            if f.get("fragment", {}).get("evidence_index") == 1)
-        assert got_a == canary_a, "第一载体（evidence 0）拼回完整"
-        assert got_b == canary_b, "第二载体（evidence 1）拼回完整（不再静默丢失）"
-        # RRA-003（回访）：结构证据/来源版本随片保留（生产形态：在
-        # evidence 元素存根上，不在卡顶层）；正常收尾无伪 invalid
-        for f in frags:
-            kept = {e.get("field") for e in f.get("evidence") or []}
-            assert "categories" in kept, "结构事实（categories）随片保留"
-            versions = {e.get("source_version")
-                        for e in f.get("evidence") or []}
-            assert {"VER_A", "VER_B"} <= versions, \
-                "两条长证据的来源版本经身份存根随片保留"
-            assert not f.get("invalid"), "正常载体耗尽不产伪 invalid 条目"
+        page = paging.assemble_page([card], (0, 0, 0), extra)
+        assert page["candidates"] == [card]
+        assert page["pagination"]["has_more"] is False
+        # A second card is deferred, never interleaved with the long carriers.
+        tail = {"resource_ref": "memory:tail", "excerpt": "tail"}
+        first = paging.assemble_page([card, tail], (0, 0, 0), extra)
+        assert first["candidates"] == [card]
+        assert first["pagination"]["next_position"] == [1, 0, 0]
+        assert paging.assemble_page([card, tail], (1, 0, 0), extra)["candidates"] == [tail]
 
     def test_t7b_raw_card_no_long_excerpt_repetition(self, actors):
         """RRA-003/010（回访 2026-10-09）：长 Raw 卡（excerpt 与
@@ -407,73 +381,37 @@ class TestMultiCarrier:
         extra = {"result_set_id": "rps_fixture_rra3",
                  "recall_session_id": "rs_fixture2", "revision": 1,
                  "judge_mode": "off"}
-        pos, pages, frags = (0, 0, 0), 0, []
-        while True:
-            page = paging.assemble_page([card], pos, extra)
-            pages += 1
-            blob = json.dumps({"ok": True, "data": page},
-                              ensure_ascii=False).encode("utf-8")
-            assert len(blob) <= 24576, \
-                f"第 {pages} 页信封 {len(blob)}B 超 24576"
-            for c in page["candidates"]:
-                assert not c.get("excerpt") or len(c["excerpt"]) <= 200, \
-                    "分片卡不得重复携带长 excerpt（RRA-003 残因）"
-            frags.extend(page["candidates"])
-            np_ = page["pagination"]["next_position"]
-            if not np_:
-                break
-            pos = tuple(np_)
-            assert pages < 500
-        ev_text = "".join(f["fragment"]["text"] for f in frags
-                          if f.get("fragment", {}).get("kind")
-                          == "evidence_snippet")
-        exc_text = "".join(f["fragment"]["text"] for f in frags
-                           if f.get("fragment", {}).get("kind")
-                           == "excerpt")
-        assert ev_text == body, "raw_verbatim 载体按位置精确拼回全文"
-        assert exc_text == body, "excerpt 载体按位置精确拼回全文"
-        assert "VER_CANARY" in json.dumps(frags, ensure_ascii=False), \
-            "来源版本（证据元素级）必须可达"
-        widths = {len(f["fragment"]["text"]) for f in frags}
-        assert max(widths) > 1, \
-            "预算未被击穿时分片宽度不应被折半到 1 字（34482B 残因特征）"
+        page = paging.assemble_page([card], (0, 0, 0), extra)
+        assert page["candidates"] == [card]
+        assert page["pagination"]["has_more"] is False
 
 
 # ------------------------------------------------------- CX-06 最终信封
 
 class TestFinalEnvelopeBudget:
     @pytest.mark.parametrize("size", [11200, 11400, 11600])
-    def test_t8_final_envelope_within_budget(self, actors, size):
-        """T8：临界输入（Codex budget probe 尺寸）——start 首页与全部
-        续页的最终出站信封实测 ≤24576B（骨架=出口同源）。"""
-        hold(actors, "临界预算正文" + "预算" * (size // 2))
+    def test_t8_multi_page_complete_entries(self, actors, size):
+        body = "临界预算正文" + "预算" * (size // 2)
+        hold(actors, body)
+        hold(actors, "临界预算正文 第二条")
         set_policy(False)
         p1 = start(actors, ["临界"], "op-t8")
-        blob = json.dumps({"ok": True, "data": p1},
-                          ensure_ascii=False).encode("utf-8")
-        assert len(blob) <= 24576, \
-            f"首页信封 {len(blob)}B 超限（输入 {size} 字）"
-        # 翻尽每页同样实测
-        cursor = p1["pagination"].get("next_cursor")
-        while cursor:
-            page = paging.serve_page(actors["jiaming"], {
-                "result_set_id": p1["pagination"]["result_set_id"],
-                "session_id": p1["recall_session_id"], "cursor": cursor})
-            blob = json.dumps({"ok": True, "data": page},
-                              ensure_ascii=False).encode("utf-8")
-            assert len(blob) <= 24576, f"续页信封 {len(blob)}B 超限"
-            cursor = page["pagination"].get("next_cursor")
+        entries, _, pages = walk_all(actors["jiaming"], p1)
+        assert pages == 2
+        assert len(entries) == 2
+        assert all("fragment" not in row for row in entries)
+        assert body in [e.get("snippet") for row in entries for e in row["evidence"]]
+        assert len({row["resource_ref"] for row in entries}) == 2
 
-    def test_t8_long_input_still_fragments(self, actors):
-        """T8 对照：22000+ 长文仍按码点分片（不因骨架前置回归）。"""
-        hold(actors, "长文分片对照" + "长文" * 11000)
+    def test_t8_long_single_is_returned_whole(self, actors):
+        body = "长文单条对照" + "长文" * 11000
+        hold(actors, body)
         set_policy(False)
         p1 = start(actors, ["长文"], "op-t8c")
-        entries, _, _ = walk_all(actors["jiaming"], p1)
-        frags = [e for e in entries if e.get("fragment")]
-        assert frags, "22000+ 字长文必须产生显式分片"
-        text = "".join(f["fragment"]["text"] for f in frags)
-        assert len(text) > 20000, "拼回完整"
+        assert p1["pagination"]["has_more"] is False
+        assert len(p1["candidates"]) == 1
+        assert "fragment" not in p1["candidates"][0]
+        assert body in [ev.get("snippet") for ev in p1["candidates"][0]["evidence"]]
 
 
 # ------------------------------------------------------- CX-02 off 重放
@@ -644,34 +582,13 @@ class TestRRAThirdFollowUpBytesAndCursor:
                           "snippet": body}],
         }
         extra = {"result_set_id": "rps_varwidth", "judge_mode": "off"}
-        pos, pages, groups = (0, 0, 0), 0, {}
-        while True:
-            page = paging.assemble_page([card], pos, extra)
-            pages += 1
-            blob = json.dumps({"ok": True, "data": page},
-                              ensure_ascii=False).encode("utf-8")
-            assert len(blob) <= 24576, \
-                f"第 {pages} 页 {len(blob)}B 超 24576（变宽残因）"
-            for c in page["candidates"]:
-                f = c.get("fragment") or {}
-                if f:
-                    groups.setdefault(f.get("kind"), []).append(
-                        (f["start_char"], f["end_char"], f["text"]))
-            np_ = page["pagination"]["next_position"]
-            if not np_:
-                assert page["pagination"]["has_more"] is False
-                break
-            pos = tuple(np_)
-            assert pages < 80, "不收敛"
-        for kind, chunks in groups.items():
-            chunks.sort()
-            assert chunks[0][0] == 0, f"{kind} 从 0 起"
-            for i in range(1, len(chunks)):
-                assert chunks[i - 1][1] == chunks[i][0], \
-                    f"{kind} 区间连续"
-            assert "".join(t for _, _, t in chunks) == body, \
-                f"{kind} 精确拼回"
-            assert chunks[-1][1] == len(body)
+        short = {"resource_ref": "source_msg:short", "excerpt": "短"}
+        page = paging.assemble_page([short, card], (0, 0, 0), extra)
+        assert page["candidates"] == [short]
+        assert page["pagination"]["next_position"] == [1, 0, 0]
+        page2 = paging.assemble_page([short, card], (1, 0, 0), extra)
+        assert page2["candidates"] == [card]
+        assert page2["pagination"]["has_more"] is False
 
     def test_corrupt_persisted_positions_rejected(self, actors):
         """RRA-004 根因：解码三元组全量 fail-closed——负 position
@@ -741,13 +658,11 @@ class TestRRAThirdFollowUpBytesAndCursor:
                     "cursor": tt})
             assert ei.value.code == "PAGINATION_CURSOR_INVALID", \
                 f"{pos} 越界坐标必须明确拒绝"
-        # 合法中间态对照：car==载体数且 fidx==0（载体集耗尽标记）放行
+        # Whole-item boundaries remain valid; old in-item boundaries do not.
         with db.recall_runtime() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            tok_ok = paging.get_or_issue_cursor(conn, rsid,
-                                                (target, 2, 0))
+            tok_ok = paging.get_or_issue_cursor(conn, rsid, (target, 0, 0))
             conn.execute("COMMIT")
         page = paging.serve_page(actors["jiaming"], {
-            "result_set_id": rsid, "session_id": sid,
-            "cursor": tok_ok})
-        assert isinstance(page["candidates"], list)
+            "result_set_id": rsid, "session_id": sid, "cursor": tok_ok})
+        assert page["candidates"][0]["resource_ref"] == ss["candidates"][target]["resource_ref"]
